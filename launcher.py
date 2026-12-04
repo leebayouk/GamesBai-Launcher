@@ -15,10 +15,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 import wave
+import webbrowser
 from pathlib import Path
 
 try:
@@ -33,7 +35,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.3.4"
+APP_VERSION = "5.4.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -50,6 +52,16 @@ POWER_PLAN_BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
 POWER_PLAN_HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 POWER_PLAN_ULTIMATE = "e9a42b02-d5df-448d-aa00-03f14749eb61"
 SGDB_API_BASE = "https://www.steamgriddb.com/api/v2"
+GITHUB_REPO = "leebayouk/GamesBai-Launcher"
+GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+DEFAULT_BOOSTER_APPS = ["chrome.exe", "msedge.exe", "discord.exe", "spotify.exe", "onedrive.exe"]
+PROTECTED_PROCESSES = frozenset({
+    "system", "idle", "registry", "smss.exe", "csrss.exe", "wininit.exe",
+    "services.exe", "lsass.exe", "svchost.exe", "winlogon.exe", "dwm.exe",
+    "explorer.exe", "fontdrvhost.exe", "sihost.exe", "taskhostw.exe",
+    "ctfmon.exe", "audiodg.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+    "gamesbailauncher.exe", "steam.exe", "steamservice.exe", "steamwebhelper.exe",
+})
 
 # Windows 11 DWM Acrylic / Mica Backdrop constants (dwmapi.h)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -144,6 +156,8 @@ SVG_ICONS = {
     "win_restore": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2"><rect x="4" y="8" width="12" height="12" rx="1.5"/><path d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4H18.5A1.5 1.5 0 0 1 20 5.5V14.5A1.5 1.5 0 0 1 18.5 16H16"/></svg>',
     "win_close": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2.1" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
     "gamepad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" stroke="{c}" stroke-width="3.2"/><line x1="15" y1="11.5" x2="15" y2="20.5" stroke="{c}" stroke-width="3" stroke-linecap="round"/><line x1="10.5" y1="16" x2="19.5" y2="16" stroke="{c}" stroke-width="3" stroke-linecap="round"/><circle cx="33" cy="13.5" r="2.1" fill="{c}"/><circle cx="38" cy="18" r="2.1" fill="{c}"/></svg>',
+    "merge": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M8.5 6.5C12 7 12.5 12 15.5 12"/><path d="M8.5 17.5C12 17 12.5 12 15.5 12"/></svg>',
+    "download": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
 }
 
@@ -307,42 +321,141 @@ def trim_windows_working_set() -> bool:
         return False
 
 
+def scale_wav_bytes(raw_wav: bytes, volume: float) -> bytes:
+    """Scale 16-bit PCM WAV bytes by volume (0.0..1.0) using pure stdlib."""
+    gain = max(0.0, min(1.0, float(volume)))
+    if not raw_wav or gain >= 0.999:
+        return raw_wav
+    try:
+        with wave.open(io.BytesIO(raw_wav), "rb") as rf:
+            params = rf.getparams()
+            if params.sampwidth != 2:
+                return raw_wav
+            raw_frames = rf.readframes(params.nframes)
+        n_samples = len(raw_frames) // 2
+        if n_samples <= 0:
+            return raw_wav
+        samples = struct.unpack(f"<{n_samples}h", raw_frames)
+        scaled = [max(-32767, min(32767, int(round(s * gain)))) for s in samples]
+        out_buf = io.BytesIO()
+        with wave.open(out_buf, "wb") as wf:
+            wf.setnchannels(params.nchannels)
+            wf.setsampwidth(params.sampwidth)
+            wf.setframerate(params.framerate)
+            wf.writeframes(struct.pack(f"<{n_samples}h", *scaled))
+        return out_buf.getvalue()
+    except Exception:
+        return raw_wav
+
+
 class SoundEffectsManager:
-    """Lazy, non-blocking Windows WAV sound player.
-    Uses cached .wav files in SOUNDS_DIR with SND_FILENAME | SND_ASYNC so CPython's
-    winsound plays asynchronously without raising 'Cannot play asynchronously from memory'.
-    Falls back to a daemon thread with synchronous SND_MEMORY if disk caching is unavailable.
+    """Lazy, non-blocking Windows WAV sound player with 0-100% volume & Custom Sound Packs.
+    Custom sound packs: drop click.wav, nav.wav, swoosh.wav, or intro.wav into SOUNDS_DIR.
+    Uses cached .wav files with SND_FILENAME | SND_ASYNC (never SND_MEMORY | SND_ASYNC).
     """
     _ALLOWED = ("click", "nav", "swoosh", "intro")
-    _CACHE_VER = "v2"
+    _CACHE_VER = "v3"
 
-    def __init__(self, muted: bool = False, sounds_dir: Path = None):
+    def __init__(self, muted: bool = False, volume: int = 85, sounds_dir: Path = None):
         self.muted = bool(muted)
+        self.volume = max(0, min(100, int(volume)))
         self._sounds_dir = sounds_dir
         self._wavs = {}
         self._files = {}
         self._lock = threading.Lock()
 
+    def set_volume(self, volume: int):
+        new_vol = max(0, min(100, int(volume)))
+        if new_vol != self.volume:
+            self.volume = new_vol
+            self._files.clear()
+
     def _get_sounds_dir(self) -> Path:
         return self._sounds_dir if self._sounds_dir is not None else SOUNDS_DIR
 
-    def _ensure_wav_file(self, kind: str):
-        cached_path = self._files.get(kind)
+    def custom_sound_path(self, kind: str):
+        if kind not in self._ALLOWED:
+            return None
+        p = self._get_sounds_dir() / f"{kind}.wav"
+        try:
+            if p.is_file() and p.stat().st_size >= 44:
+                with p.open("rb") as fh:
+                    hdr = fh.read(12)
+                if hdr.startswith(b"RIFF") and hdr[8:12] == b"WAVE":
+                    return p
+        except OSError:
+            pass
+        return None
+
+    def list_custom_sounds(self) -> list:
+        return [k for k in self._ALLOWED if self.custom_sound_path(k) is not None]
+
+    def _prune_stale_cache_files(self, sdir: Path, prefix: str, keep_name: str):
+        try:
+            for item in sdir.iterdir():
+                if item.is_file() and item.name.startswith(prefix) and item.name.endswith(".wav") and item.name != keep_name:
+                    try:
+                        item.unlink()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def _get_scaled_wav_bytes(self, kind: str, vol_pct: int = None) -> bytes:
+        v = self.volume if vol_pct is None else max(0, min(100, int(vol_pct)))
+        custom_p = self.custom_sound_path(kind)
+        if custom_p is not None:
+            raw = custom_p.read_bytes()
+        else:
+            raw = self._wavs.get(kind)
+            if raw is None:
+                raw = synthesize_wav_bytes(kind)
+                self._wavs[kind] = raw
+        return scale_wav_bytes(raw, v / 100.0)
+
+    def _ensure_wav_file(self, kind: str, vol_pct: int = None):
+        v = self.volume if vol_pct is None else max(0, min(100, int(vol_pct)))
+        custom_p = self.custom_sound_path(kind)
+        if custom_p is not None:
+            try:
+                mt = custom_p.stat().st_mtime_ns
+            except OSError:
+                mt = 0
+            if v >= 100:
+                return str(custom_p)
+            ckey = ("custom", kind, v, mt)
+            cached_path = self._files.get(ckey)
+            if cached_path and os.path.isfile(cached_path):
+                return cached_path
+            try:
+                raw = self._get_scaled_wav_bytes(kind, v)
+                sdir = self._get_sounds_dir()
+                sdir.mkdir(parents=True, exist_ok=True)
+                dest = sdir / f".cache_custom_{kind}_v{v}.wav"
+                tmp = dest.with_suffix(".tmp")
+                tmp.write_bytes(raw)
+                os.replace(tmp, dest)
+                self._prune_stale_cache_files(sdir, f".cache_custom_{kind}_v", dest.name)
+                self._files[ckey] = str(dest)
+                return str(dest)
+            except Exception:
+                return str(custom_p)
+
+        ckey = ("synth", kind, v)
+        cached_path = self._files.get(ckey)
         if cached_path and os.path.isfile(cached_path):
             return cached_path
-        raw = self._wavs.get(kind)
-        if raw is None:
-            raw = synthesize_wav_bytes(kind)
-            self._wavs[kind] = raw
         try:
+            raw = self._get_scaled_wav_bytes(kind, v)
             sdir = self._get_sounds_dir()
             sdir.mkdir(parents=True, exist_ok=True)
-            dest = sdir / f"sfx_{self._CACHE_VER}_{kind}.wav"
+            dest = sdir / f"sfx_{self._CACHE_VER}_{kind}_v{v}.wav"
             if not dest.exists() or dest.stat().st_size != len(raw):
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_bytes(raw)
                 os.replace(tmp, dest)
-            self._files[kind] = str(dest)
+            self._prune_stale_cache_files(sdir, f"sfx_{self._CACHE_VER}_{kind}_v", dest.name)
+            self._files[ckey] = str(dest)
             return str(dest)
         except Exception:
             return None
@@ -356,23 +469,21 @@ class SoundEffectsManager:
             except Exception:
                 pass
 
-    def play(self, kind: str) -> bool:
-        if self.muted or kind not in self._ALLOWED:
+    def play(self, kind: str, volume_override: int = None) -> bool:
+        v = self.volume if volume_override is None else max(0, min(100, int(volume_override)))
+        if self.muted or v <= 0 or kind not in self._ALLOWED:
             return False
         if winsound is None or sys.platform != "win32":
             return False
         try:
-            wav_path = self._ensure_wav_file(kind)
+            wav_path = self._ensure_wav_file(kind, vol_pct=v)
             if wav_path:
                 winsound.PlaySound(
                     wav_path,
                     winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
                 )
                 return True
-            raw = self._wavs.get(kind)
-            if raw is None:
-                raw = synthesize_wav_bytes(kind)
-                self._wavs[kind] = raw
+            raw = self._get_scaled_wav_bytes(kind, v)
             threading.Thread(target=self._play_memory_sync, args=(raw,), daemon=True).start()
             return True
         except Exception:
@@ -445,6 +556,14 @@ def default_data() -> dict:
             "ui_font": "Segoe UI",
             "tile_font": "Default",
             "sound_muted": False,
+            "sfx_volume": 85,            # 0..100 master SFX volume
+            "auto_check_updates": True,
+            "skipped_update_version": "",
+            "app_booster_enabled": False,
+            "booster_relaunch": True,
+            "booster_apps": list(DEFAULT_BOOSTER_APPS),
+            "global_pre_launch_cmd": "",
+            "global_post_exit_cmd": "",
             "start_with_windows": False,
             "start_in_tray": False,
             "force_high_gpu": True,
@@ -515,7 +634,11 @@ def make_game_record(
         "exe_path": os.path.normpath(exe_path) if exe_path else "",
         "install_dir": os.path.normpath(install_dir) if install_dir else "",
         "launch_args": "",
+        "pre_launch_cmd": "",
+        "post_exit_cmd": "",
         "run_as_admin": False,
+        "variant_label": "",
+        "variants": [],
         "cover_path": (cover_path or "").strip(),
         "hero_path": "",
         "icon_path": "",
@@ -563,7 +686,12 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("sgdb_id", None)
         g.setdefault("install_dir", "")
         g.setdefault("launch_args", "")
+        g.setdefault("pre_launch_cmd", "")
+        g.setdefault("post_exit_cmd", "")
         g.setdefault("run_as_admin", False)
+        g.setdefault("variant_label", "")
+        if not isinstance(g.get("variants"), list):
+            g["variants"] = []
         g.setdefault("custom_color", "")
         g.setdefault("custom_order", idx)
         g.setdefault("playtime_sec", 0)
@@ -666,6 +794,11 @@ def is_duplicate_game(games: list, exe_path: str = "", steam_appid=None) -> bool
             return True
         if exe_key and g.get("exe_path") and norm_path_key(g["exe_path"]) == exe_key:
             return True
+        for v in (g.get("variants") or []):
+            if sid and str(v.get("steam_appid") or "").strip() == sid:
+                return True
+            if exe_key and v.get("exe_path") and norm_path_key(v["exe_path"]) == exe_key:
+                return True
     return False
 
 
@@ -930,6 +1063,73 @@ def detect_image_extension(raw_bytes: bytes) -> str:
     return ""
 
 
+def extract_best_ico_frame(raw_bytes: bytes) -> tuple:
+    """Extract the highest-resolution, highest-color-depth frame from a Windows .ico file.
+    Returns (frame_bytes, width, height) where frame_bytes is raw PNG bytes if PNG-encoded
+    or a clean single-entry .ico byte buffer if BMP/DIB-encoded. Prevents Qt from loading
+    frame 0 (typically 16x16) and stretching it into a blurry icon.
+    """
+    if not raw_bytes or len(raw_bytes) < 22:
+        return raw_bytes, 0, 0
+    try:
+        reserved, itype, count = struct.unpack_from("<HHH", raw_bytes, 0)
+    except struct.error:
+        return raw_bytes, 0, 0
+    if reserved != 0 or itype != 1 or count < 1:
+        return raw_bytes, 0, 0
+
+    best_score = (-1, -1, -1)
+    best_entry = None
+    max_entries = min(count, (len(raw_bytes) - 6) // 16)
+    for i in range(max_entries):
+        w_b, h_b, cc, _res, planes, bpp, sz, off = struct.unpack_from("<BBBBHHII", raw_bytes, 6 + i * 16)
+        if sz == 0 or off < 6 or off + sz > len(raw_bytes):
+            continue
+        payload = raw_bytes[off : off + sz]
+        rw = 256 if w_b == 0 else int(w_b)
+        rh = 256 if h_b == 0 else int(h_b)
+        eff_bpp = int(bpp)
+
+        is_png = payload.startswith(b"\x89PNG\r\n\x1a\n")
+        if is_png and len(payload) >= 24:
+            try:
+                pw, ph = struct.unpack_from(">II", payload, 16)
+                if 1 <= pw <= 2048 and 1 <= ph <= 2048:
+                    rw, rh = int(pw), int(ph)
+                eff_bpp = max(eff_bpp, 32)
+            except struct.error:
+                pass
+        elif not is_png and len(payload) >= 40:
+            try:
+                dib_sz, dib_w, dib_h, _dib_p, dib_bpp = struct.unpack_from("<IiiHH", payload, 0)
+                if dib_sz >= 40 and 1 <= dib_w <= 1024:
+                    rw = int(dib_w)
+                    rh = max(1, abs(int(dib_h)) // 2)
+                    if eff_bpp == 0:
+                        eff_bpp = int(dib_bpp)
+            except struct.error:
+                pass
+
+        score = (rw * rh, eff_bpp, len(payload))
+        if score > best_score:
+            best_score = score
+            best_entry = (is_png, payload, w_b, h_b, cc, planes, eff_bpp, rw, rh)
+
+    if best_entry is None:
+        return raw_bytes, 0, 0
+
+    is_png, payload, w_b, h_b, cc, planes, eff_bpp, rw, rh = best_entry
+    if is_png:
+        return payload, rw, rh
+
+    single_ico = (
+        struct.pack("<HHH", 0, 1, 1)
+        + struct.pack("<BBBBHHII", w_b, h_b, cc, 0, planes or 1, eff_bpp or 32, len(payload), 22)
+        + payload
+    )
+    return single_ico, rw, rh
+
+
 def validate_image_url(url: str) -> str:
     cleaned = (url or "").strip()
     if not cleaned:
@@ -1064,6 +1264,457 @@ def filter_and_sort_games(games: list, current_filter: str, query: str, sort_idx
     elif sort_idx == 5:
         result.sort(key=lambda x: int(x.get("custom_order", 0)))
     return result
+
+
+# =============================================================================
+# v5.4 Core Features: Duplicate Game Merger, Pre/Post Actions & App Booster,
+# and Built-In GitHub Auto-Updater (Unit-Tested)
+# =============================================================================
+
+def normalize_title_for_merge(name: str) -> str:
+    """Normalize a game title for duplicate detection (strips trademarks, punctuation & extra spaces)."""
+    cleaned = re.sub(r"[™®©]", "", (name or ""))
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", " ", cleaned).strip().lower()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def make_variant_label(source: str, exe_path: str = "", steam_appid=None) -> str:
+    src = (source or "local").strip().lower()
+    exe_name = Path(exe_path).name if exe_path else ""
+    if src == "steam":
+        return f"Steam ({steam_appid})" if steam_appid else "Steam"
+    if src == "folder":
+        return f"Folder ({exe_name})" if exe_name else "Folder"
+    return f"Local ({exe_name})" if exe_name else "Local"
+
+
+def _game_to_variant_dict(game: dict) -> dict:
+    lbl = (game.get("variant_label") or "").strip() or make_variant_label(
+        game.get("source", "local"), game.get("exe_path", ""), game.get("steam_appid")
+    )
+    return {
+        "label": lbl,
+        "source": game.get("source", "local"),
+        "exe_path": game.get("exe_path", ""),
+        "install_dir": game.get("install_dir", ""),
+        "steam_appid": game.get("steam_appid"),
+        "launch_args": game.get("launch_args", ""),
+        "run_as_admin": bool(game.get("run_as_admin", False)) if game.get("source") != "steam" else False,
+    }
+
+
+def _variant_sig(v: dict) -> tuple:
+    return (
+        (v.get("source") or "local").lower(),
+        norm_path_key(v.get("exe_path", "")),
+        str(v.get("steam_appid") or "").strip(),
+    )
+
+
+def find_duplicate_game_groups(games: list) -> list:
+    """Return groups of 2+ non-hidden games that share the same normalized title."""
+    buckets = {}
+    for g in games:
+        if g.get("hidden"):
+            continue
+        key = normalize_title_for_merge(g.get("name", ""))
+        if not key:
+            continue
+        buckets.setdefault(key, []).append(g)
+    return [grp for grp in buckets.values() if len(grp) >= 2]
+
+
+def merge_game_records(games: list, target_ids: list, primary_id: str = ""):
+    """Merge 2+ game records into a single tile with switchable variants. Mutates `games` in place."""
+    id_set = set(target_ids or [])
+    chosen = [g for g in games if g["id"] in id_set]
+    if len(chosen) < 2:
+        return None
+
+    primary = next((g for g in chosen if g["id"] == primary_id), None)
+    if primary is None:
+        chosen_sorted = sorted(
+            chosen,
+            key=lambda g: (
+                0 if is_game_missing(g) else 1,
+                int(g.get("playtime_sec", 0)),
+                1 if (g.get("cover_path") and os.path.isfile(g["cover_path"])) else 0,
+                1 if g.get("source") == "steam" else 0,
+                int(g.get("last_played") or 0),
+            ),
+            reverse=True,
+        )
+        primary = chosen_sorted[0]
+
+    others = [g for g in chosen if g["id"] != primary["id"]]
+    if not primary.get("variant_label"):
+        primary["variant_label"] = make_variant_label(
+            primary.get("source", "local"), primary.get("exe_path", ""), primary.get("steam_appid")
+        )
+
+    existing_variants = list(primary.get("variants") or [])
+    seen_sigs = {_variant_sig(_game_to_variant_dict(primary))}
+    for ev in existing_variants:
+        seen_sigs.add(_variant_sig(ev))
+
+    for g in others:
+        primary["playtime_sec"] = int(primary.get("playtime_sec", 0)) + int(g.get("playtime_sec", 0))
+        primary["sessions"] = int(primary.get("sessions", 0)) + int(g.get("sessions", 0))
+        lp_p = primary.get("last_played") or 0
+        lp_o = g.get("last_played") or 0
+        if lp_o > lp_p:
+            primary["last_played"] = int(lp_o)
+        primary["favorite"] = bool(primary.get("favorite")) or bool(g.get("favorite"))
+
+        for art_key in ("cover_path", "hero_path", "icon_path", "pre_launch_cmd", "post_exit_cmd", "custom_color"):
+            if not primary.get(art_key) and g.get(art_key):
+                primary[art_key] = g[art_key]
+        if not primary.get("sgdb_id") and g.get("sgdb_id"):
+            primary["sgdb_id"] = g["sgdb_id"]
+
+        for cand in [_game_to_variant_dict(g)] + list(g.get("variants") or []):
+            sig = _variant_sig(cand)
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                existing_variants.append(cand)
+
+    # Disambiguate duplicate labels if needed
+    used_labels = {primary["variant_label"]}
+    for idx, v in enumerate(existing_variants):
+        base_lbl = (v.get("label") or "").strip() or make_variant_label(
+            v.get("source", "local"), v.get("exe_path", ""), v.get("steam_appid")
+        )
+        lbl = base_lbl
+        n = 2
+        while lbl in used_labels:
+            lbl = f"{base_lbl} #{n}"
+            n += 1
+        v["label"] = lbl
+        used_labels.add(lbl)
+
+    primary["variants"] = existing_variants
+    remove_ids = {g["id"] for g in others}
+    games[:] = [g for g in games if g["id"] not in remove_ids]
+    return primary
+
+
+def switch_game_variant(game: dict, variant_idx: int) -> bool:
+    """Swap active launch version of a merged game with `game['variants'][variant_idx]`."""
+    variants = game.get("variants")
+    if not isinstance(variants, list) or not (0 <= variant_idx < len(variants)):
+        return False
+    prev_primary = _game_to_variant_dict(game)
+    chosen = dict(variants[variant_idx])
+
+    game["variant_label"] = chosen.get("label") or make_variant_label(
+        chosen.get("source", "local"), chosen.get("exe_path", ""), chosen.get("steam_appid")
+    )
+    game["source"] = chosen.get("source", "local")
+    game["exe_path"] = chosen.get("exe_path", "")
+    game["install_dir"] = chosen.get("install_dir", "")
+    game["steam_appid"] = chosen.get("steam_appid")
+    game["launch_args"] = chosen.get("launch_args", "")
+    game["run_as_admin"] = bool(chosen.get("run_as_admin", False)) if game["source"] != "steam" else False
+    if game["steam_appid"]:
+        game["artwork_url"] = steam_header_url(game["steam_appid"])
+
+    variants[variant_idx] = prev_primary
+    return True
+
+
+def unmerge_game_variants(games: list, gid: str) -> list:
+    """Split all merged variants of a game back out into separate standalone library tiles."""
+    primary = next((g for g in games if g["id"] == gid), None)
+    if not primary or not primary.get("variants"):
+        return []
+    created = []
+    max_ord = max((int(g.get("custom_order", i)) for i, g in enumerate(games)), default=0)
+    for v in list(primary["variants"]):
+        max_ord += 1
+        rec = make_game_record(
+            name=primary["name"],
+            exe_path=v.get("exe_path", ""),
+            source=v.get("source", "local"),
+            steam_appid=v.get("steam_appid"),
+            install_dir=v.get("install_dir", ""),
+            cover_path=primary.get("cover_path", ""),
+            custom_order=max_ord,
+        )
+        rec["launch_args"] = v.get("launch_args", "")
+        rec["run_as_admin"] = bool(v.get("run_as_admin", False)) if rec["source"] != "steam" else False
+        rec["hero_path"] = primary.get("hero_path", "")
+        rec["icon_path"] = primary.get("icon_path", "")
+        games.append(rec)
+        created.append(rec)
+    primary["variants"] = []
+    primary["variant_label"] = ""
+    return created
+
+
+def parse_process_list(raw) -> list:
+    """Parse a comma/newline list of process names, normalize .exe, and strip protected Windows processes."""
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(x) for x in raw]
+    else:
+        tokens = re.split(r"[,;\r\n]+", str(raw or ""))
+    out = []
+    seen = set()
+    for tok in tokens:
+        name = Path(tok.strip().strip('"')).name.lower()
+        if not name:
+            continue
+        if not name.endswith(".exe"):
+            name += ".exe"
+        if name in PROTECTED_PROCESSES or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
+def _unquote_win_token(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+        return tok[1:-1]
+    return tok
+
+
+def prepare_action_argv(cmd_str: str, platform_name: str = None) -> tuple:
+    """Build (argv, cwd, is_script) for pre-launch / post-exit actions, handling .bat, .cmd, and .ps1."""
+    cleaned = (cmd_str or "").strip()
+    if not cleaned:
+        return [], None, False
+    plat = platform_name if platform_name is not None else sys.platform
+    if os.path.isfile(cleaned):
+        argv = [cleaned]
+        cwd = os.path.dirname(cleaned)
+    else:
+        try:
+            argv = shlex.split(cleaned, posix=(plat != "win32"))
+        except ValueError:
+            argv = cleaned.split()
+        if not argv:
+            return [], None, False
+        if plat == "win32":
+            argv = [_unquote_win_token(tok) for tok in argv]
+        first = argv[0].strip('"')
+        argv[0] = first
+        cwd = os.path.dirname(first) if os.path.isfile(first) else None
+
+    low0 = argv[0].lower()
+    is_bat = low0.endswith((".bat", ".cmd"))
+    is_ps1 = low0.endswith(".ps1")
+    if plat == "win32":
+        if is_bat:
+            argv = ["cmd.exe", "/c"] + argv
+        elif is_ps1:
+            argv = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] + argv
+    return argv, cwd, (is_bat or is_ps1)
+
+
+def run_action_command(cmd_str: str, wait: bool = False, timeout: int = 12) -> bool:
+    """Run a user-configured pre-launch or post-exit executable/script safely."""
+    argv, cwd, is_script = prepare_action_argv(cmd_str)
+    if not argv:
+        return False
+    try:
+        cflags = subprocess.CREATE_NO_WINDOW if (sys.platform == "win32" and is_script) else 0
+        proc = subprocess.Popen(argv, cwd=cwd, creationflags=cflags)
+        if wait or is_script:
+            try:
+                proc.wait(timeout=max(1, int(timeout)))
+            except subprocess.TimeoutExpired:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def boost_close_apps(process_names: list) -> list:
+    """Close configured background apps on Windows before gaming, returning [(proc_name, exe_path)] to relaunch."""
+    safe_names = parse_process_list(process_names)
+    if sys.platform != "win32" or not safe_names:
+        return []
+    captured = []
+    seen_exes = set()
+    try:
+        # Query running matching processes and their executable paths so we can restore them on exit
+        names_ps = ",".join(f"'{n.replace(chr(39), '')}'" for n in safe_names)
+        ps_cmd = (
+            f"$targets = @({names_ps}); "
+            "Get-CimInstance Win32_Process | Where-Object { $targets -contains ($_.Name.ToLower()) } "
+            "| Select-Object Name,ExecutablePath | ConvertTo-Json -Compress"
+        )
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=6,
+        ).strip()
+        if out:
+            rows = json.loads(out)
+            if isinstance(rows, dict):
+                rows = [rows]
+            for row in rows:
+                pname = (row.get("Name") or "").lower()
+                epath = (row.get("ExecutablePath") or "").strip()
+                if pname and pname not in PROTECTED_PROCESSES:
+                    key = norm_path_key(epath) if epath else pname
+                    if key not in seen_exes:
+                        seen_exes.add(key)
+                        captured.append((pname, epath))
+    except Exception:
+        # PowerShell failed: fall back to direct taskkill on configured names
+        captured = [(n, "") for n in safe_names]
+
+    closed_names = {p for p, _ in captured}
+    if not closed_names:
+        return []
+    for pname in closed_names:
+        if pname in PROTECTED_PROCESSES:
+            continue
+        try:
+            rc = subprocess.call(
+                ["taskkill", "/IM", pname, "/T"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=4,
+            )
+            if rc != 0 and pname in closed_names:
+                subprocess.call(
+                    ["taskkill", "/F", "/IM", pname, "/T"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    timeout=4,
+                )
+        except Exception:
+            continue
+    return captured
+
+
+def boost_restore_apps(saved_apps: list) -> int:
+    """Relaunch background apps that were closed by App Booster once gameplay ends."""
+    if sys.platform != "win32" or not saved_apps:
+        return 0
+    restored = 0
+    for pname, epath in saved_apps:
+        if not epath or not os.path.isfile(epath):
+            continue
+        if pname and is_process_running_by_name(pname):
+            continue
+        try:
+            subprocess.Popen([epath], cwd=os.path.dirname(epath))
+            restored += 1
+        except Exception:
+            continue
+    return restored
+
+
+def parse_semver(tag: str) -> tuple:
+    """Parse version string like 'v5.4.1' or '5.4' into a 3-tuple of ints."""
+    nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def is_newer_version(latest_tag: str, current_ver: str = APP_VERSION) -> bool:
+    return parse_semver(latest_tag) > parse_semver(current_ver)
+
+
+def check_github_latest_release(
+    repo: str = GITHUB_REPO,
+    current_ver: str = APP_VERSION,
+    api_url: str = "",
+    timeout: int = 8,
+) -> dict:
+    """Query GitHub Releases API for the latest release and installer asset."""
+    url = api_url.strip() if api_url else f"https://api.github.com/repos/{repo}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"{APP_NAME}/{current_ver}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {
+                "available": False,
+                "current_version": current_ver,
+                "latest_version": current_ver,
+                "tag": f"v{current_ver}",
+                "download_url": f"https://github.com/{repo}/releases",
+                "release_url": f"https://github.com/{repo}/releases",
+                "asset_name": "",
+                "notes": "No GitHub releases published yet.",
+            }
+        if exc.code in (403, 429):
+            raise RuntimeError("GitHub API rate limit reached (60/hr). Try again in a few minutes.")
+        raise RuntimeError(f"GitHub API returned HTTP {exc.code}.")
+    if not isinstance(payload, dict) or not payload.get("tag_name"):
+        raise RuntimeError("Invalid response from GitHub Releases API.")
+
+    tag = str(payload.get("tag_name", "")).strip()
+    latest_ver = tag.lstrip("vV")
+    release_url = str(payload.get("html_url") or f"https://github.com/{repo}/releases/latest")
+    notes = str(payload.get("body") or "").strip()
+    assets = payload.get("assets") or []
+
+    download_url = ""
+    asset_name = ""
+    # Prefer Setup.exe, then any .exe, then Portable .zip
+    for pred in (
+        lambda n: n.lower().endswith(".exe") and "setup" in n.lower(),
+        lambda n: n.lower().endswith(".exe"),
+        lambda n: n.lower().endswith(".zip"),
+    ):
+        for a in assets:
+            aname = str(a.get("name") or "")
+            aurl = str(a.get("browser_download_url") or "")
+            if aname and aurl.startswith(("http://", "https://")) and pred(aname):
+                download_url = aurl
+                asset_name = aname
+                break
+        if download_url:
+            break
+
+    return {
+        "available": is_newer_version(tag, current_ver),
+        "current_version": current_ver,
+        "latest_version": latest_ver,
+        "tag": tag,
+        "download_url": download_url or release_url,
+        "release_url": release_url,
+        "asset_name": asset_name,
+        "notes": notes,
+    }
+
+
+def download_update_installer(url: str, asset_name: str = "GamesBaiLauncher_Setup.exe", dest_dir: Path = None, timeout: int = 45) -> str:
+    """Download a GitHub release installer to a temp directory and verify its header."""
+    cleaned = validate_image_url(url)
+    safe_name = re.sub(r"[^a-zA-Z0-9._\-]", "_", os.path.basename(asset_name or "GamesBaiLauncher_Setup.exe"))
+    out_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / f"{APP_NAME}_Updates")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / safe_name
+
+    req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read(250 * 1024 * 1024)
+    if len(data) < 64:
+        raise ValueError("Downloaded file is unexpectedly empty.")
+    if safe_name.lower().endswith(".exe") and not data.startswith(b"MZ"):
+        raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, dest)
+    return str(dest)
 
 
 # =============================================================================
@@ -2101,6 +2752,20 @@ if HAS_PYSIDE6:
                     pass
             return False, 0
 
+    def style_transparent_scroll_area(sa, accent: str = "#a855f7", btn: str = "#b482ff"):
+        """Prevent Windows Qt gray/white viewport glitches & theme scrollbars cleanly."""
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        sa.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            + build_scrollbar_qss(accent, btn)
+        )
+        vp = sa.viewport() if hasattr(sa, "viewport") else None
+        if vp is not None:
+            if hasattr(vp, "setAutoFillBackground"):
+                vp.setAutoFillBackground(False)
+            if hasattr(vp, "setStyleSheet"):
+                vp.setStyleSheet("background: transparent;")
+
     _SVG_PIXMAP_CACHE = {}
     _SVG_ICON_CACHE = {}
 
@@ -2149,6 +2814,43 @@ if HAS_PYSIDE6:
     _TILE_ICON_CACHE = {}
     _FILE_ICON_PROVIDER = None
 
+    def load_best_pixmap(path: str):
+        """Load image at its highest embedded resolution (fixes blurry .ico where QPixmap loads 16x16 frame 0)."""
+        if not path or not os.path.isfile(path):
+            return None
+        is_ico = path.lower().endswith(".ico")
+        if not is_ico:
+            try:
+                with open(path, "rb") as fh:
+                    is_ico = fh.read(4) == b"\x00\x00\x01\x00"
+            except OSError:
+                return None
+
+        if is_ico:
+            best_pm = None
+            try:
+                raw = Path(path).read_bytes()
+                frame_bytes, _, _ = extract_best_ico_frame(raw)
+                cand = QPixmap()
+                if hasattr(cand, "loadFromData") and cand.loadFromData(QByteArray(frame_bytes)) and not cand.isNull():
+                    best_pm = cand
+            except Exception:
+                pass
+            try:
+                ic = QIcon(path)
+                if not ic.isNull():
+                    ic_pm = ic.pixmap(256, 256)
+                    if not ic_pm.isNull():
+                        if best_pm is None or (ic_pm.width() * ic_pm.height()) > (best_pm.width() * best_pm.height()):
+                            best_pm = ic_pm
+            except Exception:
+                pass
+            if best_pm is not None and not best_pm.isNull():
+                return best_pm
+
+        pm = QPixmap(path)
+        return pm if not pm.isNull() else None
+
     def get_cached_tile_cover(cover_path: str, is_missing: bool):
         """Load and pre-scale cover once at max Showcase resolution (384x356) for instant GPU zooming."""
         if not cover_path or not os.path.isfile(cover_path):
@@ -2159,8 +2861,8 @@ if HAS_PYSIDE6:
             return None
         if key in _TILE_COVER_CACHE:
             return _TILE_COVER_CACHE[key]
-        pm = QPixmap(cover_path)
-        if pm.isNull():
+        pm = load_best_pixmap(cover_path)
+        if pm is None or pm.isNull():
             return None
         scaled = pm.scaled(
             320, 298,
@@ -2204,8 +2906,8 @@ if HAS_PYSIDE6:
                 return None, None
             if cache_key in _TILE_ICON_CACHE:
                 return _TILE_ICON_CACHE[cache_key]
-            pm = QPixmap(icon_path)
-            if not pm.isNull():
+            pm = load_best_pixmap(icon_path)
+            if pm is not None and not pm.isNull():
                 raw_pm = to_grayscale(pm) if is_missing else pm
         elif not has_cover and exe_path and os.path.isfile(exe_path):
             cache_key = ("exe", exe_path, bool(is_missing))
@@ -2217,8 +2919,15 @@ if HAS_PYSIDE6:
 
         if raw_pm is None:
             return None, None
-        ic_large = raw_pm.scaled(128, 128, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        ic_badge = raw_pm.scaled(32, 32, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        # Keep crisp native resolution up to 256px (never blurry-upscale smaller icons)
+        if raw_pm.width() > 256 or raw_pm.height() > 256:
+            ic_large = raw_pm.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        else:
+            ic_large = raw_pm
+        if raw_pm.width() > 64 or raw_pm.height() > 64:
+            ic_badge = raw_pm.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        else:
+            ic_badge = raw_pm
         pair = (ic_large, ic_badge)
         if len(_TILE_ICON_CACHE) >= 48:
             _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
@@ -3182,8 +3891,8 @@ if HAS_PYSIDE6:
             cached = self._scaled_cache.get(skey)
             if cached is not None:
                 return cached
-            pm = QPixmap(path)
-            if pm.isNull():
+            pm = load_best_pixmap(path)
+            if pm is None or pm.isNull():
                 return None
             scaled = pm.scaled(
                 bw, bh, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
@@ -3695,12 +4404,18 @@ if HAS_PYSIDE6:
                     ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
                     max_ic = ped_sz * 0.76
                     ratio = min(max_ic / ipw, max_ic / iph)
+                    if max(ipw, iph) <= 32.0:
+                        # Avoid blurring genuinely low-res legacy icons beyond 2x
+                        ratio = min(ratio, 2.0)
+                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                     dw, dh = ipw * ratio, iph * ratio
                     p.drawPixmap(
                         QRectF(ic_cx - dw * 0.5, ic_cy - dh * 0.5, dw, dh),
                         self.icon_large,
                         QRectF(0.0, 0.0, ipw, iph),
                     )
+                    if max(ipw, iph) <= 32.0:
+                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 else:
                     p.setFont(self._font_initials)
                     p.setPen(QColor(255, 255, 255, 130))
@@ -3743,6 +4458,9 @@ if HAS_PYSIDE6:
                     x_cur += self._draw_pill(p, x_cur, y_cur, "✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")) + 5
                 elif self.game.get("source") == "steam":
                     x_cur += self._draw_pill(p, x_cur, y_cur, "Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")) + 5
+                v_cnt = len(self.game.get("variants") or [])
+                if v_cnt > 0:
+                    x_cur += self._draw_pill(p, x_cur, y_cur, f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")) + 5
 
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)
@@ -4116,9 +4834,9 @@ if HAS_PYSIDE6:
                 "QFrame#InspectorPanel { background: rgba(15, 14, 26, 244); border-left: 1px solid rgba(255, 255, 255, 36); }"
             )
 
-            lay = QVBoxLayout(self._panel)
-            lay.setContentsMargins(18, 16, 18, 16)
-            lay.setSpacing(10)
+            outer_lay = QVBoxLayout(self._panel)
+            outer_lay.setContentsMargins(16, 14, 12, 14)
+            outer_lay.setSpacing(8)
 
             hdr = QHBoxLayout()
             self._hdr_lbl = QLabel("GAME INSPECTOR")
@@ -4132,10 +4850,22 @@ if HAS_PYSIDE6:
             hdr.addWidget(self._hdr_lbl)
             hdr.addStretch()
             hdr.addWidget(b_x)
-            lay.addLayout(hdr)
+            outer_lay.addLayout(hdr)
+
+            self._scroll = QScrollArea()
+            self._scroll.setWidgetResizable(True)
+            self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            style_transparent_scroll_area(self._scroll)
+            body_w = QWidget()
+            body_w.setStyleSheet("background: transparent;")
+            lay = QVBoxLayout(body_w)
+            lay.setContentsMargins(0, 0, 6, 4)
+            lay.setSpacing(9)
+            self._scroll.setWidget(body_w)
+            outer_lay.addWidget(self._scroll, 1)
 
             self._art_lbl = QLabel()
-            self._art_lbl.setFixedHeight(148)
+            self._art_lbl.setFixedHeight(140)
             self._art_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._art_lbl.setStyleSheet("background: #0d0c16; border: 1px solid #26253b; border-radius: 12px;")
             lay.addWidget(self._art_lbl)
@@ -4155,15 +4885,85 @@ if HAS_PYSIDE6:
             self._play_btn.clicked.connect(self._launch_current)
             lay.addWidget(self._play_btn)
 
+            # Merged Version / Store switcher (visible only when merged variants exist)
+            self._ver_box = QWidget()
+            self._ver_box.setStyleSheet("background: transparent;")
+            vb_lay = QVBoxLayout(self._ver_box)
+            vb_lay.setContentsMargins(0, 2, 0, 2)
+            vb_lay.setSpacing(4)
+            ver_lbl = QLabel("Active version / store")
+            ver_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+            vb_lay.addWidget(ver_lbl)
+            ver_row = QHBoxLayout()
+            ver_row.setSpacing(6)
+            self._ver_combo = ModernComboBox()
+            self._ver_combo.setFixedHeight(32)
+            self._ver_combo.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 26px 0 10px; font-size: 12px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; } QComboBox QAbstractItemView { background: #171626; color: #e5e7eb; border: 1px solid #2c2a44; selection-background-color: #2c2848; }")
+            self._ver_combo.currentIndexChanged.connect(self._on_variant_selected)
+            b_split = QPushButton("Split")
+            b_split.setFixedSize(54, 32)
+            b_split.setToolTip("Split merged versions back into separate tiles")
+            b_split.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_split.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_split.clicked.connect(self._split_variants)
+            ver_row.addWidget(self._ver_combo, 1)
+            ver_row.addWidget(b_split)
+            vb_lay.addLayout(ver_row)
+            self._ver_box.hide()
+            lay.addWidget(self._ver_box)
+
             # Launch Arguments live editor
+            edit_ss = "QLineEdit { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 6px 10px; font-size: 12px; }"
+            browse_ss = "QPushButton { background: #1c1b2e; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 8px; font-size: 12px; font-weight: 700; } QPushButton:hover { background: #292642; }"
+
             arg_lbl = QLabel("Launch arguments")
             arg_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
             lay.addWidget(arg_lbl)
             self._args_edit = QLineEdit()
             self._args_edit.setPlaceholderText("-novid -dx12")
-            self._args_edit.setStyleSheet("QLineEdit { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; }")
+            self._args_edit.setStyleSheet(edit_ss)
             self._args_edit.editingFinished.connect(self._save_args)
             lay.addWidget(self._args_edit)
+
+            # Pre-Launch Action
+            pre_lbl = QLabel("Pre-launch action (optional .exe / .bat)")
+            pre_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
+            lay.addWidget(pre_lbl)
+            pre_row = QHBoxLayout()
+            pre_row.setSpacing(6)
+            self._pre_edit = QLineEdit()
+            self._pre_edit.setPlaceholderText(r"e.g. C:\Tools\DS4Windows.exe")
+            self._pre_edit.setStyleSheet(edit_ss)
+            self._pre_edit.editingFinished.connect(self._save_args)
+            b_pre = QPushButton("...")
+            b_pre.setFixedSize(32, 30)
+            b_pre.setToolTip("Browse executable or script")
+            b_pre.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_pre.setStyleSheet(browse_ss)
+            b_pre.clicked.connect(lambda: self._browse_action_target(self._pre_edit))
+            pre_row.addWidget(self._pre_edit, 1)
+            pre_row.addWidget(b_pre)
+            lay.addLayout(pre_row)
+
+            # Post-Exit Action
+            post_lbl = QLabel("Post-exit action (optional .exe / .bat)")
+            post_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
+            lay.addWidget(post_lbl)
+            post_row = QHBoxLayout()
+            post_row.setSpacing(6)
+            self._post_edit = QLineEdit()
+            self._post_edit.setPlaceholderText(r"e.g. C:\Scripts\cleanup.bat")
+            self._post_edit.setStyleSheet(edit_ss)
+            self._post_edit.editingFinished.connect(self._save_args)
+            b_post = QPushButton("...")
+            b_post.setFixedSize(32, 30)
+            b_post.setToolTip("Browse executable or script")
+            b_post.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_post.setStyleSheet(browse_ss)
+            b_post.clicked.connect(lambda: self._browse_action_target(self._post_edit))
+            post_row.addWidget(self._post_edit, 1)
+            post_row.addWidget(b_post)
+            lay.addLayout(post_row)
 
             # Quick Toggles: High-Perf GPU & Run as Administrator
             r_gpu = QHBoxLayout()
@@ -4256,8 +5056,8 @@ if HAS_PYSIDE6:
             )
             art = g.get("hero_path", "") if (g.get("hero_path") and os.path.isfile(g["hero_path"])) else g.get("cover_path", "")
             if art and os.path.isfile(art):
-                pm = QPixmap(art)
-                if not pm.isNull():
+                pm = load_best_pixmap(art)
+                if pm is not None and not pm.isNull():
                     sc = pm.scaled(318, 146, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                     cx0 = max(0, (sc.width() - 318) // 2)
                     cy0 = max(0, (sc.height() - 146) // 2)
@@ -4269,13 +5069,51 @@ if HAS_PYSIDE6:
                 self._art_lbl.setPixmap(QPixmap())
                 self._art_lbl.setText("No artwork")
 
-            self._play_btn.setStyleSheet(
-                f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; font-size: 13px; font-weight: 800; }}"
-                f"QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}"
-            )
+            is_running = self._gid in self._win.running_sessions
+            is_miss = is_game_missing(g)
+            if is_miss:
+                self._play_btn.setText("Locate Missing .exe")
+                self._play_btn.setStyleSheet(
+                    "QPushButton { background: #ea580c; color: #ffffff; border: none; border-radius: 10px; font-size: 13px; font-weight: 800; }"
+                    "QPushButton:hover { background: #c2410c; }"
+                )
+            elif is_running:
+                self._play_btn.setText("●  PLAYING")
+                self._play_btn.setStyleSheet(
+                    "QPushButton { background: #166534; color: #ffffff; border: none; border-radius: 10px; font-size: 13px; font-weight: 800; }"
+                    "QPushButton:hover { background: #15803d; }"
+                )
+            else:
+                self._play_btn.setText("▶  PLAY GAME")
+                self._play_btn.setStyleSheet(
+                    f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; font-size: 13px; font-weight: 800; }}"
+                    f"QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}"
+                )
             self._args_edit.blockSignals(True)
             self._args_edit.setText(g.get("launch_args", ""))
             self._args_edit.blockSignals(False)
+            self._pre_edit.blockSignals(True)
+            self._pre_edit.setText(g.get("pre_launch_cmd", ""))
+            self._pre_edit.blockSignals(False)
+            self._post_edit.blockSignals(True)
+            self._post_edit.setText(g.get("post_exit_cmd", ""))
+            self._post_edit.blockSignals(False)
+
+            variants = g.get("variants") or []
+            if variants:
+                self._ver_combo.blockSignals(True)
+                self._ver_combo.clear()
+                active_lbl = (g.get("variant_label") or "").strip() or make_variant_label(
+                    g.get("source", "local"), g.get("exe_path", ""), g.get("steam_appid")
+                )
+                self._ver_combo.addItem(f"{active_lbl} (Active)")
+                for v in variants:
+                    self._ver_combo.addItem(v.get("label") or make_variant_label(v.get("source", "local"), v.get("exe_path", ""), v.get("steam_appid")))
+                self._ver_combo.setCurrentIndex(0)
+                self._ver_combo.blockSignals(False)
+                self._ver_box.show()
+            else:
+                self._ver_box.hide()
 
             self._sw_gpu.accent = t["accent"]
             self._sw_gpu.setChecked(get_gpu_preference(g.get("exe_path", "")))
@@ -4299,16 +5137,44 @@ if HAS_PYSIDE6:
             if gid:
                 self._win.delete_game(gid)
 
+        def _browse_action_target(self, edit_w: QLineEdit):
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Select Script or Executable", "", "Programs & Scripts (*.exe *.bat *.cmd *.ps1);;All Files (*.*)"
+            )
+            if path:
+                edit_w.setText(os.path.normpath(path))
+                self._save_args()
+
+        def _on_variant_selected(self, idx: int):
+            if idx <= 0 or not self._gid:
+                return
+            self._win.switch_variant_for_game(self._gid, idx - 1)
+            self.refresh_content()
+
+        def _split_variants(self):
+            if self._gid:
+                self._win.unmerge_game(self._gid)
+                self.refresh_content()
+
         def _save_args(self):
             if not self._gid:
                 return
             txt = self._args_edit.text().strip()
+            pre_txt = self._pre_edit.text().strip()
+            post_txt = self._post_edit.text().strip()
             for g in self._win.data.get("games", []):
                 if g["id"] == self._gid:
-                    if g.get("launch_args", "") != txt:
+                    changed = (
+                        g.get("launch_args", "") != txt
+                        or g.get("pre_launch_cmd", "") != pre_txt
+                        or g.get("post_exit_cmd", "") != post_txt
+                    )
+                    if changed:
                         g["launch_args"] = txt
+                        g["pre_launch_cmd"] = pre_txt
+                        g["post_exit_cmd"] = post_txt
                         save_data(self._win.data, self._win.reg_path)
-                        self._win.notify("Saved launch arguments")
+                        self._win.notify("Saved launch & action settings")
                     break
 
         def _on_gpu_toggled(self, val: bool):
@@ -4357,6 +5223,9 @@ if HAS_PYSIDE6:
         cover_ready = Signal(str, str)
         web_art_result = Signal(str, str, str, str)
         sgdb_art_ready = Signal(str, dict, str)
+        update_check_done = Signal(dict, str, bool)
+        update_download_done = Signal(str, str)
+        booster_done = Signal(str)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True):
             super().__init__()
@@ -4377,7 +5246,10 @@ if HAS_PYSIDE6:
             self.setAcceptDrops(True)
 
             self.data = load_data(self.reg_path)
-            self.sfx = SoundEffectsManager(muted=bool(self.data["settings"].get("sound_muted", False)))
+            self.sfx = SoundEffectsManager(
+                muted=bool(self.data["settings"].get("sound_muted", False)),
+                volume=int(self.data["settings"].get("sfx_volume", 85)),
+            )
             self.xbox = XboxControllerPoller()
 
             self.current_filter = "all"
@@ -4414,6 +5286,11 @@ if HAS_PYSIDE6:
             self._last_activity_ts = time.time()
             self._saved_power_plan_guid = ""
             self._saved_power_plan_name = ""
+            self._boosted_apps = []
+            self._booster_lock = threading.Lock()
+            self._checking_updates = False
+            self._downloading_update = False
+            self._latest_update_info = None
             self._hi_res_active = False
             self._resize_cursor_shape = None
             self._manual_resize_edge = ""
@@ -4424,6 +5301,9 @@ if HAS_PYSIDE6:
             self.cover_ready.connect(self._on_cover_ready)
             self.web_art_result.connect(self._on_web_art_result)
             self.sgdb_art_ready.connect(self._on_sgdb_art_ready)
+            self.update_check_done.connect(self._on_update_check_done)
+            self.update_download_done.connect(self._on_update_download_done)
+            self.booster_done.connect(lambda msg: self.notify(msg, "#22c55e") if msg else None)
 
             self._build_ui()
             self._setup_shortcuts()
@@ -4463,6 +5343,13 @@ if HAS_PYSIDE6:
             self._pad_timer.timeout.connect(self._poll_xbox_controller)
             if self.data["settings"].get("controller_nav", False):
                 self._pad_timer.start(1000)
+
+            self._update_check_timer = QTimer(self)
+            self._update_check_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._update_check_timer.setSingleShot(True)
+            self._update_check_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
+            if self._integrations and self.data["settings"].get("auto_check_updates", True):
+                self._update_check_timer.start(3500)
 
         # ---- Activity, Parallax & Keyboard/Controller Navigation ----
 
@@ -4559,6 +5446,10 @@ if HAS_PYSIDE6:
                 else:
                     if self._clock_timer.isActive():
                         self._clock_timer.stop()
+                    if hasattr(self, "_status_clear_timer") and self._status_clear_timer.isActive():
+                        self._status_clear_timer.stop()
+                    if hasattr(self, "_search_timer") and self._search_timer.isActive():
+                        self._search_timer.stop()
             if hasattr(self, "_pad_timer"):
                 want_pad = active and bool(self.data["settings"].get("controller_nav", False))
                 if not want_pad:
@@ -4761,6 +5652,7 @@ if HAS_PYSIDE6:
                 getattr(self, "_zoom_save_timer", None),
                 getattr(self, "_search_timer", None),
                 getattr(self, "_status_clear_timer", None),
+                getattr(self, "_update_check_timer", None),
                 getattr(getattr(self, "sidebar_rail", None), "_timer", None),
                 getattr(getattr(self, "toast_overlay", None), "_timer", None),
                 getattr(getattr(self, "inspector", None), "_timer", None),
@@ -4781,6 +5673,7 @@ if HAS_PYSIDE6:
             except Exception:
                 pass
             self._restore_power_profile()
+            self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
             self._unregister_global_hotkey()
             if self._single_server:
@@ -4842,6 +5735,7 @@ if HAS_PYSIDE6:
             except Exception:
                 pass
             self._restore_power_profile()
+            self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
             self._unregister_global_hotkey()
             if self._single_server:
@@ -5103,6 +5997,7 @@ if HAS_PYSIDE6:
                 ("plus", "Add game", self.add_game),
                 ("steam", "Steam games", self.import_steam),
                 ("folder", "Game folders", self.manage_folders_dialog),
+                ("merge", "Merge duplicates", self.show_merge_duplicates_dialog),
                 ("chart", "Play time", self.show_playtime),
                 ("dice", "Surprise me", self.surprise_me),
                 ("info", "Diagnose", self.show_diagnose),
@@ -5290,8 +6185,7 @@ if HAS_PYSIDE6:
             self.scroll.zoom_requested.connect(self._on_wheel_zoom)
             self.scroll.setWidgetResizable(True)
             self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-            self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + build_scrollbar_qss())
+            style_transparent_scroll_area(self.scroll)
             self.content_holder = QWidget()
             self.content_holder.setStyleSheet("background: transparent;")
             self.content_lay = QVBoxLayout(self.content_holder)
@@ -5347,6 +6241,7 @@ if HAS_PYSIDE6:
             for label, fn in (
                 ("★ Toggle Favorite", self.batch_toggle_favorite),
                 ("🛡 Toggle Admin", self.batch_toggle_admin),
+                ("⇄ Merge Selected", self.batch_merge_selected),
                 ("✕ Remove Selected", self.batch_remove),
                 ("Clear", lambda: self.clear_selection(True)),
             ):
@@ -5495,10 +6390,17 @@ if HAS_PYSIDE6:
                 f"QFrame#DropOverlay {{ background: rgba(14, 13, 25, 220); border: 2px dashed {t['accent']}; border-radius: 16px; margin: 18px; }}"
             )
             if hasattr(self, "scroll"):
-                self.scroll.setStyleSheet(
-                    "QScrollArea { background: transparent; border: none; }"
-                    + build_scrollbar_qss(t["accent"], t["btn"])
-                )
+                style_transparent_scroll_area(self.scroll, t["accent"], t["btn"])
+            if hasattr(self, "inspector") and hasattr(self.inspector, "_scroll"):
+                style_transparent_scroll_area(self.inspector._scroll, t["accent"], t["btn"])
+            if hasattr(self, "sort_combo"):
+                self.sort_combo.setStyleSheet("""
+                    QComboBox { background: #141422; color: #e5e7eb; border: 1px solid #26253b; border-radius: 10px; padding: 0 28px 0 12px; font-size: 12.5px; }
+                    QComboBox:hover { border-color: #3a385c; }
+                    QComboBox::drop-down { border: none; width: 26px; background: transparent; }
+                    QComboBox::down-arrow { image: none; }
+                    QComboBox QAbstractItemView { background: #171626; color: #e5e7eb; border: 1px solid #2c2a44; selection-background-color: #2c2848; outline: none; padding: 4px; }
+                """ + build_scrollbar_qss(t["accent"], t["btn"]))
             self._update_nav_styles()
             self._update_view_buttons()
             if rerender:
@@ -5750,6 +6652,250 @@ if HAS_PYSIDE6:
             self._update_batch_bar()
             save_data(self.data, self.reg_path)
             self.refresh_ui(f"Removed {removed} selected game(s)")
+
+        def batch_merge_selected(self):
+            if len(self.selected_ids) < 2:
+                self.notify("Select 2 or more games (Ctrl+Click) to merge")
+                return
+            cnt = len(self.selected_ids)
+            merged = merge_game_records(self.data["games"], list(self.selected_ids))
+            if not merged:
+                return
+            self.selected_ids.clear()
+            self._update_batch_bar()
+            save_data(self.data, self.reg_path)
+            self.refresh_ui(f"Merged {cnt} games into {merged['name']}")
+            self.notify(f"Merged {cnt} versions into {merged['name']}")
+
+        def switch_variant_for_game(self, gid: str, variant_idx: int):
+            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            if not game:
+                return
+            if switch_game_variant(game, variant_idx):
+                self.sfx.play("click")
+                save_data(self.data, self.reg_path)
+                self.render_games()
+                self.notify(f"{game['name']}: switched to {game.get('variant_label', game.get('source', 'local'))}")
+
+        def unmerge_game(self, gid: str):
+            created = unmerge_game_variants(self.data["games"], gid)
+            if created:
+                self.sfx.play("click")
+                save_data(self.data, self.reg_path)
+                self.refresh_ui(f"Split {len(created)} merged version(s) back into separate tiles")
+                self.notify(f"Split into {len(created) + 1} separate tiles")
+
+        def show_merge_duplicates_dialog(self):
+            t = self._cur_theme()
+            groups = find_duplicate_game_groups(self.data.get("games", []))
+            dlg = self._dark_dialog("Duplicate Game Merger", 560)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            intro = QLabel(
+                "Group copies of the same game across Steam and local folders into a single tile with a version switcher. "
+                "You can also Ctrl+Click any 2+ tiles and press <b>Merge Selected</b>."
+            )
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+
+            if not groups:
+                empty_lbl = QLabel("No duplicate titles detected in your library.")
+                empty_lbl.setStyleSheet("color: #9ea0b8; padding: 14px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
+                lay.addWidget(empty_lbl)
+            else:
+                sc = QScrollArea()
+                sc.setWidgetResizable(True)
+                style_transparent_scroll_area(sc, t["accent"], t["btn"])
+                body = QWidget()
+                body.setStyleSheet("background: transparent;")
+                bl = QVBoxLayout(body)
+                bl.setContentsMargins(0, 0, 4, 0)
+                bl.setSpacing(8)
+                for grp in groups:
+                    card = QFrame()
+                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 10, 12, 10)
+                    sources_txt = "  +  ".join(
+                        make_variant_label(g.get("source", "local"), g.get("exe_path", ""), g.get("steam_appid"))
+                        for g in grp
+                    )
+                    info_lbl = QLabel(f"<b>{grp[0]['name']}</b> ({len(grp)} copies)<br><span style='color:#9ea0b8; font-size:11.5px;'>{sources_txt}</span>")
+                    info_lbl.setWordWrap(True)
+                    b_m = QPushButton("Merge")
+                    b_m.setFixedSize(76, 30)
+                    b_m.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_m.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; }}")
+                    gids = [g["id"] for g in grp]
+                    def _do_one(_, ids=gids, card_w=card, btn_w=b_m):
+                        merged = merge_game_records(self.data["games"], ids)
+                        if merged:
+                            save_data(self.data, self.reg_path)
+                            btn_w.setText("Merged")
+                            btn_w.setEnabled(False)
+                            card_w.setStyleSheet("QFrame { background: #10241b; border: 1px solid #166534; border-radius: 10px; }")
+                            self.refresh_ui(f"Merged duplicates into {merged['name']}")
+                            self.notify(f"Merged into {merged['name']}")
+                    b_m.clicked.connect(_do_one)
+                    cl.addWidget(info_lbl, 1)
+                    cl.addWidget(b_m)
+                    bl.addWidget(card)
+                bl.addStretch()
+                sc.setWidget(body)
+                lay.addWidget(sc, 1)
+
+            row = QHBoxLayout()
+            row.addStretch()
+            if groups:
+                b_all = QPushButton(f"Merge All ({len(groups)} groups)")
+                b_all.setFixedHeight(36)
+                b_all.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_all.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+                def _merge_all():
+                    merged_cnt = 0
+                    for grp in find_duplicate_game_groups(self.data["games"]):
+                        if merge_game_records(self.data["games"], [g["id"] for g in grp]):
+                            merged_cnt += 1
+                    save_data(self.data, self.reg_path)
+                    dlg.accept()
+                    self.refresh_ui(f"Merged {merged_cnt} duplicate group(s)")
+                    self.notify(f"Merged {merged_cnt} duplicate group(s)")
+                b_all.clicked.connect(_merge_all)
+                row.addWidget(b_all)
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(36)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.accept)
+            row.addWidget(b_close)
+            lay.addLayout(row)
+            dlg.exec()
+
+        # ---- Built-In GitHub Auto-Updater ----
+
+        def check_for_updates(self, manual: bool = False):
+            if self._checking_updates:
+                return
+            self._checking_updates = True
+            if manual:
+                self.set_status("Checking GitHub for updates...")
+
+            def _worker():
+                try:
+                    info = check_github_latest_release(GITHUB_REPO, APP_VERSION)
+                    self.update_check_done.emit(info, "", bool(manual))
+                except Exception as exc:
+                    self.update_check_done.emit({}, str(exc), bool(manual))
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_update_check_done(self, info: dict, err: str, manual: bool):
+            self._checking_updates = False
+            if err:
+                if manual:
+                    self.notify(f"Update check failed: {err}", "#ea580c")
+                return
+            self._latest_update_info = info
+            if not info.get("available"):
+                if manual:
+                    self.notify(f"You're up to date (v{APP_VERSION})", "#22c55e")
+                return
+            latest = info.get("latest_version", "")
+            skipped = (self.data["settings"].get("skipped_update_version") or "").strip()
+            if not manual and skipped and skipped == latest:
+                return
+            self.notify(f"Update available: v{latest}", "#22c55e")
+            self.show_update_dialog(info)
+
+        def show_update_dialog(self, info: dict):
+            t = self._cur_theme()
+            latest = info.get("latest_version", "")
+            dl_url = info.get("download_url", "")
+            rel_url = info.get("release_url", "")
+            asset_name = info.get("asset_name", "")
+            notes = info.get("notes") or "A new release of GamesBai Launcher is available on GitHub."
+
+            dlg = self._dark_dialog(f"Update Available — v{latest}", 500)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            hdr = QLabel(
+                f"<b style='font-size:15px; color:#ffffff;'>GamesBai Launcher v{latest} is available!</b><br>"
+                f"<span style='color:#9ea0b8;'>Installed: v{APP_VERSION}  →  Latest: v{latest}</span>"
+            )
+            lay.addWidget(hdr)
+
+            notes_lbl = QLabel(notes[:900] + ("..." if len(notes) > 900 else ""))
+            notes_lbl.setWordWrap(True)
+            notes_lbl.setStyleSheet("background: #0d0c16; color: #d5d7e6; border: 1px solid #24233a; border-radius: 10px; padding: 12px; font-size: 12px;")
+            lay.addWidget(notes_lbl)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            b_skip = QPushButton("Skip Version")
+            b_skip.setFixedHeight(36)
+            b_skip.setStyleSheet("QPushButton { background: #1a192c; color: #9ca3af; border: 1px solid #2e2d45; border-radius: 9px; padding: 0 12px; }")
+            def _skip():
+                self.data["settings"]["skipped_update_version"] = latest
+                save_data(self.data, self.reg_path)
+                dlg.reject()
+            b_skip.clicked.connect(_skip)
+
+            b_web = QPushButton("Open GitHub")
+            b_web.setFixedHeight(36)
+            b_web.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 14px; font-weight: 600; }")
+            b_web.clicked.connect(lambda: (webbrowser.open(rel_url), dlg.accept()))
+
+            row.addWidget(b_skip)
+            row.addStretch()
+            row.addWidget(b_web)
+
+            if asset_name.lower().endswith(".exe") and sys.platform == "win32":
+                b_inst = QPushButton("Download & Install")
+                b_inst.setFixedHeight(36)
+                b_inst.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+                def _dl_inst():
+                    dlg.accept()
+                    self.start_update_download(dl_url, asset_name)
+                b_inst.clicked.connect(_dl_inst)
+                row.addWidget(b_inst)
+            else:
+                b_later = QPushButton("Later")
+                b_later.setFixedHeight(36)
+                b_later.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 14px; }")
+                b_later.clicked.connect(dlg.reject)
+                row.addWidget(b_later)
+
+            lay.addLayout(row)
+            dlg.exec()
+
+        def start_update_download(self, url: str, asset_name: str):
+            if self._downloading_update:
+                self.notify("Update download already in progress...")
+                return
+            self._downloading_update = True
+            self.notify(f"Downloading {asset_name}...")
+            def _worker():
+                try:
+                    saved = download_update_installer(url, asset_name=asset_name)
+                    self.update_download_done.emit(saved, "")
+                except Exception as exc:
+                    self.update_download_done.emit("", str(exc))
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_update_download_done(self, saved_path: str, err: str):
+            self._downloading_update = False
+            if err:
+                self.notify(f"Update download failed: {err}", "#ea580c")
+                return
+            self.notify("Launching updater installer...", "#22c55e")
+            try:
+                os.startfile(saved_path)
+                self.quit_app()
+            except Exception as exc:
+                self.notify(f"Could not start installer: {exc}", "#ea580c")
 
         def _on_tile_reordered(self, src_gid: str, dst_gid: str):
             if reorder_games_custom(self.data["games"], src_gid, dst_gid):
@@ -6196,6 +7342,12 @@ if HAS_PYSIDE6:
                     b_a.setFixedHeight(19)
                     b_a.setStyleSheet("background: rgba(120,53,15,205); color: #fde68a; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
                     sub.addWidget(b_a)
+                v_cnt = len(g.get("variants") or [])
+                if v_cnt > 0:
+                    b_v = QLabel(f"{v_cnt + 1} versions")
+                    b_v.setFixedHeight(19)
+                    b_v.setStyleSheet("background: rgba(15,118,110,210); color: #ccfbf1; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
+                    sub.addWidget(b_v)
 
             meta = QLabel(f"{fmt_playtime(g.get('playtime_sec', 0))}  •  {fmt_last_played(g.get('last_played'))}")
             meta.setStyleSheet(
@@ -6285,6 +7437,10 @@ if HAS_PYSIDE6:
                 a_badm.triggered.connect(self.batch_toggle_admin)
                 menu.addAction(a_badm)
 
+                a_bmerge = QAction(f"⇄ Merge {cnt} selected games into one tile", self)
+                a_bmerge.triggered.connect(self.batch_merge_selected)
+                menu.addAction(a_bmerge)
+
                 menu.addSeparator()
                 a_brem = QAction(f"Remove {cnt} selected games", self)
                 a_brem.triggered.connect(self.batch_remove)
@@ -6308,6 +7464,25 @@ if HAS_PYSIDE6:
             a_insp = QAction("Game Inspector / Launch Options...", self)
             a_insp.triggered.connect(lambda: self.open_game_inspector(gid))
             menu.addAction(a_insp)
+
+            variants = game.get("variants") or []
+            if variants:
+                ver_menu = menu.addMenu(f"Switch version ({len(variants) + 1})")
+                active_lbl = (game.get("variant_label") or "").strip() or make_variant_label(
+                    game.get("source", "local"), game.get("exe_path", ""), game.get("steam_appid")
+                )
+                a_cur_v = QAction(f"✓ {active_lbl} (Active)", self)
+                a_cur_v.setEnabled(False)
+                ver_menu.addAction(a_cur_v)
+                for v_idx, v in enumerate(variants):
+                    v_lbl = v.get("label") or make_variant_label(v.get("source", "local"), v.get("exe_path", ""), v.get("steam_appid"))
+                    a_v = QAction(v_lbl, self)
+                    a_v.triggered.connect(lambda _, g_id=gid, vi=v_idx: self.switch_variant_for_game(g_id, vi))
+                    ver_menu.addAction(a_v)
+                ver_menu.addSeparator()
+                a_split = QAction("Split merged versions", self)
+                a_split.triggered.connect(lambda _, g_id=gid: self.unmerge_game(g_id))
+                ver_menu.addAction(a_split)
 
             a_ren = QAction("Rename", self)
             a_ren.triggered.connect(lambda: self._start_inline_rename(gid))
@@ -6341,21 +7516,9 @@ if HAS_PYSIDE6:
             a_cov.triggered.connect(lambda: self.change_local_artwork(gid, "cover"))
             menu.addAction(a_cov)
 
-            a_sgdb = QAction("Fetch artwork from SteamGridDB", self)
-            a_sgdb.triggered.connect(lambda: self.fetch_sgdb_for_game(gid, force=True))
-            menu.addAction(a_sgdb)
-
             a_web = QAction("Download cover / icon from web...", self)
             a_web.triggered.connect(lambda: self.download_artwork_dialog(gid))
             menu.addAction(a_web)
-
-            a_col = QAction("Set custom tile colour...", self)
-            a_col.triggered.connect(lambda: self.pick_tile_color(gid))
-            menu.addAction(a_col)
-            if game.get("custom_color"):
-                a_clr_col = QAction("Reset tile colour", self)
-                a_clr_col.triggered.connect(lambda: self.set_tile_color(gid, ""))
-                menu.addAction(a_clr_col)
 
             if game.get("exe_path") and os.path.isfile(game["exe_path"]):
                 menu.addSeparator()
@@ -6423,6 +7586,8 @@ if HAS_PYSIDE6:
                 set_gpu_preference(game["exe_path"], True)
 
             power_note = self._activate_gaming_power_profile()
+            boost_note = self._activate_app_booster()
+            self._run_pre_launch_actions(game)
 
             record_play_session(self.data, gid, elapsed_sec=0, count_session=True)
             save_data(self.data, self.reg_path)
@@ -6433,7 +7598,7 @@ if HAS_PYSIDE6:
                 self._play_timer.start(1000)
             self._update_now_playing_bar()
             self.render_games()
-            self.notify(f"Playing {gname}{power_note}", "#22c55e")
+            self.notify(f"Playing {gname}{power_note}{boost_note}", "#22c55e")
 
             hide_on_play = bool(self.data["settings"].get("hide_on_play", True))
 
@@ -6445,6 +7610,7 @@ if HAS_PYSIDE6:
                     if not self.running_sessions:
                         self._play_timer.stop()
                         self._restore_power_profile()
+                        self._restore_boosted_apps(async_mode=True)
                     self._update_now_playing_bar()
                     self.render_games()
                     self.status_lbl.setText(f"Could not launch via Steam: {exc}")
@@ -6476,7 +7642,7 @@ if HAS_PYSIDE6:
                         return
                 else:
                     try:
-                        extra = shlex.split(args_str, posix=False) if args_str else []
+                        extra = [_unquote_win_token(tok) for tok in shlex.split(args_str, posix=False)] if args_str else []
                     except ValueError:
                         extra = args_str.split()
                     proc = subprocess.Popen(
@@ -6515,10 +7681,11 @@ if HAS_PYSIDE6:
                 d = load_data(self.reg_path)
                 record_play_session(d, gid, elapsed_sec=elapsed_sec, count_session=False)
                 save_data(d, self.reg_path)
+            self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
             restored_note = ""
             if not self.running_sessions:
                 self._play_timer.stop()
-                restored_note = self._restore_power_profile()
+                restored_note = self._restore_power_profile() + self._restore_boosted_apps()
             self._update_now_playing_bar()
             self.refresh_ui(f"Finished playing {gname}{restored_note}")
             if restored_note:
@@ -6559,6 +7726,57 @@ if HAS_PYSIDE6:
             if set_active_power_plan(guid):
                 return f"  [Restored {name}]"
             return ""
+
+        def _activate_app_booster(self) -> str:
+            """Close configured background apps off the UI thread when the first game launches."""
+            s = self.data["settings"]
+            if not s.get("app_booster_enabled", False) or self.running_sessions:
+                return ""
+            apps = parse_process_list(s.get("booster_apps", DEFAULT_BOOSTER_APPS))
+            if not apps or sys.platform != "win32":
+                return ""
+            def _worker():
+                closed = boost_close_apps(apps)
+                if closed:
+                    with self._booster_lock:
+                        self._boosted_apps.extend(closed)
+                    self.booster_done.emit(f"App Booster closed {len(closed)} background app{'s' if len(closed) != 1 else ''}")
+            threading.Thread(target=_worker, daemon=True).start()
+            return ""
+
+        def _restore_boosted_apps(self, async_mode: bool = True) -> str:
+            """Re-open background apps closed by App Booster once all games exit."""
+            with self._booster_lock:
+                if not self._boosted_apps:
+                    return ""
+                saved = list(self._boosted_apps)
+                self._boosted_apps.clear()
+            if not self.data["settings"].get("booster_relaunch", True):
+                return ""
+            if async_mode:
+                def _worker():
+                    cnt = boost_restore_apps(saved)
+                    if cnt:
+                        self.booster_done.emit(f"App Booster re-opened {cnt} app{'s' if cnt != 1 else ''}")
+                threading.Thread(target=_worker, daemon=True).start()
+                return ""
+            cnt = boost_restore_apps(saved)
+            return f"  [Re-opened {cnt} app{'s' if cnt != 1 else ''}]" if cnt else ""
+
+        def _run_pre_launch_actions(self, game: dict):
+            g_cmd = (self.data["settings"].get("global_pre_launch_cmd") or "").strip()
+            p_cmd = (game.get("pre_launch_cmd") or "").strip()
+            for cmd in (g_cmd, p_cmd):
+                if cmd:
+                    threading.Thread(target=run_action_command, args=(cmd, False, 12), daemon=True).start()
+
+        def _run_post_exit_actions(self, gid: str, is_last_game: bool):
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            p_cmd = (game.get("post_exit_cmd") or "").strip() if game else ""
+            g_cmd = (self.data["settings"].get("global_post_exit_cmd") or "").strip() if is_last_game else ""
+            for cmd in (p_cmd, g_cmd):
+                if cmd:
+                    threading.Thread(target=run_action_command, args=(cmd, False, 12), daemon=True).start()
 
         def _update_now_playing_bar(self):
             if not self.running_sessions:
@@ -6830,9 +8048,11 @@ if HAS_PYSIDE6:
             target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
             dest = target_dir / f"{kind}_{gid}{ext}"
             try:
-                shutil.copy2(img_path, dest)
+                shutil.copyfile(img_path, dest)
             except Exception:
                 dest = Path(img_path)
+            _TILE_ICON_CACHE.clear()
+            _TILE_COVER_CACHE.clear()
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
                 if g["id"] == gid:
@@ -6968,8 +8188,7 @@ if HAS_PYSIDE6:
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            sc.setFrameShape(QFrame.Shape.NoFrame)
-            sc.setStyleSheet("QScrollArea { background: transparent; border: none; }" + build_scrollbar_qss(t["accent"], t["btn"]))
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
             sc_body = QWidget()
             sc_body.setStyleSheet("background: transparent;")
             lay = QVBoxLayout(sc_body)
@@ -7091,22 +8310,56 @@ if HAS_PYSIDE6:
             snd_row = QHBoxLayout()
             snd_row.addWidget(QLabel("Sound effects:"))
             snd_row.addStretch()
+            b_snd_dir = QPushButton("Sounds Folder")
+            b_snd_dir.setFixedHeight(26)
+            b_snd_dir.setToolTip("Drop click.wav, nav.wav, swoosh.wav, or intro.wav here for custom sound packs")
+            b_snd_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_snd_dir.setStyleSheet("QPushButton { background: #232238; color: #e5e7eb; border: 1px solid #353352; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            def _open_sounds_dir():
+                ensure_data_dirs()
+                if sys.platform == "win32":
+                    os.startfile(str(SOUNDS_DIR))
+            b_snd_dir.clicked.connect(_open_sounds_dir)
+
             b_test_snd = QPushButton("Test")
-            b_test_snd.setFixedSize(56, 26)
+            b_test_snd.setFixedSize(54, 26)
             b_test_snd.setCursor(Qt.CursorShape.PointingHandCursor)
             b_test_snd.setStyleSheet("QPushButton { background: #232238; color: #e5e7eb; border: 1px solid #353352; border-radius: 7px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
-            def _test_snd():
-                prev_m = self.sfx.muted
-                self.sfx.muted = False
-                self.sfx.play("click")
-                self.sfx.muted = prev_m
-            b_test_snd.clicked.connect(_test_snd)
             sw_snd = ToggleSwitch(not bool(s.get("sound_muted", False)))
             sw_snd.accent = t["accent"]
+            snd_row.addWidget(b_snd_dir)
+            snd_row.addSpacing(6)
             snd_row.addWidget(b_test_snd)
             snd_row.addSpacing(8)
             snd_row.addWidget(sw_snd)
             lay.addLayout(snd_row)
+
+            vol_row = QHBoxLayout()
+            init_vol = int(s.get("sfx_volume", 85))
+            vol_lbl = QLabel(f"SFX volume:  <b>{init_vol}%</b>")
+            sld_vol = QSlider(Qt.Orientation.Horizontal)
+            sld_vol.setRange(0, 100)
+            sld_vol.setValue(init_vol)
+            sld_vol.valueChanged.connect(lambda v: vol_lbl.setText(f"SFX volume:  <b>{v}%</b>"))
+            def _test_snd():
+                prev_m = self.sfx.muted
+                self.sfx.muted = False
+                self.sfx.play("click", volume_override=int(sld_vol.value()))
+                self.sfx.muted = prev_m
+            b_test_snd.clicked.connect(_test_snd)
+            vol_row.addWidget(vol_lbl)
+            vol_row.addWidget(sld_vol, 1)
+            lay.addLayout(vol_row)
+
+            custom_cues = self.sfx.list_custom_sounds()
+            pack_hint = QLabel(
+                f"Custom sound pack active: {', '.join(c + '.wav' for c in custom_cues)}"
+                if custom_cues
+                else "Custom sound packs: drop click.wav, nav.wav, swoosh.wav, or intro.wav into Sounds Folder."
+            )
+            pack_hint.setWordWrap(True)
+            pack_hint.setStyleSheet("color: #8b8ca6; font-size: 11px;")
+            lay.addWidget(pack_hint)
 
             # Divider: Windows Performance & Game Mode
             div1 = QFrame()
@@ -7138,6 +8391,63 @@ if HAS_PYSIDE6:
             sw_gamemode.accent = t["accent"]
             gm_row.addWidget(sw_gamemode)
             lay.addLayout(gm_row)
+
+            boost_row = QHBoxLayout()
+            boost_row.addWidget(QLabel("App Booster (close background apps on play):"))
+            boost_row.addStretch()
+            sw_booster = ToggleSwitch(bool(s.get("app_booster_enabled", False)))
+            sw_booster.accent = t["accent"]
+            boost_row.addWidget(sw_booster)
+            lay.addLayout(boost_row)
+
+            brel_row = QHBoxLayout()
+            brel_row.addWidget(QLabel("Re-open closed apps when game exits:"))
+            brel_row.addStretch()
+            sw_booster_relaunch = ToggleSwitch(bool(s.get("booster_relaunch", True)))
+            sw_booster_relaunch.accent = t["accent"]
+            brel_row.addWidget(sw_booster_relaunch)
+            lay.addLayout(brel_row)
+
+            ed_booster_apps = QLineEdit(", ".join(s.get("booster_apps", DEFAULT_BOOSTER_APPS)))
+            ed_booster_apps.setPlaceholderText("chrome.exe, msedge.exe, discord.exe, spotify.exe")
+            lay.addWidget(QLabel("Apps to close while gaming (comma-separated):"))
+            lay.addWidget(ed_booster_apps)
+
+            browse_s_ss = "QPushButton { background: #1c1b2e; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 8px; font-weight: 700; } QPushButton:hover { background: #292642; }"
+            def _pick_script(target_edit):
+                p, _ = QFileDialog.getOpenFileName(
+                    dlg, "Select Script or Executable", "", "Programs & Scripts (*.exe *.bat *.cmd *.ps1);;All Files (*.*)"
+                )
+                if p:
+                    target_edit.setText(os.path.normpath(p))
+
+            lay.addWidget(QLabel("Global pre-launch action (optional .exe / .bat / .ps1):"))
+            gpre_row = QHBoxLayout()
+            gpre_row.setSpacing(6)
+            ed_global_pre = QLineEdit(s.get("global_pre_launch_cmd", ""))
+            ed_global_pre.setPlaceholderText(r"e.g. C:\Tools\DS4Windows.exe")
+            b_gpre = QPushButton("...")
+            b_gpre.setFixedSize(32, 32)
+            b_gpre.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_gpre.setStyleSheet(browse_s_ss)
+            b_gpre.clicked.connect(lambda: _pick_script(ed_global_pre))
+            gpre_row.addWidget(ed_global_pre, 1)
+            gpre_row.addWidget(b_gpre)
+            lay.addLayout(gpre_row)
+
+            lay.addWidget(QLabel("Global post-exit action (optional .exe / .bat / .ps1):"))
+            gpost_row = QHBoxLayout()
+            gpost_row.setSpacing(6)
+            ed_global_post = QLineEdit(s.get("global_post_exit_cmd", ""))
+            ed_global_post.setPlaceholderText(r"e.g. C:\Scripts\restore.bat")
+            b_gpost = QPushButton("...")
+            b_gpost.setFixedSize(32, 32)
+            b_gpost.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_gpost.setStyleSheet(browse_s_ss)
+            b_gpost.clicked.connect(lambda: _pick_script(ed_global_post))
+            gpost_row.addWidget(ed_global_post, 1)
+            gpost_row.addWidget(b_gpost)
+            lay.addLayout(gpost_row)
 
             # Divider: SteamGridDB Auto-Art
             div2 = QFrame()
@@ -7195,6 +8505,30 @@ if HAS_PYSIDE6:
             sgdb_opt_row.addWidget(b_fetch_now)
             lay.addLayout(sgdb_opt_row)
 
+            # Divider: Built-In GitHub Auto-Updater
+            div3 = QFrame()
+            div3.setFixedHeight(1)
+            div3.setStyleSheet("background: #24233a;")
+            lay.addWidget(div3)
+
+            upd_hdr = QLabel(f"<b>Updates (Current: v{APP_VERSION})</b>")
+            upd_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
+            lay.addWidget(upd_hdr)
+
+            upd_row = QHBoxLayout()
+            upd_row.addWidget(QLabel("Auto-check GitHub releases on launch:"))
+            sw_auto_upd = ToggleSwitch(bool(s.get("auto_check_updates", True)))
+            sw_auto_upd.accent = t["accent"]
+            upd_row.addWidget(sw_auto_upd)
+            upd_row.addStretch()
+            b_chk_upd = QPushButton("Check Now")
+            b_chk_upd.setFixedHeight(30)
+            b_chk_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_chk_upd.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
+            b_chk_upd.clicked.connect(lambda: self.check_for_updates(manual=True))
+            upd_row.addWidget(b_chk_upd)
+            lay.addLayout(upd_row)
+
             # Save / Cancel
             btns = QHBoxLayout()
             btns.addStretch()
@@ -7224,6 +8558,14 @@ if HAS_PYSIDE6:
                 self._sync_power_state()
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
                 s["auto_game_mode"] = bool(sw_gamemode._checked)
+                s["sfx_volume"] = int(sld_vol.value())
+                self.sfx.set_volume(s["sfx_volume"])
+                s["app_booster_enabled"] = bool(sw_booster._checked)
+                s["booster_relaunch"] = bool(sw_booster_relaunch._checked)
+                s["booster_apps"] = parse_process_list(ed_booster_apps.text())
+                s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
+                s["global_post_exit_cmd"] = ed_global_post.text().strip()
+                s["auto_check_updates"] = bool(sw_auto_upd._checked)
                 s["steamgriddb_api_key"] = ed_sgdb.text().strip()
                 s["sgdb_auto_art"] = bool(sw_sgdb_auto._checked)
                 if s["auto_game_mode"] and sys.platform == "win32":
@@ -7419,6 +8761,9 @@ if HAS_PYSIDE6:
                 f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
                 f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
                 f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Zoom:</b> {int(self.data['settings'].get('tile_scale', 100))}%<br>"
+                f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({GITHUB_REPO}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
+                f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
+                f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {sum(1 for g in self.data['games'] if g.get('variants'))}<br>"
                 f"<b>Break Reminder:</b> {f'Every {brk}h' if brk else 'Off'}<br>"
                 f"<b>High-Perf GPU Rules:</b> {optimized} / {len(self.data['games'])}  •  <b>Forgotten:</b> {forgotten_cnt}  •  <b>Missing:</b> {missing_cnt}"
             )
@@ -7443,7 +8788,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.3.4 GamesBai Launcher Ultra-Light 60+ FPS + Sound test suite (22 groups)...")
+    print("Running v5.4.0 GamesBai Launcher test suite (27 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -7771,13 +9116,162 @@ def run_self_tests() -> int:
             winsound = orig_ws
             sys.platform = orig_plat
 
+        # 23. v5.4 Duplicate Game Merger (detection, merge, variant dup check, playable-first primary, switch, unmerge)
+        exe3 = f2 / "CyberLocal.exe"
+        exe3.write_bytes(b"MZ" + b"\x00" * 1024)
+        mg_steam = make_game_record("Cyberpunk 2077™", str(exe2), "steam", steam_appid="1091500")
+        mg_steam["playtime_sec"] = 3600; mg_steam["sessions"] = 4; mg_steam["last_played"] = now - 50
+        mg_local = make_game_record("cyberpunk-2077", str(exe3), "local")
+        mg_local["playtime_sec"] = 1800; mg_local["sessions"] = 2; mg_local["favorite"] = True; mg_local["last_played"] = now - 10
+        mg_other = make_game_record("Hollow Knight", str(exe2), "local")
+        mg_list = [mg_steam, mg_local, mg_other]
+        dup_grps = find_duplicate_game_groups(mg_list)
+        assert len(dup_grps) == 1 and len(dup_grps[0]) == 2
+        merged_rec = merge_game_records(mg_list, [mg_steam["id"], mg_local["id"]])
+        assert merged_rec is not None and len(mg_list) == 2
+        assert merged_rec["playtime_sec"] == 5400 and merged_rec["sessions"] == 6 and merged_rec["favorite"] is True
+        assert len(merged_rec["variants"]) == 1 and merged_rec["source"] == "steam"
+        # Variant-aware duplicate check prevents re-importing merged copies!
+        assert is_duplicate_game(mg_list, str(exe3)) is True
+        assert switch_game_variant(merged_rec, 0) is True
+        assert merged_rec["source"] == "local" and merged_rec["variants"][0]["source"] == "steam"
+        assert is_duplicate_game(mg_list, "", steam_appid="1091500") is True
+        # Missing primary copy loses priority to playable copy during merge
+        mg_miss = make_game_record("Elden Ring", str(tmp_dir / "gone.exe"), "local"); mg_miss["playtime_sec"] = 99999
+        mg_live = make_game_record("Elden Ring", str(exe3), "local"); mg_live["playtime_sec"] = 10
+        m2_list = [mg_miss, mg_live]
+        m2_res = merge_game_records(m2_list, [mg_miss["id"], mg_live["id"]])
+        assert m2_res["exe_path"] == os.path.normpath(str(exe3))
+        split_recs = unmerge_game_variants(mg_list, merged_rec["id"])
+        assert len(split_recs) == 1 and len(mg_list) == 3 and len(merged_rec["variants"]) == 0
+
+        # 24. v5.4 Pre-Launch / Post-Exit Actions (.bat/.ps1 wrapping) & App Booster safety filter
+        parsed_procs = parse_process_list("Chrome, discord.exe; explorer.exe, dwm.exe, GamesBaiLauncher.exe, spotify")
+        assert parsed_procs == ["chrome.exe", "discord.exe", "spotify.exe"], f"Unexpected booster list: {parsed_procs}"
+        ps_argv, _, ps_is_scr = prepare_action_argv(r"C:\Scripts\boost.ps1", platform_name="win32")
+        assert ps_is_scr is True and ps_argv[:4] == ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"][:4]
+        bat_argv, _, bat_is_scr = prepare_action_argv(r"C:\Scripts\boost.bat", platform_name="win32")
+        assert bat_is_scr is True and bat_argv[:2] == ["cmd.exe", "/c"]
+        q_argv, _, q_is_scr = prepare_action_argv(
+            r'"C:\Program Files\Python\python.exe" "C:\Users\Admin\Temp\write ok.py" --flag="val"',
+            platform_name="win32",
+        )
+        assert q_is_scr is False and q_argv == [
+            r"C:\Program Files\Python\python.exe",
+            r"C:\Users\Admin\Temp\write ok.py",
+            '--flag="val"',
+        ]
+        marker_file = tmp_dir / "action_ran.txt"
+        helper_py = tmp_dir / "write_ok.py"
+        helper_py.write_text("from pathlib import Path\n" + f"Path({str(marker_file)!r}).write_text('ok', encoding='utf-8')\n", encoding="utf-8")
+        ok_act = run_action_command(f'"{sys.executable}" "{helper_py}"', wait=True, timeout=5)
+        assert ok_act is True and marker_file.read_text(encoding="utf-8") == "ok"
+
+        # 25. v5.4 Built-In GitHub Auto-Updater (semver + mock Releases API + 404/429 handling + installer download)
+        assert parse_semver("v5.4.0") == (5, 4, 0) and parse_semver("5.4") == (5, 4, 0)
+        assert is_newer_version("v5.5.0", "5.4.0") is True
+        assert is_newer_version("v5.4.0", "5.4.0") is False
+        assert is_newer_version("v5.3.9", "5.4.0") is False
+        pe_stub = b"MZ" + b"\x00" * 128
+
+        class _MockGH(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                port_gh = self.server.server_address[1]
+                if self.path == "/releases/latest":
+                    body = json.dumps({
+                        "tag_name": "v5.5.0",
+                        "html_url": "https://github.com/leebayouk/GamesBai-Launcher/releases/tag/v5.5.0",
+                        "body": "New features!",
+                        "assets": [
+                            {"name": "GamesBaiLauncher_Portable.zip", "browser_download_url": f"http://127.0.0.1:{port_gh}/portable.zip"},
+                            {"name": "GamesBaiLauncher_Setup.exe", "browser_download_url": f"http://127.0.0.1:{port_gh}/setup.exe"},
+                        ],
+                    }).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path == "/releases/empty":
+                    self.send_response(404); self.end_headers()
+                elif self.path == "/releases/limited":
+                    self.send_response(429); self.end_headers()
+                elif self.path == "/setup.exe":
+                    self.send_response(200); self.end_headers(); self.wfile.write(pe_stub)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        gh_srv = socketserver.TCPServer(("127.0.0.1", 0), _MockGH)
+        gh_port = gh_srv.server_address[1]
+        threading.Thread(target=gh_srv.serve_forever, daemon=True).start()
+        try:
+            uinfo = check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/latest")
+            assert uinfo["available"] is True and uinfo["latest_version"] == "5.5.0"
+            assert uinfo["asset_name"] == "GamesBaiLauncher_Setup.exe"
+            dl_exe = download_update_installer(uinfo["download_url"], uinfo["asset_name"], dest_dir=tmp_dir / "upd")
+            assert os.path.isfile(dl_exe) and Path(dl_exe).read_bytes().startswith(b"MZ")
+            # 404 returns available=False gracefully; 429 raises clean rate-limit RuntimeError
+            u404 = check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/empty")
+            assert u404["available"] is False
+            got_rl = False
+            try:
+                check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/limited")
+            except RuntimeError as rl_exc:
+                got_rl = "rate limit" in str(rl_exc).lower()
+            assert got_rl is True
+        finally:
+            gh_srv.shutdown()
+            gh_srv.server_close()
+
+        # 26. v5.4 In-App SFX Volume Scaling (0-100%), Stale Cache Pruning & Corrupt Custom WAV Fallback
+        full_wav = synthesize_wav_bytes("click")
+        half_wav = scale_wav_bytes(full_wav, 0.5)
+        zero_wav = scale_wav_bytes(full_wav, 0.0)
+        assert half_wav.startswith(b"RIFF") and len(half_wav) == len(full_wav)
+        def _peak_amp(wb: bytes) -> int:
+            with wave.open(io.BytesIO(wb), "rb") as wf_:
+                fr = wf_.readframes(wf_.getnframes())
+            return max(abs(x) for x in struct.unpack(f"<{len(fr)//2}h", fr))
+        assert _peak_amp(full_wav) > _peak_amp(half_wav) > 0 and _peak_amp(zero_wav) == 0
+
+        pack_dir = tmp_dir / "custom_pack"
+        pack_dir.mkdir(parents=True)
+        custom_click = pack_dir / "click.wav"
+        custom_click.write_bytes(synthesize_wav_bytes("nav"))
+        # Corrupt custom file should be ignored safely (falls back to built-in synth)
+        (pack_dir / "nav.wav").write_bytes(b"NOT_A_WAV_FILE")
+        sfx_pack = SoundEffectsManager(muted=False, volume=100, sounds_dir=pack_dir)
+        assert sfx_pack.list_custom_sounds() == ["click"]
+        assert sfx_pack._ensure_wav_file("click") == str(custom_click)
+        sfx_pack.set_volume(50)
+        scaled_50 = sfx_pack._ensure_wav_file("click")
+        assert scaled_50 and scaled_50 != str(custom_click) and os.path.isfile(scaled_50)
+        sfx_pack.set_volume(75)
+        scaled_75 = sfx_pack._ensure_wav_file("click")
+        assert scaled_75 and os.path.isfile(scaled_75) and not os.path.exists(scaled_50)  # Stale cache pruned!
+        sfx_pack.set_volume(0)
+        assert sfx_pack.play("click") is False
+
+        # 27. Multi-resolution .ico highest-frame extraction (prevents blurry 16x16 frame-0 loading)
+        if ico_p.exists():
+            best_b, bw, bh = extract_best_ico_frame(ico_p.read_bytes())
+            assert bw == 256 and bh == 256 and best_b.startswith(b"\x89PNG\r\n\x1a\n")
+        small_dib = struct.pack("<IiiHH", 40, 16, 32, 1, 32) + b"\x00" * 32
+        big_dib = struct.pack("<IiiHH", 40, 128, 256, 1, 32) + b"\x00" * 64
+        synth_ico = (
+            struct.pack("<HHH", 0, 1, 2)
+            + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(small_dib), 6 + 32)
+            + struct.pack("<BBBBHHII", 128, 128, 0, 0, 1, 32, len(big_dib), 6 + 32 + len(small_dib))
+            + small_dib
+            + big_dib
+        )
+        out_ico, ow, oh = extract_best_ico_frame(synth_ico)
+        assert ow == 128 and oh == 128 and out_ico.startswith(b"\x00\x00\x01\x00\x01\x00")
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 22 v5.3.4 ULTRA-LIGHT 60+ FPS AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 27 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 

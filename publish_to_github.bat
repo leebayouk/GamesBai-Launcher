@@ -1,7 +1,7 @@
 @echo off
 setlocal
 echo ========================================================
-echo   GamesBai Launcher v5.3.4 - GitHub Release Publisher
+echo   GamesBai Launcher v5.4.0 - GitHub Release Publisher
 echo ========================================================
 echo.
 set /p REPO_URL="Paste your empty GitHub repo URL (e.g. https://github.com/YOURNAME/GamesBaiLauncher.git): "
@@ -17,21 +17,21 @@ if not exist ".git" (
 )
 
 git add .
-git commit -m "Release GamesBai Launcher v5.3.4"
+git commit -m "Release GamesBai Launcher v5.4.0"
 git remote remove origin 2>nul
 git remote add origin "%REPO_URL%"
 git push -u origin main
 if errorlevel 1 goto :error
 
-git tag -f v5.3.4
-git push -f origin v5.3.4
+git tag -f v5.4.0
+git push -f origin v5.4.0
 if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
 echo PUSHED! GitHub Actions is now automatically testing,
 echo compiling GamesBaiLauncher_Setup.exe, and publishing your
-echo v5.3.4 GitHub Release! Check the "Actions" tab on GitHub.
+echo v5.4.0 GitHub Release! Check the "Actions" tab on GitHub.
 echo ========================================================
 pause
 exit /b 0
