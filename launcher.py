@@ -14217,17 +14217,10 @@ def run_self_tests() -> int:
         bi_off = xb_test.get_battery_info()
         assert bi_off["type"] == "disconnected" and "label" in bi_off
 
-    if winreg is not None:
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
-        except OSError:
-            pass
-
-
         # 44. Special VALORANT / Riot Client auto-launcher & runtime redirection
-        riot_pd = tmp / "ProgramData"
+        riot_pd = tmp_dir / "ProgramData"
         (riot_pd / "Riot Games").mkdir(parents=True)
-        riot_client_dir = tmp / "Riot Games" / "Riot Client"
+        riot_client_dir = tmp_dir / "Riot Games" / "Riot Client"
         riot_client_dir.mkdir(parents=True)
         riot_exe = riot_client_dir / "RiotClientServices.exe"
         riot_exe.write_bytes(b"MZ" + b"\x00" * 64)
@@ -14235,7 +14228,7 @@ def run_self_tests() -> int:
             json.dumps({"rc_live": str(riot_exe), "rc_default": str(riot_exe)}),
             encoding="utf-8",
         )
-        val_live = tmp / "Riot Games" / "VALORANT" / "live"
+        val_live = tmp_dir / "Riot Games" / "VALORANT" / "live"
         val_bin = val_live / "ShooterGame" / "Binaries" / "Win64"
         val_bin.mkdir(parents=True)
         val_exe = val_live / "VALORANT.exe"
@@ -14276,7 +14269,7 @@ def run_self_tests() -> int:
         assert is_duplicate_game([val_rec], str(val_exe)) is True
 
         # 45. Auto Icon Detector (local .ico scoring, bad-name filtering, wrapper fallback & shortcut icons)
-        ic_game_dir = tmp / "Games" / "CyberRunner"
+        ic_game_dir = tmp_dir / "Games" / "CyberRunner"
         ic_game_dir.mkdir(parents=True)
         ic_exe = ic_game_dir / "CyberRunner.exe"
         ic_exe.write_bytes(b"MZ" + b"\x00" * 64)
@@ -14294,10 +14287,10 @@ def run_self_tests() -> int:
         assert norm_path_key(_clean_shortcut_icon_path(f"{good_ico},0")) == norm_path_key(str(good_ico))
 
         # 46. Desktop Game Auto-Detector (.url, .lnk, .exe, non-game filtering & Valorant shortcut)
-        fake_desk = tmp / "FakeDesktop"
+        fake_desk = tmp_dir / "FakeDesktop"
         fake_desk.mkdir()
         # Non-game browser shortcut (must be ignored)
-        chrome_exe = tmp / "Apps" / "chrome.exe"
+        chrome_exe = tmp_dir / "Apps" / "chrome.exe"
         chrome_exe.parent.mkdir(parents=True)
         chrome_exe.write_bytes(b"MZ" + b"\x00" * 32)
         chrome_lnk = fake_desk / "Google Chrome.lnk"
@@ -14306,7 +14299,7 @@ def run_self_tests() -> int:
         val_lnk = fake_desk / "VALORANT.lnk"
         val_lnk.write_bytes(b"LNK")
         # Standalone Unity game shortcut
-        unity_dir = tmp / "MyIndie" / "StarBlaster"
+        unity_dir = tmp_dir / "MyIndie" / "StarBlaster"
         unity_dir.mkdir(parents=True)
         unity_exe = unity_dir / "StarBlaster.exe"
         unity_exe.write_bytes(b"MZ" + b"\x00" * 64)
@@ -14340,6 +14333,12 @@ def run_self_tests() -> int:
         val_desk = next(g for g in desk_found if g["name"] == "VALORANT")
         assert val_desk["watch_exe"] == VALORANT_WATCH_EXE
         assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe))
+
+    if winreg is not None:
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
+        except OSError:
+            pass
 
     print("ALL 46 v5.8.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
