@@ -4,7 +4,7 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v5.6.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v5.6.1-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
@@ -12,7 +12,7 @@
 [![Tests](https://img.shields.io/badge/Self--Tests-38%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v560) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🛠️ Build Locally](#-build-your-own-setupexe)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v561) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🛠️ Build Locally](#-build-your-own-setupexe)
 
 </div>
 
@@ -28,14 +28,13 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v5.6.0
+## 🆕 What's New in v5.6.1
 
 | Feature | What It Does |
 | :--- | :--- |
 | 🚨 **Frozen-Game Rescue Hotkey** | Press `Ctrl+Alt+Backspace` anytime to force-close a hung exclusive-fullscreen game, restore your Windows power plan & closed apps, and jump right back to the launcher. |
 | 🧹 **Shader Cache & Crash-Dump Cleaner** | Scan and safely clear **DirectX**, **NVIDIA**, **AMD**, and **Intel** shader caches plus `%LOCALAPPDATA%\CrashDumps` & WER reports directly from **Diagnose** or **Settings**. |
 | 🎯 **Watch-Process Override** | Specify the real game `.exe` in the **Game Inspector** for launcher-wrapped games so playtime tracking, CPU affinity, and post-exit rules track the real game accurately. |
-| 🩺 **Quick Crash Detector** | Detects unexpected `< 10s` crashes and offers instant buttons to open the game folder, tweak launch args / watch process, inspect the newest `.dmp` crash file, or flush shader caches. |
 | ✨ **Rich In-App Changelog Popup** | When a new GitHub release drops, the update dialog shows a styled, scrollable **What's New** feature breakdown right inside the app. |
 
 ---
@@ -113,7 +112,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v5.6.0 && git push origin v5.6.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **38 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v5.6.1 && git push origin v5.6.1`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **38 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

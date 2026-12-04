@@ -37,7 +37,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.6.0"
+APP_VERSION = "5.6.1"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -615,7 +615,6 @@ def default_data() -> dict:
             "auto_close_storefronts": False,
             "storefront_clients": list(DEFAULT_STOREFRONT_CLIENTS),
             "rescue_hotkey_enabled": True,   # Ctrl+Alt+Backspace kills frozen tracked games
-            "quick_crash_detector": True,    # Alerts if a game exits unexpectedly in < 10s
             "global_pre_launch_cmd": "",
             "global_post_exit_cmd": "",
             "start_with_windows": False,
@@ -1039,14 +1038,19 @@ def record_play_session(data: dict, gid: str, elapsed_sec: int, when_ts: float =
     day_key = datetime.date.fromtimestamp(ts).isoformat()
     elapsed = max(0, int(elapsed_sec))
 
+    found_game = False
     for g in data.get("games", []):
         if g["id"] == gid:
+            found_game = True
             g["last_played"] = int(ts)
             if count_session:
                 g["sessions"] = int(g.get("sessions", 0)) + 1
             if elapsed > 0:
                 g["playtime_sec"] = int(g.get("playtime_sec", 0)) + elapsed
             break
+
+    if not found_game:
+        return
 
     hist = data.setdefault("play_history", {})
     entry = hist.setdefault(day_key, {"sec": 0, "sessions": 0, "games": []})
@@ -1392,6 +1396,9 @@ def _game_to_variant_dict(game: dict) -> dict:
         "install_dir": game.get("install_dir", ""),
         "steam_appid": game.get("steam_appid"),
         "launch_args": game.get("launch_args", ""),
+        "watch_exe": game.get("watch_exe", ""),
+        "cpu_priority": game.get("cpu_priority", "above_normal"),
+        "cpu_affinity": game.get("cpu_affinity", ""),
         "run_as_admin": bool(game.get("run_as_admin", False)) if game.get("source") != "steam" else False,
     }
 
@@ -1507,6 +1514,10 @@ def switch_game_variant(game: dict, variant_idx: int) -> bool:
     game["install_dir"] = chosen.get("install_dir", "")
     game["steam_appid"] = chosen.get("steam_appid")
     game["launch_args"] = chosen.get("launch_args", "")
+    game["watch_exe"] = chosen.get("watch_exe", "")
+    prio = chosen.get("cpu_priority", "above_normal")
+    game["cpu_priority"] = prio if prio in CPU_PRIORITY_FLAGS else "above_normal"
+    game["cpu_affinity"] = chosen.get("cpu_affinity", "")
     game["run_as_admin"] = bool(chosen.get("run_as_admin", False)) if game["source"] != "steam" else False
     if game["steam_appid"]:
         game["artwork_url"] = steam_header_url(game["steam_appid"])
@@ -1534,6 +1545,10 @@ def unmerge_game_variants(games: list, gid: str) -> list:
             custom_order=max_ord,
         )
         rec["launch_args"] = v.get("launch_args", "")
+        rec["watch_exe"] = v.get("watch_exe", "")
+        prio = v.get("cpu_priority", "above_normal")
+        rec["cpu_priority"] = prio if prio in CPU_PRIORITY_FLAGS else "above_normal"
+        rec["cpu_affinity"] = v.get("cpu_affinity", "")
         rec["run_as_admin"] = bool(v.get("run_as_admin", False)) if rec["source"] != "steam" else False
         rec["hero_path"] = primary.get("hero_path", "")
         rec["icon_path"] = primary.get("icon_path", "")
@@ -1656,8 +1671,8 @@ def boost_close_apps(process_names: list) -> list:
                         seen_exes.add(key)
                         captured.append((pname, epath))
     except Exception:
-        # PowerShell failed: fall back to direct taskkill on configured names
-        captured = [(n, "") for n in safe_names]
+        # PowerShell failed: fall back to direct taskkill ONLY on actually running processes
+        captured = [(n, "") for n in safe_names if is_process_running_by_name(n)]
 
     closed_names = {p for p, _ in captured}
     if not closed_names:
@@ -2217,24 +2232,6 @@ def force_terminate_game_process(pid: int = 0, exe_names=None) -> bool:
     return killed
 
 
-def detect_quick_crash(elapsed_sec: int, exit_code=None, rescued: bool = False, threshold_sec: int = 10) -> tuple:
-    """Detect unexpectedly fast game exits (< threshold_sec) while ignoring manual rescues & UAC cancels."""
-    if rescued:
-        return False, ""
-    if exit_code in (-999, -998):
-        # -999 = UAC cancelled by user; -998 = Steam launch wrapper timeout (process never detected)
-        return False, ""
-    el = max(0, int(elapsed_sec))
-    if el >= max(1, int(threshold_sec)):
-        return False, ""
-    if exit_code is not None and exit_code != 0:
-        code_str = f"0x{exit_code & 0xFFFFFFFF:08X}" if exit_code < 0 or exit_code > 255 else str(exit_code)
-        return True, f"Exited in {el}s with error code {code_str}"
-    if el <= 6:
-        return True, f"Exited unexpectedly after only {el}s"
-    return False, ""
-
-
 def fmt_bytes(n_bytes: int) -> str:
     n = max(0, int(n_bytes or 0))
     if n < 1024:
@@ -2353,29 +2350,20 @@ def clean_maintenance_targets(categories=("shader", "crash"), targets: list = No
     }
 
 
-def find_latest_crash_dump(crash_dir: Path = None, max_age_sec: int = 300):
-    """Return (Path, age_sec) for the newest crash dump created within max_age_sec, or (None, 0)."""
-    cdir = Path(crash_dir) if crash_dir is not None else (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "CrashDumps")
-    if not cdir.exists() or not cdir.is_dir():
-        return None, 0
-    now = time.time()
-    best = None
-    best_mt = 0.0
+def open_path_in_os(target_path: str) -> bool:
+    """Safely open a local directory or file with the OS handler without raising unhandled OSError."""
+    cleaned = (str(target_path or "")).strip()
+    if not cleaned:
+        return False
     try:
-        for item in cdir.iterdir():
-            if item.is_file() and item.suffix.lower() in (".dmp", ".log", ".txt"):
-                try:
-                    mt = item.stat().st_mtime
-                except OSError:
-                    continue
-                if (now - mt) <= max_age_sec and mt > best_mt:
-                    best = item
-                    best_mt = mt
-    except OSError:
-        return None, 0
-    if best is None:
-        return None, 0
-    return best, max(0, int(now - best_mt))
+        if sys.platform == "win32":
+            os.startfile(cleaned)
+            return True
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([opener, cleaned], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        return False
 
 
 def format_release_notes_html(notes: str, accent_hex: str = "#a855f7") -> str:
@@ -2742,7 +2730,14 @@ def resolve_windows_lnk(lnk_path: str) -> str:
     return ""
 
 
-def launch_elevated_and_wait(exe_path: str, args_str: str = "", cpu_priority: str = "above_normal", cpu_affinity: str = "") -> bool:
+def launch_elevated_and_wait(
+    exe_path: str,
+    args_str: str = "",
+    cpu_priority: str = "above_normal",
+    cpu_affinity: str = "",
+    on_pid=None,
+    wait: bool = True,
+) -> bool:
     if sys.platform != "win32":
         return False
 
@@ -2777,9 +2772,21 @@ def launch_elevated_and_wait(exe_path: str, args_str: str = "", cpu_priority: st
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
         return False
     if sei.hProcess:
-        apply_process_cpu_tuning(priority_key=cpu_priority, affinity_spec=cpu_affinity, process_handle=sei.hProcess)
-        ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, 0xFFFFFFFF)
-        ctypes.windll.kernel32.CloseHandle(sei.hProcess)
+        k32 = ctypes.windll.kernel32
+        k32.GetProcessId.argtypes = [ctypes.c_void_p]
+        k32.GetProcessId.restype = ctypes.c_uint32
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        hproc = ctypes.c_void_p(int(sei.hProcess))
+        try:
+            pid = int(k32.GetProcessId(hproc) or 0)
+            if pid > 0 and callable(on_pid):
+                on_pid(pid)
+            apply_process_cpu_tuning(priority_key=cpu_priority, affinity_spec=cpu_affinity, process_handle=sei.hProcess)
+            if wait:
+                k32.WaitForSingleObject(hproc, 0xFFFFFFFF)
+        finally:
+            k32.CloseHandle(hproc)
     return True
 
 
@@ -4454,6 +4461,13 @@ if HAS_PYSIDE6:
                 line_h = max(line_h, sz.height())
             return y + line_h - rect.y() + m.bottom()
 
+    class ModernFontComboBox(QFontComboBox):
+        def wheelEvent(self, event):
+            if not self.view().isVisible():
+                event.ignore()
+                return
+            super().wheelEvent(event)
+
     class ModernComboBox(QComboBox):
         def wheelEvent(self, event):
             # Prevent accidental setting changes while scrolling Settings / Game Inspector
@@ -4537,6 +4551,11 @@ if HAS_PYSIDE6:
             self._pos = 1.0 if self._checked else 0.0
             self._anim_key = ("toggle", id(self))
             self.accent = "#a855f7"
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+
+        def hideEvent(self, event):
+            _SMOOTH_CLOCK.remove(self._anim_key)
+            super().hideEvent(event)
 
         def setChecked(self, val: bool):
             val_b = bool(val)
@@ -5154,6 +5173,7 @@ if HAS_PYSIDE6:
             self._hovered = False
             self._hover_t = 0.0
             self._anim_key = ("tile", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._press_pos = None
 
             self.cover_pm = get_cached_tile_cover(game.get("cover_path", ""), is_missing, aspect=self.tile_aspect)
@@ -5462,23 +5482,26 @@ if HAS_PYSIDE6:
                 p.fillRect(rect, QBrush(grad))
 
                 if self.icon_large is not None:
-                    ped_sz = max(78.0, min(124.0, min(rect.width(), rect.height()) * 0.44))
                     ic_cx = rect.x() + rect.width() * 0.5
                     ic_cy = rect.y() + rect.height() * 0.37
-
-                    ped_rect = QRectF(ic_cx - ped_sz * 0.5, ic_cy - ped_sz * 0.5, ped_sz, ped_sz)
-                    p.setPen(QPen(QColor(255, 255, 255, 64), 1.2))
-                    p.setBrush(QColor(14, 14, 26, 175))
-                    p.drawRoundedRect(ped_rect, ped_sz * 0.22, ped_sz * 0.22)
-
                     ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
-                    max_ic = ped_sz * 0.76
+                    max_ic = max(58.0, min(94.0, min(rect.width(), rect.height()) * 0.335))
                     ratio = min(max_ic / ipw, max_ic / iph)
                     if max(ipw, iph) <= 32.0:
                         # Avoid blurring genuinely low-res legacy icons beyond 2x
                         ratio = min(ratio, 2.0)
-                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                     dw, dh = ipw * ratio, iph * ratio
+                    # Compact pedestal box hugging the icon with slim balanced padding
+                    pad = max(5.0, min(7.0, max(dw, dh) * 0.085))
+                    ped_w, ped_h = dw + pad * 2.0, dh + pad * 2.0
+                    ped_rect = QRectF(ic_cx - ped_w * 0.5, ic_cy - ped_h * 0.5, ped_w, ped_h)
+                    ped_r = min(ped_w, ped_h) * 0.16
+                    p.setPen(QPen(QColor(255, 255, 255, 64), 1.1))
+                    p.setBrush(QColor(14, 14, 26, 175))
+                    p.drawRoundedRect(ped_rect, ped_r, ped_r)
+
+                    if max(ipw, iph) <= 32.0:
+                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                     p.drawPixmap(
                         QRectF(ic_cx - dw * 0.5, ic_cy - dh * 0.5, dw, dh),
                         self.icon_large,
@@ -6154,6 +6177,8 @@ if HAS_PYSIDE6:
             self.hide()
 
         def open_for_game(self, gid: str):
+            if self._gid and self._gid != gid and self.isVisible():
+                self._save_args()
             self._gid = gid
             self._scroll.verticalScrollBar().setValue(0)
             self.refresh_content()
@@ -6397,7 +6422,7 @@ if HAS_PYSIDE6:
         def _open_folder(self):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
             if g and g.get("exe_path") and os.path.isfile(g["exe_path"]):
-                os.startfile(os.path.dirname(g["exe_path"]))
+                open_path_in_os(os.path.dirname(g["exe_path"]))
 
         def _layout_panel(self):
             w, h = self.width(), self.height()
@@ -6426,7 +6451,8 @@ if HAS_PYSIDE6:
     # =========================================================================
 
     class MainWindow(QMainWindow):
-        game_finished = Signal(str, str, int, int, bool)
+        game_finished = Signal(str, str, int, bool)
+        diag_info_ready = Signal(list, str)
         cover_ready = Signal(str, str)
         web_art_result = Signal(str, str, str, str)
         sgdb_art_ready = Signal(str, dict, str)
@@ -6940,6 +6966,8 @@ if HAS_PYSIDE6:
                     self._art_pool.shutdown(wait=False, cancel_futures=True)
                 except Exception:
                     pass
+            if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
+                self.inspector._save_args()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -7012,6 +7040,8 @@ if HAS_PYSIDE6:
                     self._art_pool.shutdown(wait=False, cancel_futures=True)
                 except Exception:
                     pass
+            if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
+                self.inspector._save_args()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -7116,27 +7146,36 @@ if HAS_PYSIDE6:
                 sock.deleteLater()
             self.restore_from_tray()
 
+        def _ensure_hotkey_api(self):
+            u32 = ctypes.windll.user32
+            u32.RegisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+            u32.RegisterHotKey.restype = ctypes.c_int
+            u32.UnregisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u32.UnregisterHotKey.restype = ctypes.c_int
+            return u32
+
+        def _ensure_hotkey_filter(self):
+            if not getattr(self, "_hotkey_filter", None):
+                self._hotkey_filter = GlobalHotkeyFilter({
+                    HOTKEY_ID_TOGGLE: self.toggle_visibility_hotkey,
+                    HOTKEY_ID_RESCUE: self.rescue_frozen_games,
+                })
+                app_inst = QApplication.instance()
+                if app_inst is not None:
+                    app_inst.installNativeEventFilter(self._hotkey_filter)
+
         def _register_global_hotkey(self):
             if sys.platform != "win32":
                 return
             try:
-                ok_toggle = ctypes.windll.user32.RegisterHotKey(
-                    None, HOTKEY_ID_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_G
-                )
-                if ok_toggle:
+                u32 = self._ensure_hotkey_api()
+                if u32.RegisterHotKey(None, HOTKEY_ID_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_G):
                     self._hotkey_registered = True
                 if self.data["settings"].get("rescue_hotkey_enabled", True):
-                    ok_rescue = ctypes.windll.user32.RegisterHotKey(
-                        None, HOTKEY_ID_RESCUE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK
-                    )
-                    if ok_rescue:
+                    if u32.RegisterHotKey(None, HOTKEY_ID_RESCUE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK):
                         self._rescue_hotkey_registered = True
                 if self._hotkey_registered or self._rescue_hotkey_registered:
-                    self._hotkey_filter = GlobalHotkeyFilter({
-                        HOTKEY_ID_TOGGLE: self.toggle_visibility_hotkey,
-                        HOTKEY_ID_RESCUE: self.rescue_frozen_games,
-                    })
-                    QApplication.instance().installNativeEventFilter(self._hotkey_filter)
+                    self._ensure_hotkey_filter()
             except Exception:
                 pass
 
@@ -7146,39 +7185,48 @@ if HAS_PYSIDE6:
             want = bool(self.data["settings"].get("rescue_hotkey_enabled", True))
             if want and not self._rescue_hotkey_registered:
                 try:
-                    if ctypes.windll.user32.RegisterHotKey(
-                        None, HOTKEY_ID_RESCUE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK
-                    ):
+                    u32 = self._ensure_hotkey_api()
+                    if u32.RegisterHotKey(None, HOTKEY_ID_RESCUE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK):
                         self._rescue_hotkey_registered = True
-                        if not hasattr(self, "_hotkey_filter"):
-                            self._hotkey_filter = GlobalHotkeyFilter({
-                                HOTKEY_ID_TOGGLE: self.toggle_visibility_hotkey,
-                                HOTKEY_ID_RESCUE: self.rescue_frozen_games,
-                            })
-                            QApplication.instance().installNativeEventFilter(self._hotkey_filter)
+                        self._ensure_hotkey_filter()
                 except Exception:
                     pass
             elif not want and self._rescue_hotkey_registered:
                 try:
-                    ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID_RESCUE)
+                    self._ensure_hotkey_api().UnregisterHotKey(None, HOTKEY_ID_RESCUE)
                 except Exception:
                     pass
                 self._rescue_hotkey_registered = False
 
         def _unregister_global_hotkey(self):
             if sys.platform == "win32":
+                try:
+                    u32 = self._ensure_hotkey_api()
+                except Exception:
+                    u32 = None
                 if self._hotkey_registered:
                     try:
-                        ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID_TOGGLE)
+                        if u32 is not None:
+                            u32.UnregisterHotKey(None, HOTKEY_ID_TOGGLE)
                     except Exception:
                         pass
                     self._hotkey_registered = False
                 if self._rescue_hotkey_registered:
                     try:
-                        ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID_RESCUE)
+                        if u32 is not None:
+                            u32.UnregisterHotKey(None, HOTKEY_ID_RESCUE)
                     except Exception:
                         pass
                     self._rescue_hotkey_registered = False
+            hk_f = getattr(self, "_hotkey_filter", None)
+            if hk_f is not None:
+                try:
+                    app_inst = QApplication.instance()
+                    if app_inst is not None:
+                        app_inst.removeNativeEventFilter(hk_f)
+                except Exception:
+                    pass
+                self._hotkey_filter = None
 
         def rescue_frozen_games(self):
             """Force-close active frozen tracked games, restore desktop state, and bring launcher back."""
@@ -7199,9 +7247,14 @@ if HAS_PYSIDE6:
                 targets.append((int(sess.get("pid", 0)), exe_cands))
 
             def _worker():
+                any_killed = False
                 for pid, exes in targets:
-                    force_terminate_game_process(pid=pid, exe_names=exes)
-                self.booster_done.emit(f"Frozen-Game Rescue closed: {', '.join(names)}")
+                    if force_terminate_game_process(pid=pid, exe_names=exes):
+                        any_killed = True
+                if any_killed:
+                    self.booster_done.emit(f"Frozen-Game Rescue closed: {', '.join(names)}")
+                else:
+                    self.booster_done.emit(f"Frozen-Game Rescue cleared session: {', '.join(names)}")
 
             threading.Thread(target=_worker, daemon=True).start()
             self.restore_from_tray()
@@ -8062,6 +8115,9 @@ if HAS_PYSIDE6:
         def batch_remove(self):
             if not self.selected_ids:
                 return
+            if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid in self.selected_ids:
+                self.inspector._gid = ""
+                self.inspector.close_drawer()
             removed = len(self.selected_ids)
             self.data["games"] = [g for g in self.data["games"] if g["id"] not in self.selected_ids]
             self.selected_ids.clear()
@@ -8459,6 +8515,7 @@ if HAS_PYSIDE6:
             ):
                 try:
                     raw, ext = download_image_bytes(url, timeout=8)
+                    COVERS_DIR.mkdir(parents=True, exist_ok=True)
                     dest = COVERS_DIR / f"steam_{appid}{ext}"
                     dest.write_bytes(raw)
                     self.cover_ready.emit(gid, str(dest))
@@ -8993,7 +9050,7 @@ if HAS_PYSIDE6:
             if game.get("exe_path") and os.path.isfile(game["exe_path"]):
                 menu.addSeparator()
                 a_loc = QAction("Open file location", self)
-                a_loc.triggered.connect(lambda: os.startfile(os.path.dirname(game["exe_path"])))
+                a_loc.triggered.connect(lambda: open_path_in_os(os.path.dirname(game["exe_path"])))
                 menu.addAction(a_loc)
 
             menu.addSeparator()
@@ -9169,19 +9226,37 @@ if HAS_PYSIDE6:
             watch_exe: str = "",
         ):
             start = time.time()
-            exit_code = 0
             use_watch = bool(watch_exe and watch_exe.lower() != os.path.basename(exe_path).lower())
+
+            def _record_pid(pid_val: int):
+                sess_ref = self.running_sessions.get(gid)
+                if sess_ref is not None and pid_val > 0:
+                    sess_ref["pid"] = int(pid_val)
+
             try:
                 if run_as_admin and sys.platform == "win32":
-                    ok = launch_elevated_and_wait(exe_path, args_str, cpu_priority=cpu_priority, cpu_affinity=cpu_affinity)
+                    ok = launch_elevated_and_wait(
+                        exe_path,
+                        args_str,
+                        cpu_priority=cpu_priority,
+                        cpu_affinity=cpu_affinity,
+                        on_pid=_record_pid,
+                        wait=(not use_watch),
+                    )
                     if not ok:
-                        self.game_finished.emit(gid, gname, 0, -999, self._is_session_rescued(gid))
+                        self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                         return
                     if use_watch and not self._is_session_rescued(gid):
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity)
                         if found:
-                            self.game_finished.emit(gid, gname, w_el, 0, self._is_session_rescued(gid))
+                            self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                             return
+                        # Fallback: watch_exe never appeared — wait until the elevated launcher exits
+                        wrapper_name = os.path.basename(exe_path)
+                        while wrapper_name and is_process_running_by_name(wrapper_name):
+                            if self._is_session_rescued(gid):
+                                break
+                            time.sleep(1.5)
                 else:
                     try:
                         extra = [_unquote_win_token(tok) for tok in shlex.split(args_str, posix=False)] if args_str else []
@@ -9193,9 +9268,7 @@ if HAS_PYSIDE6:
                         cwd=os.path.dirname(exe_path),
                         creationflags=prio_flag if sys.platform == "win32" else 0,
                     )
-                    sess = self.running_sessions.get(gid)
-                    if sess is not None:
-                        sess["pid"] = int(proc.pid)
+                    _record_pid(proc.pid)
                     if sys.platform == "win32" and (cpu_affinity or cpu_priority != "above_normal"):
                         apply_process_cpu_tuning(
                             pid=proc.pid,
@@ -9206,13 +9279,13 @@ if HAS_PYSIDE6:
                     if use_watch:
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc)
                         if found:
-                            self.game_finished.emit(gid, gname, w_el, 0, self._is_session_rescued(gid))
+                            self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                             return
-                    exit_code = proc.wait()
+                    proc.wait()
             except Exception:
-                self.game_finished.emit(gid, gname, 0, -1, self._is_session_rescued(gid))
+                self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), int(exit_code or 0), self._is_session_rescued(gid))
+            self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
 
         def _watch_steam_game(
             self,
@@ -9224,19 +9297,19 @@ if HAS_PYSIDE6:
         ):
             if not exe_name:
                 time.sleep(3)
-                self.game_finished.emit(gid, gname, 0, -998, self._is_session_rescued(gid))
+                self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
             started = False
             for _ in range(45):
                 if self._is_session_rescued(gid):
-                    self.game_finished.emit(gid, gname, 0, 0, True)
+                    self.game_finished.emit(gid, gname, 0, True)
                     return
                 if is_process_running_by_name(exe_name):
                     started = True
                     break
                 time.sleep(1)
             if not started:
-                self.game_finished.emit(gid, gname, 0, -998, self._is_session_rescued(gid))
+                self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
             pids = _win32_find_pids_by_name(exe_name) if sys.platform == "win32" else []
             sess = self.running_sessions.get(gid)
@@ -9250,9 +9323,9 @@ if HAS_PYSIDE6:
                 if self._is_session_rescued(gid):
                     break
                 time.sleep(1.5)
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), 0, self._is_session_rescued(gid))
+            self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
 
-        def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, exit_code: int = 0, rescued: bool = False):
+        def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, rescued: bool = False):
             sess = self.running_sessions.pop(gid, None)
             was_rescued = bool(rescued or (sess and sess.get("rescued")))
             if elapsed_sec > 0:
@@ -9268,82 +9341,6 @@ if HAS_PYSIDE6:
             self.refresh_ui(f"Rescued {gname}" if was_rescued else f"Finished playing {gname}")
             if not self.running_sessions and self.data["settings"].get("hide_on_play", True) and not self._quitting:
                 self.restore_from_tray()
-
-            if not self._quitting and self.data["settings"].get("quick_crash_detector", True):
-                is_crash, reason = detect_quick_crash(elapsed_sec, exit_code=exit_code, rescued=was_rescued)
-                if is_crash:
-                    self.restore_from_tray()
-                    self.notify(f"Quick crash detected: {gname} ({reason})", "#ea580c")
-                    self.show_quick_crash_dialog(gid, gname, reason)
-
-        def show_quick_crash_dialog(self, gid: str, gname: str, reason: str):
-            """Offer immediate troubleshooting shortcuts when a game exits unexpectedly fast."""
-            t = self._cur_theme()
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
-            dump_path, dump_age = find_latest_crash_dump()
-
-            dlg = self._dark_dialog("Quick Crash Detected", 500)
-            lay = QVBoxLayout(dlg)
-            lay.setContentsMargins(22, 20, 22, 20)
-            lay.setSpacing(12)
-
-            dump_line = ""
-            if dump_path is not None:
-                dump_line = f"<br><span style='color:#fb923c;'>Latest crash dump: {html.escape(dump_path.name)} ({dump_age}s ago)</span>"
-            msg = QLabel(
-                f"<b style='font-size:15px; color:#ffffff;'>{html.escape(gname)} closed unexpectedly</b><br>"
-                f"<span style='color:#cbd5e1;'>{html.escape(reason)}</span>{dump_line}<br><br>"
-                f"<span style='color:#9ea0b8; font-size:12px;'>Tip: If this game opens a separate launcher/updater first, set <b>Watch process override</b> in Game Inspector.</span>"
-            )
-            msg.setWordWrap(True)
-            lay.addWidget(msg)
-
-            btn_ss = "QPushButton { background: #1c1b2e; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 9px; padding: 8px 12px; font-size: 12px; font-weight: 600; } QPushButton:hover { background: #292642; }"
-            grid = QGridLayout()
-            grid.setSpacing(8)
-
-            b_insp = QPushButton("Game Inspector (Args / Watch .exe)")
-            b_insp.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_insp.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 8px 12px; font-size: 12px; font-weight: 700; }}")
-            b_insp.clicked.connect(lambda: (dlg.accept(), self.open_game_inspector(gid)))
-
-            b_dir = QPushButton("Open Game Folder")
-            b_dir.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_dir.setStyleSheet(btn_ss)
-            def _open_gdir():
-                if game and game.get("exe_path") and os.path.isfile(game["exe_path"]):
-                    os.startfile(os.path.dirname(game["exe_path"]))
-                dlg.accept()
-            b_dir.clicked.connect(_open_gdir)
-
-            b_dumps = QPushButton("Open Crash Dumps")
-            b_dumps.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_dumps.setStyleSheet(btn_ss)
-            def _open_dumps():
-                cdir = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "CrashDumps"
-                cdir.mkdir(parents=True, exist_ok=True)
-                if sys.platform == "win32":
-                    os.startfile(str(cdir))
-                dlg.accept()
-            b_dumps.clicked.connect(_open_dumps)
-
-            b_clean = QPushButton("Clean Shader Cache")
-            b_clean.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_clean.setStyleSheet(btn_ss)
-            b_clean.clicked.connect(lambda: (dlg.accept(), self.show_cache_cleaner_dialog()))
-
-            grid.addWidget(b_insp, 0, 0)
-            grid.addWidget(b_dir, 0, 1)
-            grid.addWidget(b_dumps, 1, 0)
-            grid.addWidget(b_clean, 1, 1)
-            lay.addLayout(grid)
-
-            b_ok = QPushButton("Dismiss")
-            b_ok.setFixedHeight(34)
-            b_ok.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
-            b_ok.clicked.connect(dlg.accept)
-            lay.addWidget(b_ok, alignment=Qt.AlignmentFlag.AlignRight)
-            dlg.exec()
 
         def _activate_gaming_power_profile_async(self):
             """Switch Windows power plan & ensure Game Mode off the UI thread when the first game launches."""
@@ -9713,13 +9710,18 @@ if HAS_PYSIDE6:
                 self.status_lbl.setText("Steam installation not found")
                 return
             force_gpu = self.data["settings"].get("force_high_gpu", True)
+            steam_root = get_steam_path()
             added, skipped = 0, 0
             for lib in libs:
                 steamapps = lib / "steamapps"
                 if not steamapps.exists():
                     continue
                 for acf in steamapps.glob("appmanifest_*.acf"):
-                    parsed = parse_steam_acf(acf.read_text(encoding="utf-8", errors="ignore"))
+                    try:
+                        acf_txt = acf.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    parsed = parse_steam_acf(acf_txt)
                     if not parsed:
                         continue
                     appid, name, installdir = parsed
@@ -9731,7 +9733,7 @@ if HAS_PYSIDE6:
                         source="steam",
                         steam_appid=appid,
                         install_dir=str(install_path) if install_path else "",
-                        cover_path=find_local_steam_cover(appid),
+                        cover_path=find_local_steam_cover(appid, steam_dir=steam_root),
                     )
                     if add_game_if_unique(self.data, rec):
                         if exe_path and force_gpu:
@@ -9832,9 +9834,11 @@ if HAS_PYSIDE6:
                 return
             ext = Path(img_path).suffix.lower() or ".png"
             target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
+            target_dir.mkdir(parents=True, exist_ok=True)
             dest = target_dir / f"{kind}_{gid}{ext}"
             try:
-                shutil.copyfile(img_path, dest)
+                if norm_path_key(img_path) != norm_path_key(str(dest)):
+                    shutil.copyfile(img_path, dest)
             except Exception:
                 dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
@@ -9906,6 +9910,7 @@ if HAS_PYSIDE6:
                     try:
                         raw, ext = download_image_bytes(url, timeout=12)
                         target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
+                        target_dir.mkdir(parents=True, exist_ok=True)
                         dest = target_dir / f"web_{kind}_{gid}{ext}"
                         dest.write_bytes(raw)
                         self.web_art_result.emit(gid, kind, str(dest), "")
@@ -10029,7 +10034,7 @@ if HAS_PYSIDE6:
             # 3) Custom UI Font Picker
             uf_row = QHBoxLayout()
             uf_row.addWidget(QLabel("UI font:"))
-            cb_ui_font = QFontComboBox()
+            cb_ui_font = ModernFontComboBox()
             cb_ui_font.setCurrentFont(QFont(s.get("ui_font", "Segoe UI")))
             cb_ui_font.setFixedSize(210, 34)
             cb_ui_font.setStyleSheet("QFontComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 10px; }")
@@ -10119,8 +10124,7 @@ if HAS_PYSIDE6:
             b_snd_dir.setStyleSheet("QPushButton { background: #232238; color: #e5e7eb; border: 1px solid #353352; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
             def _open_sounds_dir():
                 ensure_data_dirs()
-                if sys.platform == "win32":
-                    os.startfile(str(SOUNDS_DIR))
+                open_path_in_os(str(SOUNDS_DIR))
             b_snd_dir.clicked.connect(_open_sounds_dir)
 
             b_test_snd = QPushButton("Test")
@@ -10235,14 +10239,6 @@ if HAS_PYSIDE6:
             sw_rescue_hk.accent = t["accent"]
             rhk_row.addWidget(sw_rescue_hk)
             lay.addLayout(rhk_row)
-
-            qcd_row = QHBoxLayout()
-            qcd_row.addWidget(QLabel("Quick Crash Detector (alert on < 10s game crash):"))
-            qcd_row.addStretch()
-            sw_crash_det = ToggleSwitch(bool(s.get("quick_crash_detector", True)))
-            sw_crash_det.accent = t["accent"]
-            qcd_row.addWidget(sw_crash_det)
-            lay.addLayout(qcd_row)
 
             cln_row = QHBoxLayout()
             cln_row.addWidget(QLabel("Shader Cache & Crash-Dump Cleaner:"))
@@ -10440,18 +10436,23 @@ if HAS_PYSIDE6:
                 s["win11_backdrop"] = bd_keys[cb_backdrop.currentIndex()]
                 s["win11_backdrop_user_set"] = True
                 s["controller_nav"] = bool(sw_controller._checked)
-                self._sync_power_state()
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
                 s["auto_game_mode"] = bool(sw_gamemode._checked)
                 s["sfx_volume"] = int(sld_vol.value())
                 self.sfx.set_volume(s["sfx_volume"])
+                muted_now = not bool(sw_snd._checked)
+                self.sfx.muted = muted_now
+                if muted_now:
+                    self.sfx.stop()
+                s["sound_muted"] = muted_now
+                if hasattr(self, "act_tray_mute"):
+                    self.act_tray_mute.setChecked(muted_now)
                 s["app_booster_enabled"] = bool(sw_booster._checked)
                 s["booster_relaunch"] = bool(sw_booster_relaunch._checked)
                 s["booster_apps"] = parse_process_list(ed_booster_apps.text())
                 s["auto_close_storefronts"] = bool(sw_storefronts._checked)
                 s["storefront_clients"] = parse_storefront_list(ed_storefronts.text())
                 s["rescue_hotkey_enabled"] = bool(sw_rescue_hk._checked)
-                s["quick_crash_detector"] = bool(sw_crash_det._checked)
                 self._sync_rescue_hotkey()
                 s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
                 s["global_post_exit_cmd"] = ed_global_post.text().strip()
@@ -10460,9 +10461,9 @@ if HAS_PYSIDE6:
                 s["sgdb_auto_art"] = bool(sw_sgdb_auto._checked)
                 if s["auto_game_mode"] and sys.platform == "win32":
                     set_windows_game_mode(True)
-                self.set_sound_muted(not sw_snd._checked)
+                self._sync_power_state()
                 save_data(self.data, self.reg_path)
-                self.apply_theme(s.get("theme", "purple"), persist=True)
+                self.apply_theme(s.get("theme", "purple"), persist=False)
                 if s["steamgriddb_api_key"] and s["sgdb_auto_art"]:
                     self._queue_missing_covers()
                 dlg.accept()
@@ -10627,12 +10628,13 @@ if HAS_PYSIDE6:
             missing_cnt = sum(1 for g in self.data["games"] if is_game_missing(g, steam_libs=cached_libs))
             forgotten_cnt = sum(1 for g in self.data["games"] if not g.get("hidden") and is_game_forgotten(g))
             brk = int(self.data["settings"].get("break_reminder_hours", 2))
-            _, active_pp_name = get_active_power_plan()
             pp_mode = self.data["settings"].get("power_plan_mode", "high")
             gm_val = get_windows_game_mode()
             gm_txt = "Enabled" if gm_val is True else ("Disabled" if gm_val is False else "Unknown")
             sgdb_ok = bool((self.data["settings"].get("steamgriddb_api_key") or "").strip())
             ico_ok = resource_path("icon.ico").exists()
+            steam_acct_cnt = len(get_steam_login_accounts())
+            merged_cnt = sum(1 for g in self.data["games"] if g.get("variants"))
             dlg = self._dark_dialog("Diagnostics", 540)
             lay = QVBoxLayout(dlg)
             lay.setContentsMargins(22, 20, 22, 20)
@@ -10646,39 +10648,50 @@ if HAS_PYSIDE6:
             b1.setWordWrap(True)
             b1.setStyleSheet("background: #0d0c16; border: 1px solid #24233a; border-radius: 10px; padding: 12px;")
             lay.addWidget(b1)
-            if not self._cached_gpus:
-                def _on_gpus_ready(gpu_list):
+
+            def _build_diag_body(pp_name: str) -> str:
+                return (
+                    f"<b>Registry Store:</b> HKCU\\{html.escape(self.reg_path)}<br>"
+                    f"<b>Renderer:</b> Native Lightweight Rasterizer (60+ FPS On-Demand, Zero Idle CPU)<br>"
+                    f"<b>Xbox Controller:</b> {'Enabled' if self.data['settings'].get('controller_nav', False) else 'Off (enable in Settings)'}<br>"
+                    f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
+                    f"<b>Active Power Plan:</b> {html.escape(pp_name)}  (Auto on play: {html.escape(pp_mode.capitalize())})<br>"
+                    f"<b>Windows Game Mode:</b> {gm_txt}<br>"
+                    f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
+                    f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
+                    f"<b>Win11 Glass Backdrop:</b> {html.escape(self.data['settings'].get('win11_backdrop', 'off').capitalize())}  •  <b>Tile Layout:</b> {html.escape(TILE_ASPECT_LABELS.get(self.data['settings'].get('tile_aspect', 'landscape'), 'Landscape'))} @ {int(self.data['settings'].get('tile_scale', 80))}%<br>"
+                    f"<b>Auto-Close Storefronts:</b> {'Enabled' if self.data['settings'].get('auto_close_storefronts', False) else 'Off'}  •  <b>Steam Accounts Saved:</b> {steam_acct_cnt}<br>"
+                    f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({html.escape(GITHUB_REPO)}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
+                    f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
+                    f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {merged_cnt}<br>"
+                    f"<b>Break Reminder:</b> {f'Every {brk}h' if brk else 'Off'}<br>"
+                    f"<b>High-Perf GPU Rules:</b> {optimized} / {len(self.data['games'])}  •  <b>Forgotten:</b> {forgotten_cnt}  •  <b>Missing:</b> {missing_cnt}"
+                )
+
+            b2 = QLabel(_build_diag_body("Detecting..." if sys.platform == "win32" else "Non-Windows"))
+
+            def _on_diag_ready(gpu_list, pp_name):
+                if gpu_list:
                     self._cached_gpus = list(gpu_list)
-                    try:
+                try:
+                    if gpu_list:
                         b1.setText("<b>Detected GPUs:</b><br>" + "<br>".join(f"• {html.escape(str(g))}" for g in gpu_list))
-                    except RuntimeError:
-                        pass
-                self.gpus_detected.connect(_on_gpus_ready)
-                def _disc_gpu(_r=None):
-                    try:
-                        self.gpus_detected.disconnect(_on_gpus_ready)
-                    except Exception:
-                        pass
-                dlg.finished.connect(_disc_gpu)
-                threading.Thread(target=lambda: self.gpus_detected.emit(detect_windows_gpus()), daemon=True).start()
-            b2 = QLabel(
-                f"<b>Registry Store:</b> HKCU\\{self.reg_path}<br>"
-                f"<b>Renderer:</b> Native Lightweight Rasterizer (60+ FPS On-Demand, Zero Idle CPU)<br>"
-                f"<b>Xbox Controller:</b> {'Enabled' if self.data['settings'].get('controller_nav', False) else 'Off (enable in Settings)'}<br>"
-                f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
-                f"<b>Quick Crash Detector:</b> {'Enabled' if self.data['settings'].get('quick_crash_detector', True) else 'Off'}<br>"
-                f"<b>Active Power Plan:</b> {active_pp_name}  (Auto on play: {pp_mode.capitalize()})<br>"
-                f"<b>Windows Game Mode:</b> {gm_txt}<br>"
-                f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
-                f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
-                f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Layout:</b> {TILE_ASPECT_LABELS.get(self.data['settings'].get('tile_aspect', 'landscape'), 'Landscape')} @ {int(self.data['settings'].get('tile_scale', 80))}%<br>"
-                f"<b>Auto-Close Storefronts:</b> {'Enabled' if self.data['settings'].get('auto_close_storefronts', False) else 'Off'}  •  <b>Steam Accounts Saved:</b> {len(get_steam_login_accounts())}<br>"
-                f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({GITHUB_REPO}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
-                f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
-                f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {sum(1 for g in self.data['games'] if g.get('variants'))}<br>"
-                f"<b>Break Reminder:</b> {f'Every {brk}h' if brk else 'Off'}<br>"
-                f"<b>High-Perf GPU Rules:</b> {optimized} / {len(self.data['games'])}  •  <b>Forgotten:</b> {forgotten_cnt}  •  <b>Missing:</b> {missing_cnt}"
-            )
+                    b2.setText(_build_diag_body(pp_name))
+                except RuntimeError:
+                    pass
+
+            self.diag_info_ready.connect(_on_diag_ready)
+            def _disc_diag(_r=None):
+                try:
+                    self.diag_info_ready.disconnect(_on_diag_ready)
+                except Exception:
+                    pass
+            dlg.finished.connect(_disc_diag)
+            def _diag_worker():
+                gpus = list(self._cached_gpus) if self._cached_gpus else detect_windows_gpus()
+                _, pp_n = get_active_power_plan()
+                self.diag_info_ready.emit(gpus, pp_n or "Unknown")
+            threading.Thread(target=_diag_worker, daemon=True).start()
             b2.setWordWrap(True)
             b2.setStyleSheet("background: #0d0c16; border: 1px solid #24233a; border-radius: 10px; padding: 12px;")
             lay.addWidget(b2)
@@ -10735,6 +10748,12 @@ if HAS_PYSIDE6:
             )
             lay.addWidget(c_shader)
             lay.addWidget(c_crash)
+
+            result_banner = QLabel("")
+            result_banner.setWordWrap(True)
+            result_banner.setStyleSheet("color: #4ade80; font-size: 12px; font-weight: 600; background: #10241b; border: 1px solid #166534; border-radius: 9px; padding: 9px 11px;")
+            result_banner.hide()
+            lay.addWidget(result_banner)
 
             detail_lbl = QLabel("Scanning local cache & crash folders...")
             detail_lbl.setWordWrap(True)
@@ -10793,15 +10812,17 @@ if HAS_PYSIDE6:
                     summary = f"Freed {freed_s} ({rm_n} file{'s' if rm_n != 1 else ''} removed)"
                     if sk_n:
                         summary += f" • Skipped {sk_n} in-use file{'s' if sk_n != 1 else ''}"
-                    detail_lbl.setStyleSheet("color: #4ade80; font-size: 12px; font-weight: 600; background: #10241b; border: 1px solid #166534; border-radius: 9px; padding: 10px;")
-                    detail_lbl.setText(summary)
+                    result_banner.setText(summary)
+                    result_banner.show()
                     self.notify(summary, "#22c55e")
                     b_clean_now.setText("Clean Selected")
-                    _start_scan()
+                    _start_scan(clear_banner=False)
                 except RuntimeError:
                     pass
 
-            def _start_scan():
+            def _start_scan(clear_banner: bool = False):
+                if clear_banner:
+                    result_banner.hide()
                 b_rescan.setEnabled(False)
                 b_clean_now.setEnabled(False)
                 threading.Thread(target=lambda: self.cache_scan_done.emit(scan_maintenance_targets()), daemon=True).start()
@@ -10832,7 +10853,7 @@ if HAS_PYSIDE6:
                     except Exception:
                         pass
             dlg.finished.connect(_disc_clean)
-            b_rescan.clicked.connect(_start_scan)
+            b_rescan.clicked.connect(lambda: _start_scan(clear_banner=True))
             b_clean_now.clicked.connect(_start_clean)
             _start_scan()
             dlg.exec()
@@ -10848,7 +10869,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.6.0 GamesBai Launcher test suite (38 groups)...")
+    print("Running v5.6.1 GamesBai Launcher test suite (38 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -11444,17 +11465,30 @@ def run_self_tests() -> int:
         lp_watch = build_launch_plan(g_cpu, set())
         assert lp_watch["watch_exe"] == "RealGameClient.exe"
 
-        # 36. Quick Crash Detector (short exit, error code, rescued & UAC-cancel exclusions)
-        c_yes, c_msg = detect_quick_crash(elapsed_sec=2, exit_code=0, rescued=False)
-        assert c_yes is True and "2s" in c_msg
-        c_err, c_emsg = detect_quick_crash(elapsed_sec=8, exit_code=-1073741819, rescued=False)
-        assert c_err is True and "0xC0000005" in c_emsg
-        assert detect_quick_crash(elapsed_sec=2, exit_code=1, rescued=True)[0] is False  # Manual rescue never false-alarms
-        assert detect_quick_crash(elapsed_sec=0, exit_code=-999, rescued=False)[0] is False  # UAC cancel ignored
-        assert detect_quick_crash(elapsed_sec=0, exit_code=-998, rescued=False)[0] is False  # Steam timeout ignored
-        assert detect_quick_crash(elapsed_sec=25, exit_code=0, rescued=False)[0] is False  # Normal session
+        # 36. Variant preservation (watch_exe, cpu_priority, cpu_affinity) & deleted-game play_history guard
+        vg_a = make_game_record("DualTitle", str(cpu_exe), "local")
+        vg_a["watch_exe"] = "GameA_Real.exe"
+        vg_a["cpu_priority"] = "high"
+        vg_a["cpu_affinity"] = "even"
+        vg_b = make_game_record("DualTitle", "", "steam", steam_appid="777888")
+        vg_b["watch_exe"] = "GameB_Steam.exe"
+        vg_b["cpu_priority"] = "normal"
+        vg_b["cpu_affinity"] = "first_half"
+        vg_list = [vg_a, vg_b]
+        merged_v = merge_game_records(vg_list, [vg_a["id"], vg_b["id"]], primary_id=vg_a["id"])
+        assert merged_v is not None and merged_v["watch_exe"] == "GameA_Real.exe"
+        assert switch_game_variant(merged_v, 0) is True
+        assert merged_v["watch_exe"] == "GameB_Steam.exe"
+        assert merged_v["cpu_priority"] == "normal" and merged_v["cpu_affinity"] == "first_half"
+        split_v = unmerge_game_variants(vg_list, merged_v["id"])
+        assert len(split_v) == 1 and split_v[0]["watch_exe"] == "GameA_Real.exe"
+        assert split_v[0]["cpu_priority"] == "high" and split_v[0]["cpu_affinity"] == "even"
+        ghost_data = default_data()
+        record_play_session(ghost_data, "deleted-game-id-404", elapsed_sec=120)
+        assert ghost_data["play_history"] == {}
+        assert open_path_in_os("") is False
 
-        # 37. Shader Cache & Crash-Dump Cleaner (sandboxed scan, selective clean & latest dump finder)
+        # 37. Shader Cache & Crash-Dump Cleaner (sandboxed scan & selective clean)
         fake_loc = tmp_dir / "FakeLocal"
         fake_roam = tmp_dir / "FakeRoam"
         fake_low = tmp_dir / "FakeLocalLow"
@@ -11469,8 +11503,6 @@ def run_self_tests() -> int:
         scan_r = scan_maintenance_targets(mt_targets)
         assert scan_r["shader_files"] == 2 and scan_r["shader_bytes"] == 6144
         assert scan_r["crash_files"] == 1 and scan_r["crash_bytes"] == 1024
-        found_dmp, dmp_age = find_latest_crash_dump(crash_dir=fake_loc / "CrashDumps", max_age_sec=60)
-        assert found_dmp == dmp_f and dmp_age >= 0
         cln_shader = clean_maintenance_targets(categories=("shader",), targets=mt_targets)
         assert cln_shader["removed_files"] == 2 and cln_shader["freed_bytes"] == 6144
         assert dmp_f.exists()  # Crash dump untouched when only cleaning shader category
@@ -11486,7 +11518,7 @@ def run_self_tests() -> int:
         assert "Frozen-Game Rescue" in rich_html and "Ctrl+Alt+Backspace" in rich_html
         assert "●" in rich_html and "#a855f7" in rich_html
         assert fresh_d["settings"]["rescue_hotkey_enabled"] is True
-        assert fresh_d["settings"]["quick_crash_detector"] is True
+        assert "quick_crash_detector" not in fresh_d["settings"]
 
     if winreg is not None:
         try:
@@ -11494,7 +11526,7 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 38 v5.6.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 38 v5.6.1 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
