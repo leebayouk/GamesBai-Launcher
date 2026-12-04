@@ -38,7 +38,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.9.0"
+APP_VERSION = "6.0.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -142,11 +142,28 @@ ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
 WM_HOTKEY = 0x0312
 HOTKEY_ID_TOGGLE = 0x4701
 HOTKEY_ID_RESCUE = 0x4702
+HOTKEY_ID_FPS = 0x4703
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000
+VK_F = 0x46
 VK_G = 0x47
 VK_BACK = 0x08
+
+FPS_OVERLAY_CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")
+FPS_OVERLAY_CORNER_LABELS = {
+    "top_left": "Top-Left",
+    "top_right": "Top-Right",
+    "bottom_left": "Bottom-Left",
+    "bottom_right": "Bottom-Right",
+}
+FPS_OVERLAY_COLORS = {
+    "afterburner": ("Afterburner Orange", "#ff8c00"),
+    "theme": ("Match Theme Accent", ""),
+    "green": ("Neon Green", "#22c55e"),
+    "cyan": ("Cyber Cyan", "#38bdf8"),
+    "white": ("Clean White", "#f8fafc"),
+}
 
 FORGOTTEN_SECONDS = 30 * 86400
 IDLE_SLIDESHOW_SECONDS = 60
@@ -724,6 +741,11 @@ def default_data() -> dict:
             "pre_launch_ram_cleaner": False, # Opt-in Windows Standby RAM flush before launching a game
             "discord_rpc_enabled": False,    # Opt-in local Discord Rich Presence IPC broadcast
             "discord_client_id": "",         # Discord Application ID (17-20 digits) for Rich Presence
+            "fps_overlay_enabled": False,    # MSI Afterburner-style in-game FPS & telemetry HUD
+            "fps_overlay_corner": "top_left",
+            "fps_overlay_color": "afterburner",
+            "fps_overlay_show_graph": True,
+            "fps_overlay_show_stats": True,
             "global_pre_launch_cmd": "",
             "global_post_exit_cmd": "",
             "start_with_windows": False,
@@ -860,6 +882,10 @@ def normalize_data_schema(raw: dict) -> dict:
         data["settings"]["tile_aspect"] = "landscape"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
+    if data["settings"].get("fps_overlay_corner", "top_left") not in FPS_OVERLAY_CORNERS:
+        data["settings"]["fps_overlay_corner"] = "top_left"
+    if data["settings"].get("fps_overlay_color", "afterburner") not in FPS_OVERLAY_COLORS:
+        data["settings"]["fps_overlay_color"] = "afterburner"
     if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
         data["settings"]["dismissed_desktop_keys"] = []
 
@@ -3119,6 +3145,363 @@ def get_gpu_preference(exe_path: str) -> bool:
 # =============================================================================
 
 # =============================================================================
+
+# =============================================================================
+# v6.0.0 Live Performance Monitor (Anti-Cheat Safe, Zero-Injection FPS & HUD)
+# =============================================================================
+
+class _DWM_UNSIGNED_RATIO(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("uiNumerator", ctypes.c_uint32), ("uiDenominator", ctypes.c_uint32)]
+
+
+class _DWM_TIMING_INFO(ctypes.Structure):
+    """Exact Win32 DWM_TIMING_INFO binary layout (292 bytes, #pragma pack(1))."""
+    _pack_ = 1
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("rateRefresh", _DWM_UNSIGNED_RATIO),
+        ("qpcRefreshPeriod", ctypes.c_uint64),
+        ("rateCompose", _DWM_UNSIGNED_RATIO),
+        ("qpcVBlank", ctypes.c_uint64),
+        ("cRefresh", ctypes.c_uint64),
+        ("cDXRefresh", ctypes.c_uint32),
+        ("qpcCompose", ctypes.c_uint64),
+        ("cFrame", ctypes.c_uint64),
+        ("cDXPresent", ctypes.c_uint32),
+        ("cRefreshFrame", ctypes.c_uint64),
+        ("cFrameSubmitted", ctypes.c_uint64),
+        ("cDXPresentSubmitted", ctypes.c_uint32),
+        ("cFrameConfirmed", ctypes.c_uint64),
+        ("cDXPresentConfirmed", ctypes.c_uint32),
+        ("cRefreshConfirmed", ctypes.c_uint64),
+        ("cDXRefreshConfirmed", ctypes.c_uint32),
+        ("cFramesLate", ctypes.c_uint64),
+        ("cFramesOutstanding", ctypes.c_uint32),
+        ("cFrameDisplayed", ctypes.c_uint64),
+        ("qpcFrameDisplayed", ctypes.c_uint64),
+        ("cRefreshFrameDisplayed", ctypes.c_uint64),
+        ("cFrameComplete", ctypes.c_uint64),
+        ("qpcFrameComplete", ctypes.c_uint64),
+        ("cFramePending", ctypes.c_uint64),
+        ("qpcFramePending", ctypes.c_uint64),
+        ("cFramesDisplayed", ctypes.c_uint64),
+        ("cFramesComplete", ctypes.c_uint64),
+        ("cFramesPending", ctypes.c_uint64),
+        ("cFramesAvailable", ctypes.c_uint64),
+        ("cFramesDropped", ctypes.c_uint64),
+        ("cFramesMissed", ctypes.c_uint64),
+        ("cRefreshNextDisplayed", ctypes.c_uint64),
+        ("cRefreshNextPresented", ctypes.c_uint64),
+        ("cRefreshesDisplayed", ctypes.c_uint64),
+        ("cRefreshesPresented", ctypes.c_uint64),
+        ("cRefreshStarted", ctypes.c_uint64),
+        ("cPixelsReceived", ctypes.c_uint64),
+        ("cPixelsDrawn", ctypes.c_uint64),
+        ("cBuffersEmpty", ctypes.c_uint64),
+    ]
+
+
+def compute_cpu_usage_pct(prev_times: tuple, curr_times: tuple) -> float:
+    """Compute overall CPU utilization % from two (idle, kernel, user) 100ns tick snapshots."""
+    if not prev_times or not curr_times or len(prev_times) < 3 or len(curr_times) < 3:
+        return 0.0
+    d_idle = max(0, int(curr_times[0]) - int(prev_times[0]))
+    d_kernel = max(0, int(curr_times[1]) - int(prev_times[1]))
+    d_user = max(0, int(curr_times[2]) - int(prev_times[2]))
+    total = d_kernel + d_user
+    if total <= 0:
+        return 0.0
+    busy = max(0, total - d_idle)
+    return max(0.0, min(100.0, (busy / float(total)) * 100.0))
+
+
+def compute_fps_metrics(fps_samples: list) -> dict:
+    """Compute current FPS, 1% Low FPS, and average frametime (ms) from recent FPS samples."""
+    valid = [float(x) for x in (fps_samples or ()) if x is not None and float(x) > 0.1]
+    if not valid:
+        return {"fps": 0.0, "low_1pct": 0.0, "frametime_ms": 0.0}
+    cur_fps = valid[-1]
+    sorted_vals = sorted(valid)
+    k = max(1, int(math.ceil(len(sorted_vals) * 0.10)))
+    low_val = sum(sorted_vals[:k]) / float(k)
+    ft_ms = 1000.0 / cur_fps if cur_fps > 0.1 else 0.0
+    return {
+        "fps": round(cur_fps, 1),
+        "low_1pct": round(low_val, 1),
+        "frametime_ms": round(ft_ms, 1),
+    }
+
+
+def resolve_fps_overlay_color(color_key: str, theme_accent: str = "#a855f7") -> str:
+    cfg = FPS_OVERLAY_COLORS.get(color_key, FPS_OVERLAY_COLORS["afterburner"])
+    return cfg[1] if cfg[1] else (theme_accent or "#a855f7")
+
+
+def compute_hud_corner_pos(corner: str, screen_rect: tuple, hud_w: int, hud_h: int, margin: int = 16) -> tuple:
+    """Compute (x, y) top-left position for the FPS HUD inside `screen_rect = (sx, sy, sw, sh)`."""
+    sx, sy, sw, sh = screen_rect
+    m = max(6, int(margin))
+    c = corner if corner in FPS_OVERLAY_CORNERS else "top_left"
+    if c == "top_right":
+        return sx + max(m, sw - hud_w - m), sy + m
+    if c == "bottom_left":
+        return sx + m, sy + max(m, sh - hud_h - m)
+    if c == "bottom_right":
+        return sx + max(m, sw - hud_w - m), sy + max(m, sh - hud_h - m)
+    return sx + m, sy + m
+
+
+def _read_win32_system_times():
+    """Read (idle, kernel, user) 64-bit ticks via Win32 GetSystemTimes."""
+    if sys.platform != "win32":
+        return None
+    try:
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+        idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+        k32 = ctypes.windll.kernel32
+        k32.GetSystemTimes.argtypes = [ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME)]
+        k32.GetSystemTimes.restype = ctypes.c_int
+        if k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+            return (
+                (idle.dwHighDateTime << 32) | idle.dwLowDateTime,
+                (kernel.dwHighDateTime << 32) | kernel.dwLowDateTime,
+                (user.dwHighDateTime << 32) | user.dwLowDateTime,
+            )
+    except Exception:
+        pass
+    return None
+
+
+def _read_win32_dwm_timing():
+    """Query Win32 DwmGetCompositionTimingInfo safely (exact 292-byte packed struct)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        ti = _DWM_TIMING_INFO()
+        ti.cbSize = ctypes.sizeof(_DWM_TIMING_INFO)
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmGetCompositionTimingInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DWM_TIMING_INFO)]
+        dwmapi.DwmGetCompositionTimingInfo.restype = ctypes.c_long
+        hr = dwmapi.DwmGetCompositionTimingInfo(None, ctypes.byref(ti))
+        if hr != 0:
+            return None
+        refresh_hz = 60.0
+        if ti.rateRefresh.uiDenominator > 0 and ti.rateRefresh.uiNumerator > 0:
+            refresh_hz = float(ti.rateRefresh.uiNumerator) / float(ti.rateRefresh.uiDenominator)
+        return {
+            "frames_complete": int(ti.cFramesComplete),
+            "frames_displayed": int(ti.cFramesDisplayed),
+            "frames_dropped": int(ti.cFramesDropped) + int(ti.cFramesMissed),
+            "c_refresh": int(ti.cRefresh),
+            "refresh_hz": refresh_hz,
+        }
+    except Exception:
+        return None
+
+
+class _Win32GpuPdhReader:
+    """Locale-independent Windows Task Manager GPU 3D Utilization reader via pdh.dll (zero Admin needed)."""
+    def __init__(self):
+        self._pdh = None
+        self._query = None
+        self._counter = None
+        self._ready = False
+        self._primed = False
+
+    def open(self) -> bool:
+        if self._ready:
+            return True
+        if sys.platform != "win32":
+            return False
+        try:
+            pdh = ctypes.windll.pdh
+            pdh.PdhOpenQueryW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            pdh.PdhOpenQueryW.restype = ctypes.c_uint32
+            pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            pdh.PdhAddEnglishCounterW.restype = ctypes.c_uint32
+            pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+            pdh.PdhCollectQueryData.restype = ctypes.c_uint32
+            pdh.PdhGetFormattedCounterArrayW.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+            ]
+            pdh.PdhGetFormattedCounterArrayW.restype = ctypes.c_uint32
+            pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+            pdh.PdhCloseQuery.restype = ctypes.c_uint32
+
+            hq = ctypes.c_void_p(0)
+            if pdh.PdhOpenQueryW(None, None, ctypes.byref(hq)) != 0:
+                return False
+            hc = ctypes.c_void_p(0)
+            rc = pdh.PdhAddEnglishCounterW(hq, r"\GPU Engine(*engtype_3D)\Utilization Percentage", None, ctypes.byref(hc))
+            if rc != 0:
+                pdh.PdhCloseQuery(hq)
+                return False
+            pdh.PdhCollectQueryData(hq)
+            self._pdh = pdh
+            self._query = hq
+            self._counter = hc
+            self._ready = True
+            self._primed = False
+            return True
+        except Exception:
+            self.close()
+            return False
+
+    def read_pct(self):
+        """Return total GPU 3D engine utilization (0..100) or None if unavailable."""
+        if not self._ready and not self.open():
+            return None
+        try:
+            PDH_FMT_DOUBLE = 0x00000200
+            PDH_MORE_DATA = 0x800007D2
+
+            class PDH_FMT_COUNTERVALUE(ctypes.Structure):
+                _fields_ = [("CStatus", ctypes.c_uint32), ("_pad", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
+
+            class PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
+                _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", PDH_FMT_COUNTERVALUE)]
+
+            if self._pdh.PdhCollectQueryData(self._query) != 0:
+                return None
+            if not self._primed:
+                self._primed = True
+                return 0.0
+            buf_sz = ctypes.c_uint32(0)
+            item_cnt = ctypes.c_uint32(0)
+            rc = self._pdh.PdhGetFormattedCounterArrayW(
+                self._counter, PDH_FMT_DOUBLE, ctypes.byref(buf_sz), ctypes.byref(item_cnt), None
+            )
+            if rc != PDH_MORE_DATA or buf_sz.value == 0:
+                return 0.0
+            raw_buf = ctypes.create_string_buffer(buf_sz.value)
+            rc2 = self._pdh.PdhGetFormattedCounterArrayW(
+                self._counter, PDH_FMT_DOUBLE, ctypes.byref(buf_sz), ctypes.byref(item_cnt), raw_buf
+            )
+            if rc2 != 0:
+                return None
+            arr = ctypes.cast(raw_buf, ctypes.POINTER(PDH_FMT_COUNTERVALUE_ITEM_W))
+            total = 0.0
+            for i in range(int(item_cnt.value)):
+                item = arr[i]
+                if item.FmtValue.CStatus in (0, 1):
+                    v = float(item.FmtValue.doubleValue)
+                    if 0.0 <= v <= 100.0:
+                        total += v
+            return max(0.0, min(100.0, total))
+        except Exception:
+            return None
+
+    def close(self):
+        if self._pdh is not None and self._query is not None:
+            try:
+                self._pdh.PdhCloseQuery(self._query)
+            except Exception:
+                pass
+        self._query = None
+        self._counter = None
+        self._ready = False
+        self._primed = False
+
+
+class LivePerfMonitor:
+    """Lightweight Windows FPS, Frametime, CPU, GPU, and RAM sampler (zero overhead when stopped)."""
+    def __init__(self, history_len: int = 44):
+        self._history_len = max(12, int(history_len))
+        self._prev_cpu = None
+        self._prev_dwm = None
+        self._prev_ts = 0.0
+        self._gpu_pdh = _Win32GpuPdhReader()
+        self.fps_history = []
+        self.ft_history = []
+
+    def reset(self):
+        self._prev_cpu = _read_win32_system_times()
+        self._prev_dwm = _read_win32_dwm_timing()
+        self._prev_ts = time.perf_counter()
+        self.fps_history.clear()
+        self.ft_history.clear()
+        if sys.platform == "win32":
+            self._gpu_pdh.open()
+
+    def stop(self):
+        self._gpu_pdh.close()
+        self._prev_cpu = None
+        self._prev_dwm = None
+        self._prev_ts = 0.0
+
+    def sample(self) -> dict:
+        now = time.perf_counter()
+        dt = max(0.05, now - self._prev_ts) if self._prev_ts > 0.0 else 0.5
+        self._prev_ts = now
+
+        # 1) CPU %
+        cur_cpu = _read_win32_system_times()
+        cpu_pct = compute_cpu_usage_pct(self._prev_cpu, cur_cpu) if (self._prev_cpu and cur_cpu) else 0.0
+        self._prev_cpu = cur_cpu
+
+        # 2) RAM GB & %
+        mem = get_windows_memory_status()
+        if mem.get("ok") and mem.get("total_bytes", 0) > 0:
+            tot_gb = mem["total_bytes"] / (1024.0 ** 3)
+            used_gb = max(0.0, (mem["total_bytes"] - mem["avail_bytes"]) / (1024.0 ** 3))
+            ram_pct = int(mem.get("used_pct", 0))
+        else:
+            tot_gb, used_gb, ram_pct = 0.0, 0.0, 0
+
+        # 3) GPU 3D %
+        gpu_pct = self._gpu_pdh.read_pct() if sys.platform == "win32" else None
+
+        # 4) DWM Compositor / Display Frame Rate & Dropped Frames
+        cur_dwm = _read_win32_dwm_timing()
+        fps_val = 0.0
+        drops = 0
+        refresh_hz = 60.0
+        if cur_dwm is not None:
+            refresh_hz = float(cur_dwm.get("refresh_hz", 60.0))
+            if self._prev_dwm is not None:
+                d_disp = max(0, cur_dwm["frames_displayed"] - self._prev_dwm["frames_displayed"])
+                d_comp = max(0, cur_dwm["frames_complete"] - self._prev_dwm["frames_complete"])
+                d_ref = max(0, cur_dwm["c_refresh"] - self._prev_dwm["c_refresh"])
+                drops = max(0, cur_dwm["frames_dropped"] - self._prev_dwm["frames_dropped"])
+                frames_delta = d_comp if d_comp > 0 else (d_disp if d_disp > 0 else d_ref)
+                if frames_delta > 0:
+                    fps_val = min(999.0, frames_delta / dt)
+                else:
+                    fps_val = refresh_hz
+            else:
+                fps_val = refresh_hz
+            self._prev_dwm = cur_dwm
+        else:
+            fps_val = 60.0
+
+        if fps_val > 0.1:
+            self.fps_history.append(fps_val)
+            if len(self.fps_history) > self._history_len:
+                self.fps_history = self.fps_history[-self._history_len:]
+            self.ft_history.append(min(100.0, 1000.0 / fps_val))
+            if len(self.ft_history) > self._history_len:
+                self.ft_history = self.ft_history[-self._history_len:]
+
+        metrics = compute_fps_metrics(self.fps_history)
+        return {
+            "fps": metrics["fps"],
+            "low_1pct": metrics["low_1pct"],
+            "frametime_ms": metrics["frametime_ms"],
+            "drops": drops,
+            "refresh_hz": round(refresh_hz, 1),
+            "cpu_pct": round(cpu_pct, 0),
+            "gpu_pct": round(gpu_pct, 0) if gpu_pct is not None else None,
+            "ram_used_gb": round(used_gb, 1),
+            "ram_total_gb": round(tot_gb, 1),
+            "ram_pct": ram_pct,
+            "ft_history": list(self.ft_history),
+        }
+
+
 # v5.9.0 Helpers: Themed Win32 Captions & Smart Launcher Child-Game Tracker
 # =============================================================================
 
@@ -6518,12 +6901,29 @@ if HAS_PYSIDE6:
                 line_h = max(line_h, sz.height())
             return y + line_h - rect.y() + m.bottom()
 
+    class ModernSlider(QSlider):
+        """Dark-themed QSlider that ignores stray mouse wheel scrolls inside scrollable dialogs."""
+        def wheelEvent(self, event):
+            event.ignore()
+
     class ModernFontComboBox(QFontComboBox):
         def wheelEvent(self, event):
             if not self.view().isVisible():
                 event.ignore()
                 return
             super().wheelEvent(event)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(QColor("#9ea0b8"), 1.8)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            cx, cy = self.width() - 18, self.height() // 2
+            p.drawLine(cx - 4, cy - 2, cx, cy + 2)
+            p.drawLine(cx, cy + 2, cx + 4, cy - 2)
 
     class ModernComboBox(QComboBox):
         def wheelEvent(self, event):
@@ -8049,7 +8449,7 @@ if HAS_PYSIDE6:
             body_w = QWidget()
             body_w.setStyleSheet("background: transparent;")
             lay = QVBoxLayout(body_w)
-            lay.setContentsMargins(0, 0, 6, 4)
+            lay.setContentsMargins(0, 0, 12, 4)
             lay.setSpacing(9)
             self._scroll.setWidget(body_w)
             outer_lay.addWidget(self._scroll, 1)
@@ -8288,9 +8688,17 @@ if HAS_PYSIDE6:
             for idx, (lbl, fn) in enumerate(actions):
                 b = QPushButton(lbl)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.setStyleSheet(btn_ss)
-                b.clicked.connect(fn)
-                grid.addWidget(b, idx // 2, idx % 2)
+                if lbl == "Remove Game":
+                    b.setStyleSheet(
+                        "QPushButton { background: #261620; color: #fca5a5; border: 1px solid #4c2330; border-radius: 8px; padding: 7px 8px; font-size: 11.5px; font-weight: 700; }"
+                        "QPushButton:hover { background: #3b1925; color: #ffffff; }"
+                    )
+                    b.clicked.connect(fn)
+                    grid.addWidget(b, 2, 0, 1, 2)
+                else:
+                    b.setStyleSheet(btn_ss)
+                    b.clicked.connect(fn)
+                    grid.addWidget(b, idx // 2, idx % 2)
             lay.addLayout(grid)
 
             lay.addStretch()
@@ -8375,10 +8783,10 @@ if HAS_PYSIDE6:
                     "QPushButton:hover { background: #c2410c; }"
                 )
             elif is_running:
-                self._play_btn.setText("●  PLAYING")
+                self._play_btn.setText("■  STOP TRACKING")
                 self._play_btn.setStyleSheet(
                     "QPushButton { background: #166534; color: #ffffff; border: none; border-radius: 10px; font-size: 13px; font-weight: 800; }"
-                    "QPushButton:hover { background: #15803d; }"
+                    "QPushButton:hover { background: #b91c1c; }"
                 )
             else:
                 self._play_btn.setText("▶  PLAY GAME")
@@ -8459,6 +8867,10 @@ if HAS_PYSIDE6:
 
         def _launch_current(self):
             gid = self._gid
+            if gid and gid in self._win.running_sessions:
+                self._win.stop_tracking_game(gid)
+                self.refresh_content()
+                return
             self.close_drawer()
             self._win.launch_game(gid)
 
@@ -8466,6 +8878,8 @@ if HAS_PYSIDE6:
             gid = self._gid
             self._gid = ""
             self._open = False
+            self._progress = 0.0
+            _SMOOTH_CLOCK.remove(self._anim_key)
             self.hide()
             if gid:
                 self._win.delete_game(gid)
@@ -8620,6 +9034,234 @@ if HAS_PYSIDE6:
     # =========================================================================
 
 
+
+    class FpsHudOverlay(QWidget):
+        """MSI Afterburner-style click-through, always-on-top frameless performance HUD.
+        Uses 0% CPU when hidden; updates at 2 Hz only while a game is playing or Preview is active.
+        """
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.Tool
+                | Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+            self._monitor = LivePerfMonitor(history_len=44)
+            self._stats = {}
+            self._game_name = ""
+            self._session_start = 0.0
+            self._preview_mode = False
+            self._corner = "top_left"
+            self._color_hex = "#ff8c00"
+            self._show_graph = True
+            self._show_stats = True
+            self._clickthrough_applied = False
+
+            self._font_big = QFont("Consolas", 15, QFont.Weight.ExtraBold)
+            self._font_row = QFont("Consolas", 10, QFont.Weight.Bold)
+            self._font_sub = QFont("Consolas", 8, QFont.Weight.DemiBold)
+
+            self._timer = QTimer(self)
+            self._timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._timer.setInterval(500)
+            self._timer.timeout.connect(self._tick)
+
+            self._preview_timer = QTimer(self)
+            self._preview_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._preview_timer.setSingleShot(True)
+            self._preview_timer.timeout.connect(self._end_preview)
+
+            self._recalc_size()
+
+        def configure(self, corner: str, color_hex: str, show_graph: bool, show_stats: bool):
+            self._corner = corner if corner in FPS_OVERLAY_CORNERS else "top_left"
+            self._color_hex = color_hex or "#ff8c00"
+            self._show_graph = bool(show_graph)
+            self._show_stats = bool(show_stats)
+            self._recalc_size()
+            if self.isVisible():
+                self._reposition()
+                self.update()
+
+        def _recalc_size(self):
+            w = 236 if self._show_stats else 188
+            h = 60
+            if self._show_stats:
+                h += 42
+            if self._show_graph:
+                h += 36
+            self.setFixedSize(w, h)
+
+        def _apply_win32_clickthrough(self):
+            if sys.platform != "win32" or self._clickthrough_applied:
+                return
+            try:
+                hwnd = int(self.winId())
+                if not hwnd:
+                    return
+                GWL_EXSTYLE = -20
+                WS_EX_LAYERED = 0x00080000
+                WS_EX_TRANSPARENT = 0x00000020
+                WS_EX_NOACTIVATE = 0x08000000
+                WS_EX_TOOLWINDOW = 0x00000080
+                u32 = ctypes.windll.user32
+                get_fn = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+                set_fn = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+                get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                get_fn.restype = ctypes.c_ssize_t
+                set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+                set_fn.restype = ctypes.c_ssize_t
+                style = int(get_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
+                new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                set_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_ssize_t(new_style))
+                self._clickthrough_applied = True
+            except Exception:
+                pass
+
+        def _reposition(self):
+            scr = QApplication.primaryScreen()
+            if scr:
+                g = scr.geometry()
+                x, y = compute_hud_corner_pos(self._corner, (g.x(), g.y(), g.width(), g.height()), self.width(), self.height(), margin=16)
+                self.move(x, y)
+
+        def start_tracking(self, game_name: str, session_start: float):
+            self._preview_timer.stop()
+            self._preview_mode = False
+            self._game_name = game_name or "Game"
+            self._session_start = float(session_start or time.time())
+            if not self._timer.isActive():
+                self._monitor.reset()
+                self._stats = self._monitor.sample()
+                self._timer.start()
+            self._recalc_size()
+            self._reposition()
+            self.show()
+            self._apply_win32_clickthrough()
+            self.raise_()
+            self.update()
+
+        def start_preview(self, duration_ms: int = 7000):
+            self._preview_mode = True
+            self._game_name = "HUD Preview"
+            self._session_start = time.time()
+            if not self._timer.isActive():
+                self._monitor.reset()
+                self._stats = self._monitor.sample()
+                self._timer.start()
+            self._recalc_size()
+            self._reposition()
+            self.show()
+            self._apply_win32_clickthrough()
+            self.raise_()
+            self.update()
+            self._preview_timer.start(max(1500, int(duration_ms)))
+
+        def _end_preview(self):
+            if self._preview_mode:
+                self._preview_mode = False
+                self.stop_tracking()
+
+        def stop_tracking(self):
+            self._preview_timer.stop()
+            self._preview_mode = False
+            if self._timer.isActive():
+                self._timer.stop()
+            self._monitor.stop()
+            self.hide()
+
+        def _tick(self):
+            if not self.isVisible():
+                self._timer.stop()
+                self._monitor.stop()
+                return
+            self._stats = self._monitor.sample()
+            self.update()
+
+        def paintEvent(self, event):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            w, h = float(self.width()), float(self.height())
+            rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+            col = QColor(self._color_hex)
+
+            # Sleek translucent obsidian pill
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 135), 1.2))
+            p.setBrush(QColor(8, 9, 15, 206))
+            p.drawRoundedRect(rect, 10, 10)
+
+            # Left accent bar (Afterburner vibe)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(5.0, 9.0, 3.0, h - 18.0), 1.5, 1.5)
+
+            fps = float(self._stats.get("fps", 0.0))
+            ft = float(self._stats.get("frametime_ms", 0.0))
+            low1 = float(self._stats.get("low_1pct", 0.0))
+            cpu = self._stats.get("cpu_pct", 0.0)
+            gpu = self._stats.get("gpu_pct")
+            ram_u = self._stats.get("ram_used_gb", 0.0)
+            ram_t = self._stats.get("ram_total_gb", 0.0)
+
+            # Row 1: Game title + live timer
+            p.setFont(self._font_sub)
+            p.setPen(QColor("#94a3b8"))
+            el_str = fmt_elapsed(int(max(0.0, time.time() - self._session_start))) if self._session_start > 0 else "00:00:00"
+            fm_s = p.fontMetrics()
+            title_el = fm_s.elidedText(self._game_name or "FPS HUD", Qt.TextElideMode.ElideRight, int(w - 84))
+            p.drawText(QRectF(14, 7, w - 76, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_el)
+            p.drawText(QRectF(w - 72, 7, 62, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, el_str)
+
+            # Row 2: Big FPS + ms + 1% Low
+            p.setFont(self._font_big)
+            p.setPen(col)
+            p.drawText(QRectF(14, 24, 96, 26), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{int(round(fps)):>3d} FPS")
+
+            p.setFont(self._font_row)
+            p.setPen(QColor("#e2e8f0"))
+            p.drawText(QRectF(108, 26, w - 118, 22), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{ft:4.1f} ms")
+
+            y_cur = 53.0
+            if self._show_stats:
+                p.setFont(self._font_row)
+                gpu_txt = f"{int(round(gpu)):>2d}%" if gpu is not None else "N/A"
+                p.setPen(QColor("#cbd5e1"))
+                p.drawText(QRectF(14, y_cur, w - 24, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"GPU {gpu_txt:<4s}  CPU {int(round(cpu)):>2d}%")
+                y_cur += 18.0
+                ram_txt = f"{ram_u:.1f}/{ram_t:.0f}G" if ram_t > 0 else "N/A"
+                p.drawText(QRectF(14, y_cur, w - 24, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"RAM {ram_txt:<9s} LOW {int(round(low1)):>3d}")
+                y_cur += 22.0
+
+            if self._show_graph:
+                gx, gy, gw, gh = 14.0, y_cur + 2.0, w - 24.0, 26.0
+                p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+                p.setBrush(QColor(15, 17, 28, 175))
+                p.drawRoundedRect(QRectF(gx, gy, gw, gh), 4, 4)
+
+                hist = self._stats.get("ft_history") or []
+                if len(hist) >= 2:
+                    max_ms = max(33.3, max(hist) * 1.15)
+                    path = QPainterPath()
+                    n = len(hist)
+                    for i, v in enumerate(hist):
+                        px = gx + 2.0 + (gw - 4.0) * (i / float(max(1, n - 1)))
+                        norm = max(0.0, min(1.0, float(v) / max_ms))
+                        py = gy + gh - 2.0 - norm * (gh - 4.0)
+                        if i == 0:
+                            path.moveTo(px, py)
+                        else:
+                            path.lineTo(px, py)
+                    p.setPen(QPen(col, 1.6))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawPath(path)
+
+
     class ThemedDialog(QDialog):
         """Frameless dialog with a draggable theme-matched header bar (no white Windows titlebar)."""
         def __init__(self, parent=None, title: str = "", theme: dict = None, min_w: int = 520):
@@ -8742,6 +9384,31 @@ if HAS_PYSIDE6:
                 return
             super().mouseMoveEvent(event)
 
+        def showEvent(self, event):
+            super().showEvent(event)
+            try:
+                self.adjustSize()
+                par = self.parentWidget()
+                scr = (par.screen() if par is not None else None) or QApplication.primaryScreen()
+                if scr is not None:
+                    ag = scr.availableGeometry()
+                    w = min(self.width(), ag.width() - 24)
+                    h = min(self.height(), ag.height() - 24)
+                    if w != self.width() or h != self.height():
+                        self.resize(w, h)
+                    if par is not None and par.isVisible():
+                        pg = par.geometry()
+                        nx = pg.x() + (pg.width() - self.width()) // 2
+                        ny = pg.y() + (pg.height() - self.height()) // 2
+                    else:
+                        nx = ag.x() + (ag.width() - self.width()) // 2
+                        ny = ag.y() + (ag.height() - self.height()) // 2
+                    nx = max(ag.x() + 12, min(nx, ag.x() + ag.width() - self.width() - 12))
+                    ny = max(ag.y() + 12, min(ny, ag.y() + ag.height() - self.height() - 12))
+                    self.move(nx, ny)
+            except Exception:
+                pass
+
         def mouseReleaseEvent(self, event):
             self._drag_pos = None
             super().mouseReleaseEvent(event)
@@ -8757,7 +9424,6 @@ if HAS_PYSIDE6:
         update_download_progress = Signal(int, int)
         update_download_done = Signal(str, str)
         booster_done = Signal(str)
-        gpus_detected = Signal(list)
         steam_switch_done = Signal(bool, str)
         cache_scan_done = Signal(dict)
         cache_clean_done = Signal(dict)
@@ -8790,6 +9456,8 @@ if HAS_PYSIDE6:
             )
             self.xbox = XboxControllerPoller()
             self.discord_rpc = DiscordRPCClient()
+            self.fps_hud = FpsHudOverlay()
+            self._fps_hotkey_registered = False
 
             self.current_filter = "all"
             self.current_view = "grid"
@@ -9138,8 +9806,24 @@ if HAS_PYSIDE6:
                 self.toggle_favorite(self._visible_order_ids[self._focused_idx])
             elif act == "inspect" and 0 <= self._focused_idx < len(self._visible_order_ids):
                 self.open_game_inspector(self._visible_order_ids[self._focused_idx])
+            elif act == "lb":
+                order = ("all", "favorites", "recent", "forgotten", "hidden")
+                idx = order.index(self.current_filter) if self.current_filter in order else 0
+                self.set_filter(order[(idx - 1) % len(order)])
+            elif act == "rb":
+                order = ("all", "favorites", "recent", "forgotten", "hidden")
+                idx = order.index(self.current_filter) if self.current_filter in order else 0
+                self.set_filter(order[(idx + 1) % len(order)])
+            elif act == "start":
+                if hasattr(self, "inspector") and self.inspector.isVisible():
+                    self.inspector.close_drawer()
+                else:
+                    self.show_settings_dialog()
             elif act == "back":
-                self.clear_selection()
+                if hasattr(self, "inspector") and self.inspector.isVisible():
+                    self.inspector.close_drawer()
+                else:
+                    self.clear_selection()
 
         # ---- Window State Persistence & Frameless Corners ----
 
@@ -9297,6 +9981,8 @@ if HAS_PYSIDE6:
                 self.inspector._save_args()
             if hasattr(self, "discord_rpc"):
                 self.discord_rpc.clear_and_disconnect()
+            if hasattr(self, "fps_hud"):
+                self.fps_hud.stop_tracking()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -9373,6 +10059,8 @@ if HAS_PYSIDE6:
                 self.inspector._save_args()
             if hasattr(self, "discord_rpc"):
                 self.discord_rpc.clear_and_disconnect()
+            if hasattr(self, "fps_hud"):
+                self.fps_hud.stop_tracking()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -9422,6 +10110,11 @@ if HAS_PYSIDE6:
             a_hide_play.setChecked(bool(self.data["settings"].get("hide_on_play", True)))
             a_hide_play.triggered.connect(self._toggle_hide_on_play)
             menu.addAction(a_hide_play)
+
+            self.act_tray_fps = QAction("FPS overlay (Ctrl+Alt+F)", self, checkable=True)
+            self.act_tray_fps.setChecked(bool(self.data["settings"].get("fps_overlay_enabled", False)))
+            self.act_tray_fps.triggered.connect(lambda checked: self.toggle_fps_overlay(checked))
+            menu.addAction(self.act_tray_fps)
 
             self.act_tray_mute = QAction("Mute sounds", self, checkable=True)
             self.act_tray_mute.setChecked(bool(self.data["settings"].get("sound_muted", False)))
@@ -9490,6 +10183,7 @@ if HAS_PYSIDE6:
                 self._hotkey_filter = GlobalHotkeyFilter({
                     HOTKEY_ID_TOGGLE: self.toggle_visibility_hotkey,
                     HOTKEY_ID_RESCUE: self.rescue_frozen_games,
+                    HOTKEY_ID_FPS: self.toggle_fps_overlay_hotkey,
                 })
                 app_inst = QApplication.instance()
                 if app_inst is not None:
@@ -9505,7 +10199,9 @@ if HAS_PYSIDE6:
                 if self.data["settings"].get("rescue_hotkey_enabled", True):
                     if u32.RegisterHotKey(None, HOTKEY_ID_RESCUE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK):
                         self._rescue_hotkey_registered = True
-                if self._hotkey_registered or self._rescue_hotkey_registered:
+                if u32.RegisterHotKey(None, HOTKEY_ID_FPS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F):
+                    self._fps_hotkey_registered = True
+                if self._hotkey_registered or self._rescue_hotkey_registered or self._fps_hotkey_registered:
                     self._ensure_hotkey_filter()
             except Exception:
                 pass
@@ -9549,6 +10245,13 @@ if HAS_PYSIDE6:
                     except Exception:
                         pass
                     self._rescue_hotkey_registered = False
+                if self._fps_hotkey_registered:
+                    try:
+                        if u32 is not None:
+                            u32.UnregisterHotKey(None, HOTKEY_ID_FPS)
+                    except Exception:
+                        pass
+                    self._fps_hotkey_registered = False
             hk_f = getattr(self, "_hotkey_filter", None)
             if hk_f is not None:
                 try:
@@ -9840,6 +10543,10 @@ if HAS_PYSIDE6:
             self.sw_start_tray = self._add_sidebar_toggle(
                 sb_lay, "Start in tray", self.data["settings"].get("start_in_tray", False), self.toggle_start_in_tray
             )
+            self.sw_fps_hud = self._add_sidebar_toggle(
+                sb_lay, "FPS overlay", self.data["settings"].get("fps_overlay_enabled", False), self.toggle_fps_overlay
+            )
+            self.sw_fps_hud.setToolTip("Show MSI Afterburner-style FPS, frametime & GPU/CPU/RAM HUD while playing (Ctrl+Alt+F)")
 
             self.sidebar_rail = SidebarRailOverlay(self.sb_nav_body)
             self.sidebar_rail.raise_()
@@ -10203,9 +10910,10 @@ if HAS_PYSIDE6:
             if hasattr(self, "toast_overlay"):
                 self.toast_overlay.accent = t["accent"]
             self.hero_widget.set_theme(t["accent"], t["btn"])
-            for sw in (self.sw_gpu, self.sw_startup, self.sw_start_tray):
+            for sw in (self.sw_gpu, self.sw_startup, self.sw_start_tray, self.sw_fps_hud):
                 sw.accent = t["accent"]
                 sw.update()
+            self._sync_fps_hud_config()
             for k, dot in self.theme_dots.items():
                 dot.setActive(k == key)
 
@@ -10524,6 +11232,9 @@ if HAS_PYSIDE6:
         def batch_remove(self):
             if not self.selected_ids:
                 return
+            for active_gid in list(self.selected_ids):
+                if active_gid in self.running_sessions:
+                    self.stop_tracking_game(active_gid)
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid in self.selected_ids:
                 self.inspector._gid = ""
                 self.inspector.close_drawer()
@@ -11555,6 +12266,7 @@ if HAS_PYSIDE6:
             if not self._play_timer.isActive():
                 self._play_timer.start(1000)
             self._update_now_playing_bar()
+            self._sync_fps_hud_state()
             self._sync_discord_rpc_async()
             self.render_games()
             self.notify(f"Playing {gname}", "#22c55e")
@@ -11639,19 +12351,23 @@ if HAS_PYSIDE6:
             sess = self.running_sessions.get(gid)
             return bool(sess and sess.get("rescued"))
 
+        def _is_session_stopped(self, gid: str) -> bool:
+            if self._quitting or gid not in self.running_sessions:
+                return True
+            return bool(self.running_sessions[gid].get("rescued"))
+
         def _wait_for_watch_exe(self, gid: str, watch_exe: str, cpu_priority: str, cpu_affinity: str, wrapper_proc=None) -> tuple:
             """Monitor a Watch-Process Override executable spawned by a wrapper/updater launcher."""
             detected = False
             for _ in range(90):
-                if self._is_session_rescued(gid):
+                if self._is_session_stopped(gid):
                     return True, 0
                 if is_process_running_by_name(watch_exe):
                     detected = True
                     break
                 if wrapper_proc is not None and wrapper_proc.poll() is not None:
-                    # Wrapper already closed; give the child game up to 15s to spawn
                     for _w in range(15):
-                        if self._is_session_rescued(gid):
+                        if self._is_session_stopped(gid):
                             return True, 0
                         if is_process_running_by_name(watch_exe):
                             detected = True
@@ -11671,7 +12387,7 @@ if HAS_PYSIDE6:
                     apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
             t0 = time.time()
             while is_process_running_by_name(watch_exe):
-                if self._is_session_rescued(gid):
+                if self._is_session_stopped(gid):
                     break
                 time.sleep(1.5)
             return True, max(0, int(time.time() - t0))
@@ -11914,15 +12630,17 @@ if HAS_PYSIDE6:
                 return
             started = False
             for _ in range(45):
-                if self._is_session_rescued(gid):
-                    self.game_finished.emit(gid, gname, 0, True)
+                if self._is_session_stopped(gid):
+                    if gid in self.running_sessions:
+                        self.game_finished.emit(gid, gname, 0, True)
                     return
                 if is_process_running_by_name(exe_name):
                     started = True
                     break
                 time.sleep(1)
             if not started:
-                self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
+                if gid in self.running_sessions:
+                    self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
             pids = _win32_find_pids_by_name(exe_name) if sys.platform == "win32" else []
             sess = self.running_sessions.get(gid)
@@ -11933,10 +12651,11 @@ if HAS_PYSIDE6:
                     apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
             t0 = time.time()
             while is_process_running_by_name(exe_name):
-                if self._is_session_rescued(gid):
+                if self._is_session_stopped(gid):
                     break
                 time.sleep(1.5)
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
+            if gid in self.running_sessions:
+                self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
 
         def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, rescued: bool = False):
             if gid not in self.running_sessions:
@@ -11952,6 +12671,7 @@ if HAS_PYSIDE6:
                 self._restore_power_profile_async()
                 self._restore_boosted_apps(async_mode=True)
                 self._auto_close_storefronts_async()
+            self._sync_fps_hud_state()
             self._sync_discord_rpc_async()
             self._update_now_playing_bar()
             self.refresh_ui(f"Rescued {gname}" if was_rescued else f"Finished playing {gname}")
@@ -12151,7 +12871,7 @@ if HAS_PYSIDE6:
                 body = QWidget()
                 body.setStyleSheet("background: transparent;")
                 bl = QVBoxLayout(body)
-                bl.setContentsMargins(0, 0, 4, 0)
+                bl.setContentsMargins(0, 0, 14, 0)
                 bl.setSpacing(8)
                 for acc in accounts:
                     uname = acc["account_name"]
@@ -12468,7 +13188,7 @@ if HAS_PYSIDE6:
                 body = QWidget()
                 body.setStyleSheet("background: transparent;")
                 bl = QVBoxLayout(body)
-                bl.setContentsMargins(0, 0, 6, 0)
+                bl.setContentsMargins(0, 0, 14, 0)
                 bl.setSpacing(6)
 
                 for raw_rec in new_items:
@@ -12914,6 +13634,8 @@ if HAS_PYSIDE6:
             self.render_games()
 
         def delete_game(self, gid: str):
+            if gid in self.running_sessions:
+                self.stop_tracking_game(gid)
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
                 self.inspector._gid = ""
                 self.inspector.close_drawer()
@@ -12951,16 +13673,57 @@ if HAS_PYSIDE6:
             save_data(self.data, self.reg_path)
             self.status_lbl.setText(f"Auto High-Performance GPU {'enabled' if enable else 'disabled'}")
 
+        def _sync_fps_hud_config(self):
+            if not hasattr(self, "fps_hud"):
+                return
+            s = self.data["settings"]
+            t = self._cur_theme()
+            self.fps_hud.configure(
+                corner=s.get("fps_overlay_corner", "top_left"),
+                color_hex=resolve_fps_overlay_color(s.get("fps_overlay_color", "afterburner"), t["accent"]),
+                show_graph=bool(s.get("fps_overlay_show_graph", True)),
+                show_stats=bool(s.get("fps_overlay_show_stats", True)),
+            )
+
+        def _sync_fps_hud_state(self):
+            if not hasattr(self, "fps_hud"):
+                return
+            self._sync_fps_hud_config()
+            enabled = bool(self.data["settings"].get("fps_overlay_enabled", False))
+            if enabled and self.running_sessions:
+                first = next(iter(self.running_sessions.values()))
+                self.fps_hud.start_tracking(first.get("name", "Game"), first.get("start", time.time()))
+            elif not getattr(self.fps_hud, "_preview_mode", False):
+                self.fps_hud.stop_tracking()
+
+        def toggle_fps_overlay(self, enable: bool):
+            self.sfx.play("click")
+            val = bool(enable)
+            self.data["settings"]["fps_overlay_enabled"] = val
+            if hasattr(self, "sw_fps_hud"):
+                self.sw_fps_hud.setChecked(val)
+            if hasattr(self, "act_tray_fps"):
+                self.act_tray_fps.setChecked(val)
+            save_data(self.data, self.reg_path)
+            self._sync_fps_hud_state()
+            self.notify(f"In-game FPS overlay {'enabled' if val else 'disabled'} (Ctrl+Alt+F)")
+
+        def toggle_fps_overlay_hotkey(self):
+            """Global Ctrl+Alt+F toggle so players can turn the FPS HUD on/off mid-game."""
+            cur = bool(self.data["settings"].get("fps_overlay_enabled", False))
+            self.toggle_fps_overlay(not cur)
+
         # ---- Settings Dialog (Glass Blur, UI Font, Accent, Custom Theme, Tile Font, Sound) ----
 
         def show_settings_dialog(self):
             t = self._cur_theme()
             s = self.data["settings"]
-            dlg = self._dark_dialog("Settings", 530)
-            dlg.setMaximumHeight(680) if hasattr(dlg, "setMaximumHeight") else None
+            dlg = self._dark_dialog("Settings", 620)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(710)
             outer_lay = QVBoxLayout(dlg.body)
-            outer_lay.setContentsMargins(16, 14, 16, 14)
-            outer_lay.setSpacing(10)
+            outer_lay.setContentsMargins(18, 14, 18, 14)
+            outer_lay.setSpacing(12)
 
             sc = QScrollArea()
             sc.setWidgetResizable(True)
@@ -12969,80 +13732,123 @@ if HAS_PYSIDE6:
             sc_body = QWidget()
             sc_body.setStyleSheet("background: transparent;")
             lay = QVBoxLayout(sc_body)
-            lay.setContentsMargins(4, 2, 8, 4)
+            # Generous 16px right margin keeps controls cleanly clear of the vertical scrollbar
+            lay.setContentsMargins(6, 4, 16, 6)
             lay.setSpacing(10)
             sc.setWidget(sc_body)
             outer_lay.addWidget(sc, 1)
 
-            # 1) Glass Intensity Slider
-            blur_row = QHBoxLayout()
-            blur_lbl = QLabel(f"Glass intensity:  <b>{int(s.get('glass_blur', 0))}%</b>")
-            sld_blur = QSlider(Qt.Orientation.Horizontal)
-            sld_blur.setRange(0, 100)
-            sld_blur.setValue(int(s.get("glass_blur", 0)))
-            sld_blur.valueChanged.connect(
-                lambda v: blur_lbl.setText(f"Glass intensity:  <b>{v}%</b>")
+            combo_ss = (
+                "QComboBox, QFontComboBox { background: #0d0c16; color: #ffffff; border: 1px solid #2a2842; "
+                "border-radius: 8px; padding: 0 30px 0 10px; font-size: 12.5px; }"
+                f"QComboBox:hover, QFontComboBox:hover {{ border-color: {t['accent']}; }}"
+                "QComboBox::drop-down, QFontComboBox::drop-down { border: none; width: 28px; background: transparent; }"
+                "QComboBox::down-arrow, QFontComboBox::down-arrow { image: none; }"
             )
-            blur_row.addWidget(blur_lbl)
-            blur_row.addWidget(sld_blur, 1)
-            lay.addLayout(blur_row)
+            slider_ss = (
+                "QSlider::groove:horizontal { height: 5px; background: #232238; border-radius: 2px; }"
+                f"QSlider::sub-page:horizontal {{ background: {t['accent']}; border-radius: 2px; }}"
+                f"QSlider::handle:horizontal {{ background: {t['btn']}; border: 1px solid #ffffff; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}"
+                "QSlider::handle:horizontal:hover { background: #ffffff; }"
+            )
+            sec_btn_ss = (
+                "QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #353352; border-radius: 8px; "
+                "padding: 0 12px; font-size: 12px; font-weight: 600; }"
+                "QPushButton:hover { background: #312f4f; }"
+            )
+            cb_w = 224
+
             def _s_hint(text: str):
                 hl = QLabel(text)
                 hl.setWordWrap(True)
                 hl.setStyleSheet("color: #8486a0; font-size: 11px; margin-bottom: 4px; background: transparent;")
                 lay.addWidget(hl)
+
+            def _s_div(title: str = ""):
+                dv = QFrame()
+                dv.setFixedHeight(1)
+                dv.setStyleSheet("background: #24233a;")
+                lay.addWidget(dv)
+                if title:
+                    hdr = QLabel(f"<b>{html.escape(title)}</b>")
+                    hdr.setStyleSheet(f"color: {t['btn']}; font-size: 13px; margin-top: 2px; background: transparent;")
+                    lay.addWidget(hdr)
+
+            app_hdr = QLabel("<b>Appearance & Audio</b>")
+            app_hdr.setStyleSheet(f"color: {t['btn']}; font-size: 13px; background: transparent;")
+            lay.addWidget(app_hdr)
+
+            # 1) Glass Intensity Slider
+            blur_row = QHBoxLayout()
+            blur_row.setSpacing(12)
+            blur_lbl = QLabel(f"Glass intensity:  <b>{int(s.get('glass_blur', 0))}%</b>")
+            blur_lbl.setFixedWidth(156)
+            sld_blur = ModernSlider(Qt.Orientation.Horizontal)
+            sld_blur.setRange(0, 100)
+            sld_blur.setValue(int(s.get("glass_blur", 0)))
+            sld_blur.setStyleSheet(slider_ss)
+            sld_blur.valueChanged.connect(lambda v: blur_lbl.setText(f"Glass intensity:  <b>{v}%</b>"))
+            blur_row.addWidget(blur_lbl)
+            blur_row.addWidget(sld_blur, 1)
+            lay.addLayout(blur_row)
             _s_hint("Adds a subtle frosted highlight tint on game tiles (0% keeps tiles completely crisp and clean).")
 
             # 1b) Tile Aspect Ratio Switcher
             ta_row = QHBoxLayout()
+            ta_row.setSpacing(10)
             ta_row.addWidget(QLabel("Tile aspect ratio:"))
             cb_tile_aspect = ModernComboBox()
             for _ak in TILE_ASPECT_MODES:
                 cb_tile_aspect.addItem(TILE_ASPECT_LABELS[_ak], _ak)
             cur_ta = s.get("tile_aspect", "landscape")
             cb_tile_aspect.setCurrentIndex(TILE_ASPECT_MODES.index(cur_ta) if cur_ta in TILE_ASPECT_MODES else 0)
-            cb_tile_aspect.setFixedSize(210, 34)
-            cb_tile_aspect.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
+            cb_tile_aspect.setFixedSize(cb_w, 34)
+            cb_tile_aspect.setStyleSheet(combo_ss)
             ta_row.addStretch()
             ta_row.addWidget(cb_tile_aspect)
             lay.addLayout(ta_row)
 
             # 2) Tile Font Picker
             tf_row = QHBoxLayout()
+            tf_row.setSpacing(10)
             tf_row.addWidget(QLabel("Tile font:"))
             cb_tile_font = ModernComboBox()
             cb_tile_font.addItems(TILE_FONTS)
             cur_tf = s.get("tile_font", "Default")
             if cur_tf in TILE_FONTS:
                 cb_tile_font.setCurrentIndex(TILE_FONTS.index(cur_tf))
-            cb_tile_font.setFixedSize(210, 34)
-            cb_tile_font.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
+            cb_tile_font.setFixedSize(cb_w, 34)
+            cb_tile_font.setStyleSheet(combo_ss)
             tf_row.addStretch()
             tf_row.addWidget(cb_tile_font)
             lay.addLayout(tf_row)
 
-            # 3) Custom UI Font Picker
+            # 3) Custom UI Font Picker (aligned width + custom chevron)
             uf_row = QHBoxLayout()
+            uf_row.setSpacing(10)
             uf_row.addWidget(QLabel("UI font:"))
             cb_ui_font = ModernFontComboBox()
             cb_ui_font.setCurrentFont(QFont(s.get("ui_font", "Segoe UI")))
-            cb_ui_font.setFixedSize(210, 34)
-            cb_ui_font.setStyleSheet("QFontComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 10px; }")
+            cb_ui_font.setFixedSize(cb_w, 34)
+            cb_ui_font.setStyleSheet(combo_ss)
             uf_row.addStretch()
             uf_row.addWidget(cb_ui_font)
             lay.addLayout(uf_row)
 
-            # 4) Custom Accent Colour
+            # 4) Custom Accent Colour (exact 224px right column alignment)
             acc_state = {"accent": s.get("accent_override", "")}
             acc_row = QHBoxLayout()
+            acc_row.setSpacing(8)
             acc_row.addWidget(QLabel("Custom accent colour:"))
             acc_row.addStretch()
             b_pick_acc = QPushButton(acc_state["accent"] or "Pick Accent...")
-            b_pick_acc.setFixedHeight(32)
-            b_pick_acc.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 8px; padding: 0 12px; }")
+            b_pick_acc.setFixedSize(144, 34)
+            b_pick_acc.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_pick_acc.setStyleSheet("QPushButton { background: #232238; color: #fff; border: 1px solid #353352; border-radius: 8px; padding: 0 10px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
             b_clr_acc = QPushButton("Reset")
-            b_clr_acc.setFixedHeight(32)
-            b_clr_acc.setStyleSheet("QPushButton { background: #1a192c; color: #9ca3af; border: 1px solid #2e2d45; border-radius: 8px; padding: 0 10px; }")
+            b_clr_acc.setFixedSize(72, 34)
+            b_clr_acc.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_clr_acc.setStyleSheet("QPushButton { background: #1a192c; color: #9ca3af; border: 1px solid #2e2d45; border-radius: 8px; } QPushButton:hover { background: #26243d; color: #ffffff; }")
 
             def _pick_acc():
                 c = QColorDialog.getColor(QColor(acc_state["accent"] or t["accent"]), dlg, "Choose Accent Colour")
@@ -13060,16 +13866,18 @@ if HAS_PYSIDE6:
             acc_row.addWidget(b_clr_acc)
             lay.addLayout(acc_row)
 
-            # 5) Custom Theme Builder (Background, Card, Highlight)
+            # 5) Custom Theme Builder (Background, Card, Highlight — clean aligned buttons)
             ct_state = dict(s.get("custom_theme", default_data()["settings"]["custom_theme"]))
             ct_orig = dict(ct_state)
             ct_row = QHBoxLayout()
+            ct_row.setSpacing(6)
             ct_row.addWidget(QLabel("Custom theme colours:"))
             ct_row.addStretch()
-            for field, label in (("bg", "Background"), ("card", "Card"), ("accent", "Highlight")):
+            for field, label, bw in (("bg", "Background", 86), ("card", "Card", 56), ("accent", "Highlight", 70)):
                 btn = QPushButton(label)
-                btn.setFixedHeight(32)
-                btn.setStyleSheet(f"QPushButton {{ background: {ct_state[field]}; color: #ffffff; border: 1px solid #4b5563; border-radius: 8px; padding: 0 10px; font-weight: 600; }}")
+                btn.setFixedSize(bw, 32)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setStyleSheet(f"QPushButton {{ background: {ct_state[field]}; color: #ffffff; border: 1px solid #4b5563; border-radius: 8px; font-size: 12px; font-weight: 600; }}")
                 def _edit_ct(_, k=field, b=btn, lbl=label):
                     c = QColorDialog.getColor(QColor(ct_state[k]), dlg, f"Custom Theme — {lbl}")
                     if c.isValid():
@@ -13077,13 +13885,14 @@ if HAS_PYSIDE6:
                         if k == "accent":
                             ct_state["btn"] = c.name()
                             ct_state["glow"] = c.name()
-                        b.setStyleSheet(f"QPushButton {{ background: {c.name()}; color: #ffffff; border: 1px solid #ffffff; border-radius: 8px; padding: 0 10px; font-weight: 600; }}")
+                        b.setStyleSheet(f"QPushButton {{ background: {c.name()}; color: #ffffff; border: 1px solid #ffffff; border-radius: 8px; font-size: 12px; font-weight: 600; }}")
                 btn.clicked.connect(_edit_ct)
                 ct_row.addWidget(btn)
             lay.addLayout(ct_row)
 
-            # 6) Windows 11 Acrylic / Mica Backdrop + PS5 Adaptive Glow + Sound
+            # 6) Windows 11 Acrylic / Mica Backdrop + Controller + Sound
             bd_row = QHBoxLayout()
+            bd_row.setSpacing(10)
             bd_row.addWidget(QLabel("Windows 11 glass backdrop:"))
             bd_row.addStretch()
             cb_backdrop = ModernComboBox()
@@ -13091,8 +13900,8 @@ if HAS_PYSIDE6:
             bd_keys = ["off", "mica", "acrylic", "mica_alt"]
             cur_bd = s.get("win11_backdrop", "off")
             cb_backdrop.setCurrentIndex(bd_keys.index(cur_bd) if cur_bd in bd_keys else 0)
-            cb_backdrop.setFixedSize(210, 32)
-            cb_backdrop.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
+            cb_backdrop.setFixedSize(cb_w, 34)
+            cb_backdrop.setStyleSheet(combo_ss)
             bd_row.addWidget(cb_backdrop)
             lay.addLayout(bd_row)
             _s_hint("Applies native Windows 11 Mica/Acrylic transparency behind the window. Keep Off for lowest GPU/RAM usage.")
@@ -13104,40 +13913,42 @@ if HAS_PYSIDE6:
             sw_controller.accent = t["accent"]
             ag_row.addWidget(sw_controller)
             lay.addLayout(ag_row)
-            _s_hint("Navigate your library with an Xbox controller (D-pad/stick to move, A to Play, Y to Favorite, X for Inspector).")
+            _s_hint("Navigate your library with an Xbox controller (D-pad/stick to move, A Play, Y Favorite, X Inspector, LB/RB switch tabs).")
 
             snd_row = QHBoxLayout()
+            snd_row.setSpacing(8)
             snd_row.addWidget(QLabel("Sound effects:"))
             snd_row.addStretch()
             b_snd_dir = QPushButton("Sounds Folder")
-            b_snd_dir.setFixedHeight(26)
+            b_snd_dir.setFixedHeight(28)
             b_snd_dir.setToolTip("Drop click.wav, nav.wav, swoosh.wav, or intro.wav here for custom sound packs")
             b_snd_dir.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_snd_dir.setStyleSheet("QPushButton { background: #232238; color: #e5e7eb; border: 1px solid #353352; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_snd_dir.setStyleSheet(sec_btn_ss)
             def _open_sounds_dir():
                 ensure_data_dirs()
                 open_path_in_os(str(SOUNDS_DIR))
             b_snd_dir.clicked.connect(_open_sounds_dir)
 
             b_test_snd = QPushButton("Test")
-            b_test_snd.setFixedSize(54, 26)
+            b_test_snd.setFixedSize(56, 28)
             b_test_snd.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_test_snd.setStyleSheet("QPushButton { background: #232238; color: #e5e7eb; border: 1px solid #353352; border-radius: 7px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_test_snd.setStyleSheet(sec_btn_ss)
             sw_snd = ToggleSwitch(not bool(s.get("sound_muted", False)))
             sw_snd.accent = t["accent"]
             snd_row.addWidget(b_snd_dir)
-            snd_row.addSpacing(6)
             snd_row.addWidget(b_test_snd)
-            snd_row.addSpacing(8)
             snd_row.addWidget(sw_snd)
             lay.addLayout(snd_row)
 
             vol_row = QHBoxLayout()
+            vol_row.setSpacing(12)
             init_vol = int(s.get("sfx_volume", 85))
             vol_lbl = QLabel(f"SFX volume:  <b>{init_vol}%</b>")
-            sld_vol = QSlider(Qt.Orientation.Horizontal)
+            vol_lbl.setFixedWidth(156)
+            sld_vol = ModernSlider(Qt.Orientation.Horizontal)
             sld_vol.setRange(0, 100)
             sld_vol.setValue(init_vol)
+            sld_vol.setStyleSheet(slider_ss)
             sld_vol.valueChanged.connect(lambda v: vol_lbl.setText(f"SFX volume:  <b>{v}%</b>"))
             def _test_snd():
                 prev_m = self.sfx.muted
@@ -13150,26 +13961,93 @@ if HAS_PYSIDE6:
             lay.addLayout(vol_row)
 
             custom_cues = self.sfx.list_custom_sounds()
-            pack_hint = QLabel(
+            _s_hint(
                 f"Custom sound pack active: {', '.join(c + '.wav' for c in custom_cues)}"
                 if custom_cues
                 else "Custom sound packs: drop click.wav, nav.wav, swoosh.wav, or intro.wav into Sounds Folder."
             )
-            pack_hint.setWordWrap(True)
-            pack_hint.setStyleSheet("color: #8b8ca6; font-size: 11px;")
-            lay.addWidget(pack_hint)
 
-            # Divider: Windows Performance & Game Mode
-            div1 = QFrame()
-            div1.setFixedHeight(1)
-            div1.setStyleSheet("background: #24233a;")
-            lay.addWidget(div1)
+            # ---- In-Game FPS Meter & Performance HUD (MSI Afterburner Style) ----
+            _s_div("In-Game FPS Overlay (MSI Afterburner Style)")
 
-            perf_hdr = QLabel("<b>Performance</b>")
-            perf_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
-            lay.addWidget(perf_hdr)
+            fps_row = QHBoxLayout()
+            fps_row.setSpacing(8)
+            fps_row.addWidget(QLabel("Show FPS overlay while playing (Ctrl+Alt+F):"))
+            fps_row.addStretch()
+            b_preview_fps = QPushButton("Preview HUD")
+            b_preview_fps.setFixedHeight(28)
+            b_preview_fps.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_preview_fps.setStyleSheet(sec_btn_ss)
+            sw_fps_ov = ToggleSwitch(bool(s.get("fps_overlay_enabled", False)))
+            sw_fps_ov.accent = t["accent"]
+            fps_row.addWidget(b_preview_fps)
+            fps_row.addWidget(sw_fps_ov)
+            lay.addLayout(fps_row)
+            _s_hint("Click-through, always-on-top HUD showing live FPS, frametime (ms), 1% low, GPU %, CPU %, and RAM. Anti-cheat safe (zero game injection); toggle mid-game with Ctrl+Alt+F.")
+
+            fps_pos_row = QHBoxLayout()
+            fps_pos_row.setSpacing(10)
+            fps_pos_row.addWidget(QLabel("Overlay corner:"))
+            fps_pos_row.addStretch()
+            cb_fps_corner = ModernComboBox()
+            for ck in FPS_OVERLAY_CORNERS:
+                cb_fps_corner.addItem(FPS_OVERLAY_CORNER_LABELS[ck], ck)
+            cur_fc = s.get("fps_overlay_corner", "top_left")
+            cb_fps_corner.setCurrentIndex(FPS_OVERLAY_CORNERS.index(cur_fc) if cur_fc in FPS_OVERLAY_CORNERS else 0)
+            cb_fps_corner.setFixedSize(cb_w, 34)
+            cb_fps_corner.setStyleSheet(combo_ss)
+            fps_pos_row.addWidget(cb_fps_corner)
+            lay.addLayout(fps_pos_row)
+
+            fps_col_row = QHBoxLayout()
+            fps_col_row.setSpacing(10)
+            fps_col_row.addWidget(QLabel("Overlay accent color:"))
+            fps_col_row.addStretch()
+            cb_fps_color = ModernComboBox()
+            fps_col_keys = list(FPS_OVERLAY_COLORS.keys())
+            for fk in fps_col_keys:
+                cb_fps_color.addItem(FPS_OVERLAY_COLORS[fk][0], fk)
+            cur_fcol = s.get("fps_overlay_color", "afterburner")
+            cb_fps_color.setCurrentIndex(fps_col_keys.index(cur_fcol) if cur_fcol in fps_col_keys else 0)
+            cb_fps_color.setFixedSize(cb_w, 34)
+            cb_fps_color.setStyleSheet(combo_ss)
+            fps_col_row.addWidget(cb_fps_color)
+            lay.addLayout(fps_col_row)
+
+            fps_opt_row = QHBoxLayout()
+            fps_opt_row.setSpacing(14)
+            fps_opt_row.addWidget(QLabel("Show frametime graph:"))
+            sw_fps_graph = ToggleSwitch(bool(s.get("fps_overlay_show_graph", True)))
+            sw_fps_graph.accent = t["accent"]
+            fps_opt_row.addWidget(sw_fps_graph)
+            fps_opt_row.addStretch()
+            fps_opt_row.addWidget(QLabel("Show GPU/CPU/RAM:"))
+            sw_fps_stats = ToggleSwitch(bool(s.get("fps_overlay_show_stats", True)))
+            sw_fps_stats.accent = t["accent"]
+            fps_opt_row.addWidget(sw_fps_stats)
+            lay.addLayout(fps_opt_row)
+
+            def _preview_fps_hud():
+                if self.fps_hud.isVisible() and getattr(self.fps_hud, "_preview_mode", False):
+                    self.fps_hud.stop_tracking()
+                    b_preview_fps.setText("Preview HUD")
+                    return
+                self.fps_hud.configure(
+                    corner=str(cb_fps_corner.currentData() or "top_left"),
+                    color_hex=resolve_fps_overlay_color(str(cb_fps_color.currentData() or "afterburner"), t["accent"]),
+                    show_graph=bool(sw_fps_graph._checked),
+                    show_stats=bool(sw_fps_stats._checked),
+                )
+                self.fps_hud.start_preview(duration_ms=7000)
+                b_preview_fps.setText("Hide Preview")
+
+            b_preview_fps.clicked.connect(_preview_fps_hud)
+
+            # ---- Windows Performance & Game Mode ----
+            _s_div("Performance & Automation")
 
             pp_row = QHBoxLayout()
+            pp_row.setSpacing(10)
             pp_row.addWidget(QLabel("Power plan while playing:"))
             pp_row.addStretch()
             cb_power = ModernComboBox()
@@ -13177,8 +14055,8 @@ if HAS_PYSIDE6:
             pp_keys = ["off", "high", "ultimate"]
             cur_pp = s.get("power_plan_mode", "high")
             cb_power.setCurrentIndex(pp_keys.index(cur_pp) if cur_pp in pp_keys else 1)
-            cb_power.setFixedSize(230, 34)
-            cb_power.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
+            cb_power.setFixedSize(cb_w, 34)
+            cb_power.setStyleSheet(combo_ss)
             pp_row.addWidget(cb_power)
             lay.addLayout(pp_row)
             _s_hint("Automatically switches Windows to High/Ultimate Performance while playing and restores your previous plan on exit.")
@@ -13246,17 +14124,17 @@ if HAS_PYSIDE6:
             _s_hint("Emergency global hotkey that force-closes a frozen tracked game and brings you back to the desktop.")
 
             ram_row = QHBoxLayout()
+            ram_row.setSpacing(8)
             ram_row.addWidget(QLabel("Pre-launch Standby RAM Cleaner:"))
             ram_row.addStretch()
             b_clean_ram = QPushButton("Clean RAM Now")
             b_clean_ram.setFixedHeight(28)
             b_clean_ram.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_clean_ram.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_clean_ram.setStyleSheet(sec_btn_ss)
             b_clean_ram.clicked.connect(lambda: self._run_standby_ram_cleaner_async(manual=True))
             sw_ram_clean = ToggleSwitch(bool(s.get("pre_launch_ram_cleaner", False)))
             sw_ram_clean.accent = t["accent"]
             ram_row.addWidget(b_clean_ram)
-            ram_row.addSpacing(8)
             ram_row.addWidget(sw_ram_clean)
             lay.addLayout(ram_row)
             _s_hint("Flushes cached Windows Standby RAM before launching a game to reduce stuttering on 8–16 GB RAM PCs.")
@@ -13267,21 +14145,14 @@ if HAS_PYSIDE6:
             b_open_cleaner = QPushButton("Scan & Clean...")
             b_open_cleaner.setFixedHeight(30)
             b_open_cleaner.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_open_cleaner.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_open_cleaner.setStyleSheet(sec_btn_ss)
             b_open_cleaner.clicked.connect(self.show_cache_cleaner_dialog)
             cln_row.addWidget(b_open_cleaner)
             lay.addLayout(cln_row)
             _s_hint("Removes stale DirectX/NVIDIA/AMD/Intel shader caches and old crash dumps to free space and fix post-update stutters.")
 
-            # Divider: Opt-In Discord Rich Presence
-            div_rpc = QFrame()
-            div_rpc.setFixedHeight(1)
-            div_rpc.setStyleSheet("background: #24233a;")
-            lay.addWidget(div_rpc)
-
-            rpc_hdr = QLabel("<b>Discord Rich Presence (Opt-In)</b>")
-            rpc_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
-            lay.addWidget(rpc_hdr)
+            # ---- Discord Rich Presence ----
+            _s_div("Discord Rich Presence (Opt-In)")
 
             rpc_row = QHBoxLayout()
             rpc_row.addWidget(QLabel("Broadcast active game to Discord:"))
@@ -13310,7 +14181,7 @@ if HAS_PYSIDE6:
             ed_global_pre = QLineEdit(s.get("global_pre_launch_cmd", ""))
             ed_global_pre.setPlaceholderText(r"e.g. C:\Tools\DS4Windows.exe")
             b_gpre = QPushButton("...")
-            b_gpre.setFixedSize(32, 32)
+            b_gpre.setFixedSize(34, 32)
             b_gpre.setCursor(Qt.CursorShape.PointingHandCursor)
             b_gpre.setStyleSheet(browse_s_ss)
             b_gpre.clicked.connect(lambda: _pick_script(ed_global_pre))
@@ -13324,7 +14195,7 @@ if HAS_PYSIDE6:
             ed_global_post = QLineEdit(s.get("global_post_exit_cmd", ""))
             ed_global_post.setPlaceholderText(r"e.g. C:\Scripts\restore.bat")
             b_gpost = QPushButton("...")
-            b_gpost.setFixedSize(32, 32)
+            b_gpost.setFixedSize(34, 32)
             b_gpost.setCursor(Qt.CursorShape.PointingHandCursor)
             b_gpost.setStyleSheet(browse_s_ss)
             b_gpost.clicked.connect(lambda: _pick_script(ed_global_post))
@@ -13332,23 +14203,18 @@ if HAS_PYSIDE6:
             gpost_row.addWidget(b_gpost)
             lay.addLayout(gpost_row)
 
-            # Divider: SteamGridDB Auto-Art
-            div2 = QFrame()
-            div2.setFixedHeight(1)
-            div2.setStyleSheet("background: #24233a;")
-            lay.addWidget(div2)
-
-            sgdb_hdr = QLabel("<b>SteamGridDB Artwork</b>")
-            sgdb_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
-            lay.addWidget(sgdb_hdr)
+            # ---- SteamGridDB Auto-Art ----
+            _s_div("SteamGridDB Artwork")
 
             sgdb_row = QHBoxLayout()
+            sgdb_row.setSpacing(6)
             ed_sgdb = QLineEdit(s.get("steamgriddb_api_key", ""))
             ed_sgdb.setPlaceholderText("Paste SteamGridDB API key")
             ed_sgdb.setEchoMode(QLineEdit.EchoMode.Password)
             b_eye = QPushButton("Show")
-            b_eye.setFixedSize(56, 32)
-            b_eye.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 8px; }")
+            b_eye.setFixedSize(58, 32)
+            b_eye.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_eye.setStyleSheet(sec_btn_ss)
 
             def _toggle_eye():
                 if ed_sgdb.echoMode() == QLineEdit.EchoMode.Password:
@@ -13364,6 +14230,7 @@ if HAS_PYSIDE6:
             lay.addLayout(sgdb_row)
 
             sgdb_opt_row = QHBoxLayout()
+            sgdb_opt_row.setSpacing(10)
             sgdb_opt_row.addWidget(QLabel("Auto-fetch artwork:"))
             sw_sgdb_auto = ToggleSwitch(bool(s.get("sgdb_auto_art", True)))
             sw_sgdb_auto.accent = t["accent"]
@@ -13372,7 +14239,8 @@ if HAS_PYSIDE6:
 
             b_fetch_now = QPushButton("Fetch Missing Art Now")
             b_fetch_now.setFixedHeight(32)
-            b_fetch_now.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
+            b_fetch_now.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_fetch_now.setStyleSheet(sec_btn_ss)
 
             def _fetch_all_now():
                 key_val = ed_sgdb.text().strip()
@@ -13388,51 +14256,55 @@ if HAS_PYSIDE6:
             sgdb_opt_row.addWidget(b_fetch_now)
             lay.addLayout(sgdb_opt_row)
 
-            # Divider: Desktop Game Auto-Detector
-            div_desk = QFrame()
-            div_desk.setFixedHeight(1)
-            div_desk.setStyleSheet("background: #24233a;")
-            lay.addWidget(div_desk)
-
-            desk_hdr = QLabel("<b>Desktop Game Auto-Detector</b>")
-            desk_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
-            lay.addWidget(desk_hdr)
+            # ---- Desktop Game Auto-Detector ----
+            _s_div("Desktop Game Auto-Detector")
 
             desk_row = QHBoxLayout()
-            desk_row.addWidget(QLabel("Auto-detect & add games from Desktop on startup:"))
-            sw_auto_desktop = ToggleSwitch(bool(s.get("auto_scan_desktop", True)))
-            sw_auto_desktop.accent = t["accent"]
-            desk_row.addWidget(sw_auto_desktop)
+            desk_row.setSpacing(10)
+            desk_row.addWidget(QLabel("Auto-detect games from Desktop on startup:"))
             desk_row.addStretch()
             b_scan_desk_s = QPushButton("Scan Now")
             b_scan_desk_s.setFixedHeight(30)
             b_scan_desk_s.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_scan_desk_s.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
+            b_scan_desk_s.setStyleSheet(sec_btn_ss)
             b_scan_desk_s.clicked.connect(lambda: (dlg.accept(), self.show_desktop_scan_dialog()))
+            sw_auto_desktop = ToggleSwitch(bool(s.get("auto_scan_desktop", True)))
+            sw_auto_desktop.accent = t["accent"]
             desk_row.addWidget(b_scan_desk_s)
+            desk_row.addWidget(sw_auto_desktop)
             lay.addLayout(desk_row)
             _s_hint("Checks your User & Public Desktop for game shortcuts on startup (never re-adds games you removed).")
 
-            # Divider: Built-In GitHub Auto-Updater
-            div3 = QFrame()
-            div3.setFixedHeight(1)
-            div3.setStyleSheet("background: #24233a;")
-            lay.addWidget(div3)
-
-            upd_hdr = QLabel(f"<b>Updates (Current: v{APP_VERSION})</b>")
-            upd_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
-            lay.addWidget(upd_hdr)
+            # ---- Built-In GitHub Auto-Updater ----
+            _s_div(f"Updates & Help (Current: v{APP_VERSION})")
 
             upd_row = QHBoxLayout()
             upd_row.addWidget(QLabel("Auto-check GitHub releases on launch:"))
+            upd_row.addStretch()
             sw_auto_upd = ToggleSwitch(bool(s.get("auto_check_updates", True)))
             sw_auto_upd.accent = t["accent"]
             upd_row.addWidget(sw_auto_upd)
-            upd_row.addStretch()
-            b_chk_upd = QPushButton("Check Now")
-            b_chk_upd.setFixedHeight(30)
+            lay.addLayout(upd_row)
+
+            upd_btn_row = QHBoxLayout()
+            upd_btn_row.setSpacing(8)
+            b_guide_s = QPushButton("Feature Guide")
+            b_guide_s.setFixedHeight(32)
+            b_guide_s.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_guide_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_guide_s.clicked.connect(self.show_feature_guide_dialog)
+
+            b_about_s = QPushButton("About")
+            b_about_s.setFixedHeight(32)
+            b_about_s.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_about_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_about_s.clicked.connect(self.show_about_dialog)
+
+            b_chk_upd = QPushButton("Check for Updates")
+            b_chk_upd.setFixedHeight(32)
             b_chk_upd.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_chk_upd.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
+            b_chk_upd.setStyleSheet(sec_btn_ss)
+
             upd_status_lbl = QLabel("")
             upd_status_lbl.setWordWrap(True)
             upd_status_lbl.setStyleSheet("color: #9ea0b8; font-size: 11.5px;")
@@ -13443,7 +14315,7 @@ if HAS_PYSIDE6:
                     return
                 try:
                     b_chk_upd.setEnabled(True)
-                    b_chk_upd.setText("Check Now")
+                    b_chk_upd.setText("Check for Updates")
                     if err:
                         upd_status_lbl.setStyleSheet("color: #fb923c; font-size: 11.5px;")
                         upd_status_lbl.setText(f"Update check failed: {err}")
@@ -13463,6 +14335,8 @@ if HAS_PYSIDE6:
                     self.update_check_done.disconnect(_on_settings_upd_done)
                 except Exception:
                     pass
+                if hasattr(self, "fps_hud") and getattr(self.fps_hud, "_preview_mode", False):
+                    self.fps_hud.stop_tracking()
             dlg.finished.connect(_disconnect_upd)
 
             def _trigger_chk():
@@ -13474,35 +14348,27 @@ if HAS_PYSIDE6:
                 self.check_for_updates(manual=True)
 
             b_chk_upd.clicked.connect(_trigger_chk)
-            b_about_s = QPushButton("About")
-            b_about_s.setFixedHeight(30)
-            b_about_s.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_about_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
-            b_about_s.clicked.connect(self.show_about_dialog)
-            b_guide_s = QPushButton("Feature Guide")
-            b_guide_s.setFixedHeight(30)
-            b_guide_s.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_guide_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 10px; font-weight: 600; } QPushButton:hover { background: #292642; }")
-            b_guide_s.clicked.connect(self.show_feature_guide_dialog)
-            upd_row.addWidget(b_guide_s)
-            upd_row.addSpacing(6)
-            upd_row.addWidget(b_about_s)
-            upd_row.addSpacing(6)
-            upd_row.addWidget(b_chk_upd)
-            lay.addLayout(upd_row)
+            upd_btn_row.addWidget(b_guide_s)
+            upd_btn_row.addWidget(b_about_s)
+            upd_btn_row.addStretch()
+            upd_btn_row.addWidget(b_chk_upd)
+            lay.addLayout(upd_btn_row)
             lay.addWidget(upd_status_lbl)
 
             # Save / Cancel
             btns = QHBoxLayout()
+            btns.setSpacing(8)
             btns.addStretch()
             b_cancel = QPushButton("Cancel")
             b_cancel.setFixedHeight(36)
-            b_cancel.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_cancel.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; } QPushButton:hover { background: #302e4c; }")
             b_cancel.clicked.connect(dlg.reject)
 
             b_save = QPushButton("Apply & Save")
             b_save.setFixedHeight(36)
-            b_save.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; font-weight: 700; border: none; border-radius: 9px; padding: 0 18px; }}")
+            b_save.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_save.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; font-weight: 700; border: none; border-radius: 9px; padding: 0 18px; }} QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}")
 
             def _apply_settings():
                 s["glass_blur"] = int(sld_blur.value())
@@ -13520,6 +14386,15 @@ if HAS_PYSIDE6:
                 s["win11_backdrop"] = bd_keys[cb_backdrop.currentIndex()]
                 s["win11_backdrop_user_set"] = True
                 s["controller_nav"] = bool(sw_controller._checked)
+                s["fps_overlay_enabled"] = bool(sw_fps_ov._checked)
+                s["fps_overlay_corner"] = str(cb_fps_corner.currentData() or "top_left")
+                s["fps_overlay_color"] = str(cb_fps_color.currentData() or "afterburner")
+                s["fps_overlay_show_graph"] = bool(sw_fps_graph._checked)
+                s["fps_overlay_show_stats"] = bool(sw_fps_stats._checked)
+                if hasattr(self, "sw_fps_hud"):
+                    self.sw_fps_hud.setChecked(s["fps_overlay_enabled"])
+                if hasattr(self, "act_tray_fps"):
+                    self.act_tray_fps.setChecked(s["fps_overlay_enabled"])
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
                 s["auto_game_mode"] = bool(sw_gamemode._checked)
                 s["sfx_volume"] = int(sld_vol.value())
@@ -13542,6 +14417,7 @@ if HAS_PYSIDE6:
                 s["discord_rpc_enabled"] = bool(sw_discord_rpc._checked)
                 s["discord_client_id"] = ed_discord_id.text().strip()
                 self._sync_rescue_hotkey()
+                self._sync_fps_hud_state()
                 self._sync_discord_rpc_async()
                 s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
                 s["global_post_exit_cmd"] = ed_global_post.text().strip()
@@ -13987,7 +14863,7 @@ if HAS_PYSIDE6:
             list_body = QWidget()
             list_body.setStyleSheet("background: transparent;")
             list_lay = QVBoxLayout(list_body)
-            list_lay.setContentsMargins(0, 0, 6, 0)
+            list_lay.setContentsMargins(0, 0, 14, 0)
             list_lay.setSpacing(7)
             sc.setWidget(list_body)
             lay.addWidget(sc, 1)
@@ -14167,10 +15043,14 @@ if HAS_PYSIDE6:
             body = QWidget()
             body.setStyleSheet("background: transparent;")
             bl = QVBoxLayout(body)
-            bl.setContentsMargins(0, 0, 6, 0)
+            bl.setContentsMargins(0, 0, 14, 0)
             bl.setSpacing(8)
 
             sections = [
+                (
+                    "In-Game FPS Overlay (MSI Afterburner Style)",
+                    "Toggle the click-through, always-on-top FPS HUD from the sidebar, system tray, Settings, or mid-game with Ctrl+Alt+F. Shows live FPS, frametime (ms), 1% low, frametime sparkline graph, GPU %, CPU %, RAM, and session timer without injecting DLLs (100% anti-cheat safe)."
+                ),
                 (
                     "Smart Launcher-Game Auto-Tracker",
                     "If a game opens its own launcher first (like HoYoverse, Minecraft, or Riot Client), GamesBai automatically detects the real game spawned inside it and clears the ● PLAYING status the moment the game closes — even if the launcher window stays open. You can also click 'Stop Tracking' on the green Now Playing bar anytime, or enable 'Close launcher window when game exits' in Game Inspector / Settings."
@@ -14197,7 +15077,7 @@ if HAS_PYSIDE6:
                 ),
                 (
                     "Useful Shortcuts & Hotkeys",
-                    "Ctrl+Alt+G: Summon or hide launcher globally  •  Ctrl+Alt+Backspace: Frozen-Game Rescue (kills hung game)  •  Ctrl+F: Search  •  Ctrl+Scroll: Zoom tiles  •  Middle-Click: Open Game Inspector  •  Double-Click Title: Inline rename."
+                    "Ctrl+Alt+G: Summon/hide launcher  •  Ctrl+Alt+F: Toggle in-game FPS overlay  •  Ctrl+Alt+Backspace: Frozen-Game Rescue  •  Ctrl+F: Search  •  Ctrl+Scroll: Zoom tiles  •  Middle-Click: Game Inspector  •  Double-Click Title: Rename."
                 ),
             ]
             for heading, desc in sections:
@@ -14327,7 +15207,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.9.0 GamesBai Launcher test suite (50 groups)...")
+    print("Running v6.0.0 GamesBai Launcher test suite (55 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -15273,13 +16153,44 @@ def run_self_tests() -> int:
         assert prog_events[0] == (0, len(chunk_payload))
         assert prog_events[-1] == (len(chunk_payload), len(chunk_payload))
 
+        # 51. Exact Win32 DWM_TIMING_INFO binary struct size (292 bytes, packed)
+        assert ctypes.sizeof(_DWM_TIMING_INFO) == 292
+
+        # 52. CPU usage % & FPS / 1% Low / Frametime calculations
+        assert compute_cpu_usage_pct((1000, 2000, 1000), (1500, 2500, 2000)) == 66.66666666666666
+        assert compute_cpu_usage_pct((100, 100, 100), (100, 100, 100)) == 0.0
+        fm = compute_fps_metrics([120.0, 118.0, 122.0, 60.0, 121.0, 119.0, 120.0, 117.0, 120.0, 120.0])
+        assert fm["fps"] == 120.0 and fm["low_1pct"] == 60.0 and 8.2 <= fm["frametime_ms"] <= 8.5
+
+        # 53. FPS Overlay corner placement math & color resolution
+        assert compute_hud_corner_pos("top_left", (0, 0, 1920, 1080), 236, 138, 16) == (16, 16)
+        assert compute_hud_corner_pos("top_right", (0, 0, 1920, 1080), 236, 138, 16) == (1668, 16)
+        assert compute_hud_corner_pos("bottom_left", (0, 0, 1920, 1080), 236, 138, 16) == (16, 926)
+        assert compute_hud_corner_pos("bottom_right", (0, 0, 1920, 1080), 236, 138, 16) == (1668, 926)
+        assert resolve_fps_overlay_color("afterburner", "#a855f7") == "#ff8c00"
+        assert resolve_fps_overlay_color("theme", "#10b981") == "#10b981"
+
+        # 54. FPS Overlay schema defaults & invalid value clamping
+        norm_fps = normalize_data_schema({"settings": {"fps_overlay_corner": "invalid", "fps_overlay_color": "bad"}})
+        assert norm_fps["settings"]["fps_overlay_enabled"] is False
+        assert norm_fps["settings"]["fps_overlay_corner"] == "top_left"
+        assert norm_fps["settings"]["fps_overlay_color"] == "afterburner"
+        assert norm_fps["settings"]["fps_overlay_show_graph"] is True
+
+        # 55. LivePerfMonitor cross-platform safe sampling & lifecycle
+        pm_test = LivePerfMonitor(history_len=16)
+        pm_test.reset()
+        smp = pm_test.sample()
+        assert "fps" in smp and "frametime_ms" in smp and "low_1pct" in smp and "ft_history" in smp
+        pm_test.stop()
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 50 v5.9.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 55 v6.0.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 

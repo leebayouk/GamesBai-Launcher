@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v5.9.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v6.0.0-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-50%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-55%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v571) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v600) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,13 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v5.9.0
+## 🆕 What's New in v6.0.0
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| 📊 **MSI Afterburner-Style In-Game FPS Overlay** | Click-through, always-on-top HUD (`Ctrl+Alt+F`, Sidebar, Tray, Settings) displaying live FPS, Frame Time (ms), 1% Low, frametime sparkline graph, GPU 3D %, CPU %, RAM, and session timer — 100% anti-cheat safe with zero game injection. |
+| 📐 **Aligned Settings & Dialog Scrollbars** | Fixed Settings row alignment and scrollbar overlap with a clean `620px` layout, uniform `224×34` dropdowns, custom-chevron font picker, dark wheel-safe sliders, and screen-centered dialogs. |
+| 🐛 **Tracking, Controller & Inspector Fixes** | Immediate thread cleanup on **Stop Tracking**, active-session cleanup on game deletion, wired Xbox `LB`/`RB`/`Start` actions, and **Stop Tracking** right inside Game Inspector. |
 | 🎨 **Theme-Matched Dialog Headers** | Replaced native white Windows titlebars across every dialog with custom draggable headers styled to match your active app theme. |
 | 🎮 **Smart Launcher Child-Game Tracker** | Automatically detects the real game spawned inside game launchers and clears `● PLAYING` as soon as the game exits — even if the launcher stays open — plus an optional auto-close launcher toggle & 1-click **Stop Tracking** button. |
 | 📘 **Feature Guide & Inline Explanations** | Added plain-English helper descriptions inside Settings & Game Inspector, Sidebar tooltips, and a dedicated **Feature Guide** dialog. |
@@ -78,6 +81,7 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 | Shortcut | Scope | Action |
 | :--- | :--- | :--- |
 | `Ctrl + Alt + G` | **Global (Windows)** | Summon or minimize GamesBai Launcher from anywhere |
+| `Ctrl + Alt + F` | **Global (Windows)** | Toggle the MSI Afterburner-style in-game FPS & telemetry HUD on/off |
 | `Ctrl + Alt + Backspace` | **Global (Windows)** | **Frozen-Game Rescue** — force-close hung tracked game & restore desktop |
 | `Ctrl + F` | In-App | Focus instant library search bar |
 | `Ctrl + Mouse Wheel` | In-App (Grid) | Smoothly zoom tile size (`80%` – `125%`) |
@@ -114,7 +118,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **50 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **55 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -124,7 +128,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v5.9.0 && git push origin v5.9.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **50 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v6.0.0 && git push origin v6.0.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **55 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 
