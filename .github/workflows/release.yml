@@ -40,7 +40,7 @@ jobs:
             python generate_icon.py
           }
 
-      - name: Run automated self-test suite (27 groups)
+      - name: Run automated self-test suite (29 groups)
         shell: pwsh
         run: python launcher.py --self-test
 

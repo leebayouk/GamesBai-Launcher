@@ -550,9 +550,10 @@ def default_data() -> dict:
             },
             "glass_blur": 55,           # 0..100 glass translucency/highlight intensity
             "win11_backdrop": "off",     # "off", "mica", "acrylic", "mica_alt" (off = lowest GPU/RAM)
+            "win11_backdrop_user_set": False,
             "adaptive_glow": False,
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
-            "tile_scale": 100,           # 80..125 live tile density percentage
+            "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
             "ui_font": "Segoe UI",
             "tile_font": "Default",
             "sound_muted": False,
@@ -578,8 +579,8 @@ def default_data() -> dict:
             "window": {
                 "x": None,
                 "y": None,
-                "w": 1260,
-                "h": 800,
+                "w": 1300,
+                "h": 836,
                 "maximized": False,
             },
         },
@@ -677,6 +678,14 @@ def normalize_data_schema(raw: dict) -> dict:
                 data["settings"]["custom_theme"] = cdef
         if isinstance(raw.get("game_folders"), list) and not data["settings"].get("game_folders"):
             data["settings"]["game_folders"] = list(raw["game_folders"])
+
+    # Guarantee Windows 11 glass backdrop defaults to "off" on 1st install & legacy migrations
+    # until the user explicitly selects a backdrop mode in Settings.
+    if (
+        not data["settings"].get("win11_backdrop_user_set", False)
+        or data["settings"].get("win11_backdrop", "off") not in BACKDROP_MODES
+    ):
+        data["settings"]["win11_backdrop"] = "off"
 
     for idx, g in enumerate(data["games"]):
         g.setdefault("hidden", False)
@@ -1191,17 +1200,26 @@ def check_break_reminder(elapsed_sec: int, interval_hours: int, alerts_sent: int
     return False, alerts_sent, 0
 
 
+DEFAULT_WINDOW_W = 1300
+DEFAULT_WINDOW_H = 836
+
+
 def clamp_window_geometry(x, y, w: int, h: int, screens: list) -> tuple:
-    w = max(820, int(w or 1260))
-    h = max(560, int(h or 800))
-    if x is None or y is None or not screens:
-        return None, None, w, h
+    w = max(820, int(w or DEFAULT_WINDOW_W))
+    h = max(560, int(h or DEFAULT_WINDOW_H))
+    if not screens:
+        return (None if x is None else int(x)), (None if y is None else int(y)), w, h
+    if x is None or y is None:
+        sx, sy, sw, sh = screens[0]
+        cw, ch = min(w, sw), min(h, sh)
+        return sx + max(0, (sw - cw) // 2), sy + max(0, (sh - ch) // 2), cw, ch
     x, y = int(x), int(y)
     for sx, sy, sw, sh in screens:
         if (x + 120 > sx) and (x < sx + sw - 120) and (y + 60 > sy) and (y < sy + sh - 60):
             return x, y, min(w, sw), min(h, sh)
     sx, sy, sw, sh = screens[0]
-    return sx + max(0, (sw - min(w, sw)) // 2), sy + max(0, (sh - min(h, sh)) // 2), min(w, sw), min(h, sh)
+    cw, ch = min(w, sw), min(h, sh)
+    return sx + max(0, (sw - cw) // 2), sy + max(0, (sh - ch) // 2), cw, ch
 
 
 def build_startup_command(executable: str, script_file: str, is_frozen: bool, start_in_tray: bool) -> str:
@@ -1623,25 +1641,50 @@ def is_newer_version(latest_tag: str, current_ver: str = APP_VERSION) -> bool:
     return parse_semver(latest_tag) > parse_semver(current_ver)
 
 
-def check_github_latest_release(
+_GH_API_ETAG_CACHE = {}
+
+
+def _select_best_release_asset(assets: list) -> tuple:
+    """Pick Setup.exe first, then any .exe, then Portable .zip from a list of (name, url) pairs."""
+    for pred in (
+        lambda n: n.lower().endswith(".exe") and "setup" in n.lower(),
+        lambda n: n.lower().endswith(".exe"),
+        lambda n: n.lower().endswith(".zip"),
+    ):
+        for aname, aurl in assets:
+            if aname and aurl.startswith(("http://", "https://")) and pred(aname):
+                return aname, aurl
+    return "", ""
+
+
+def _extract_web_release_notes(html_text: str) -> str:
+    m = re.search(r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>', html_text or "", re.S | re.I)
+    if not m:
+        return ""
+    body = re.sub(r"<(br|p|/p|li|/li|h[1-6]|/h[1-6])[^>]*>", "\n", m.group(1), flags=re.I)
+    body = re.sub(r"<[^>]+>", "", body)
+    body = body.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'")
+    lines_clean = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    return "\n".join(lines_clean)[:1200]
+
+
+def check_github_latest_release_web(
     repo: str = GITHUB_REPO,
     current_ver: str = APP_VERSION,
-    api_url: str = "",
+    web_url: str = "",
     timeout: int = 8,
 ) -> dict:
-    """Query GitHub Releases API for the latest release and installer asset."""
-    url = api_url.strip() if api_url else f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"{APP_NAME}/{current_ver}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+    """Rate-limit-free fallback using GitHub web /releases/latest redirect + /releases/expanded_assets/{tag}."""
+    url = web_url.strip() if web_url else f"https://github.com/{repo}/releases/latest"
+    headers = {
+        "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{current_ver}",
+        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+    }
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            final_url = resp.geturl()
+            page_html = resp.read(512 * 1024).decode("utf-8", errors="ignore")
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return {
@@ -1654,9 +1697,116 @@ def check_github_latest_release(
                 "asset_name": "",
                 "notes": "No GitHub releases published yet.",
             }
-        if exc.code in (403, 429):
+        raise RuntimeError(f"GitHub web release check returned HTTP {exc.code}.")
+
+    m_tag = re.search(r"/releases/tag/([^/?#]+)", final_url or "")
+    if not m_tag:
+        return {
+            "available": False,
+            "current_version": current_ver,
+            "latest_version": current_ver,
+            "tag": f"v{current_ver}",
+            "download_url": final_url or f"https://github.com/{repo}/releases",
+            "release_url": final_url or f"https://github.com/{repo}/releases",
+            "asset_name": "",
+            "notes": "No GitHub releases published yet.",
+        }
+
+    tag = urllib.parse.unquote(m_tag.group(1)).strip()
+    latest_ver = tag.lstrip("vV")
+    parsed_u = urllib.parse.urlparse(final_url)
+    origin = f"{parsed_u.scheme}://{parsed_u.netloc}" if parsed_u.scheme and parsed_u.netloc else "https://github.com"
+    release_url = final_url
+
+    # Discover release asset download links from expanded_assets fragment (no REST API rate limit)
+    assets_pairs = []
+    expanded_html = ""
+    exp_path = re.sub(r"/releases/tag/[^/?#]+.*$", f"/releases/expanded_assets/{urllib.parse.quote(tag)}", parsed_u.path)
+    if exp_path and exp_path != parsed_u.path:
+        try:
+            exp_req = urllib.request.Request(f"{origin}{exp_path}", headers=headers)
+            with urllib.request.urlopen(exp_req, timeout=timeout) as eresp:
+                expanded_html = eresp.read(256 * 1024).decode("utf-8", errors="ignore")
+        except Exception:
+            expanded_html = ""
+
+    for html_chunk in (expanded_html, page_html):
+        if not html_chunk:
+            continue
+        for href in re.findall(r'href="([^"]*/releases/download/[^"]+)"', html_chunk):
+            full_href = href if href.startswith(("http://", "https://")) else f"{origin}{href}"
+            fname = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(full_href).path))
+            if fname:
+                assets_pairs.append((fname, full_href))
+        if assets_pairs:
+            break
+
+    asset_name, download_url = _select_best_release_asset(assets_pairs)
+    notes = _extract_web_release_notes(page_html) or f"Release {tag} is available on GitHub."
+
+    return {
+        "available": is_newer_version(tag, current_ver),
+        "current_version": current_ver,
+        "latest_version": latest_ver,
+        "tag": tag,
+        "download_url": download_url or release_url,
+        "release_url": release_url,
+        "asset_name": asset_name,
+        "notes": notes,
+    }
+
+
+def check_github_latest_release(
+    repo: str = GITHUB_REPO,
+    current_ver: str = APP_VERSION,
+    api_url: str = "",
+    web_url: str = "",
+    timeout: int = 8,
+) -> dict:
+    """Query GitHub Releases API (with ETag caching) and seamlessly fall back to web redirect on 403/429 rate limits."""
+    url = api_url.strip() if api_url else f"https://api.github.com/repos/{repo}/releases/latest"
+    fallback_web_url = web_url.strip() if web_url else ("" if api_url.strip() else f"https://github.com/{repo}/releases/latest")
+
+    headers = {
+        "User-Agent": f"{APP_NAME}/{current_ver}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    cached_entry = _GH_API_ETAG_CACHE.get(url)
+    if cached_entry and cached_entry.get("etag"):
+        headers["If-None-Match"] = cached_entry["etag"]
+
+    req = urllib.request.Request(url, headers=headers)
+    payload = None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            etag = (resp.headers.get("ETag") or "").strip()
+            if etag and isinstance(payload, dict):
+                _GH_API_ETAG_CACHE[url] = {"etag": etag, "payload": payload}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304 and cached_entry and isinstance(cached_entry.get("payload"), dict):
+            payload = cached_entry["payload"]
+        elif exc.code == 404:
+            return {
+                "available": False,
+                "current_version": current_ver,
+                "latest_version": current_ver,
+                "tag": f"v{current_ver}",
+                "download_url": f"https://github.com/{repo}/releases",
+                "release_url": f"https://github.com/{repo}/releases",
+                "asset_name": "",
+                "notes": "No GitHub releases published yet.",
+            }
+        elif exc.code in (403, 429):
+            if fallback_web_url:
+                return check_github_latest_release_web(
+                    repo=repo, current_ver=current_ver, web_url=fallback_web_url, timeout=timeout
+                )
             raise RuntimeError("GitHub API rate limit reached (60/hr). Try again in a few minutes.")
-        raise RuntimeError(f"GitHub API returned HTTP {exc.code}.")
+        else:
+            raise RuntimeError(f"GitHub API returned HTTP {exc.code}.")
+
     if not isinstance(payload, dict) or not payload.get("tag_name"):
         raise RuntimeError("Invalid response from GitHub Releases API.")
 
@@ -1664,25 +1814,11 @@ def check_github_latest_release(
     latest_ver = tag.lstrip("vV")
     release_url = str(payload.get("html_url") or f"https://github.com/{repo}/releases/latest")
     notes = str(payload.get("body") or "").strip()
-    assets = payload.get("assets") or []
-
-    download_url = ""
-    asset_name = ""
-    # Prefer Setup.exe, then any .exe, then Portable .zip
-    for pred in (
-        lambda n: n.lower().endswith(".exe") and "setup" in n.lower(),
-        lambda n: n.lower().endswith(".exe"),
-        lambda n: n.lower().endswith(".zip"),
-    ):
-        for a in assets:
-            aname = str(a.get("name") or "")
-            aurl = str(a.get("browser_download_url") or "")
-            if aname and aurl.startswith(("http://", "https://")) and pred(aname):
-                download_url = aurl
-                asset_name = aname
-                break
-        if download_url:
-            break
+    assets = [
+        (str(a.get("name") or ""), str(a.get("browser_download_url") or ""))
+        for a in (payload.get("assets") or [])
+    ]
+    asset_name, download_url = _select_best_release_asset(assets)
 
     return {
         "available": is_newer_version(tag, current_ver),
@@ -2674,6 +2810,7 @@ try:
         QColor,
         QDrag,
         QFont,
+        QFontMetrics,
         QIcon,
         QImage,
         QKeySequence,
@@ -3639,8 +3776,11 @@ if HAS_PYSIDE6:
             super().mouseMoveEvent(event)
 
         def mouseReleaseEvent(self, event):
+            was_dragging = self._drag_pos is not None
             self._drag_pos = None
             self._press_global = None
+            if was_dragging and hasattr(self._win, "_schedule_window_state_save"):
+                self._win._schedule_window_state_save()
             super().mouseReleaseEvent(event)
 
         def mouseDoubleClickEvent(self, event):
@@ -3693,9 +3833,13 @@ if HAS_PYSIDE6:
             self.kicker_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             left_col.addWidget(self.kicker_lbl)
 
+            self._title_font = QFont("Segoe UI")
+            self._title_font.setPixelSize(24)
+            self._title_font.setWeight(QFont.Weight.ExtraBold)
             self.title_lbl = QLabel("")
+            self.title_lbl.setFont(self._title_font)
             self.title_lbl.setStyleSheet(
-                "color: #ffffff; font-size: 24px; font-weight: 800; background: transparent; border: none;"
+                "color: #ffffff; background: transparent; border: none;"
             )
             left_col.addWidget(self.title_lbl)
 
@@ -3802,8 +3946,9 @@ if HAS_PYSIDE6:
             if not g:
                 return
             self.kicker_lbl.setText("FEATURED")
-            fm = self.title_lbl.fontMetrics()
-            self.title_lbl.setText(fm.elidedText(g["name"], Qt.TextElideMode.ElideRight, max(320, self.width() - 120)))
+            fm = QFontMetrics(self._title_font)
+            avail_w = max(240, self.width() - 120) if self.width() > 200 else 560
+            self.title_lbl.setText(fm.elidedText(g["name"], Qt.TextElideMode.ElideRight, avail_w))
             pt_sec = int(g.get("playtime_sec", 0))
             lp = g.get("last_played")
             if pt_sec >= 60 and lp:
@@ -4001,12 +4146,17 @@ if HAS_PYSIDE6:
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(0)
 
+            self._title_font = QFont(font_family if (font_family and font_family != "Default") else "Segoe UI")
+            self._title_font.setPixelSize(15)
+            self._title_font.setWeight(QFont.Weight.ExtraBold)
             self.lbl = QLabel()
+            self.lbl.setFont(self._title_font)
+            self.lbl.setMinimumWidth(0)
+            self.lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.lbl.setToolTip(full_title)
             col = "#cbd5e1" if muted else "#ffffff"
-            ff = f"font-family: '{font_family}';" if font_family and font_family != "Default" else ""
             self.lbl.setStyleSheet(
-                f"color: {col}; {ff} font-size: 15px; font-weight: 800; background: transparent; border: none;"
+                f"color: {col}; background: transparent; border: none;"
             )
             self._apply_elided()
             lay.addWidget(self.lbl)
@@ -4030,7 +4180,15 @@ if HAS_PYSIDE6:
             return super().eventFilter(obj, event)
 
         def _apply_elided(self):
-            self.lbl.setText(self.lbl.fontMetrics().elidedText(self.full_title, Qt.TextElideMode.ElideRight, self.max_px))
+            live_w = self.width() - 2 if self.width() > 40 else self.max_px
+            eff_w = max(40, min(self.max_px, live_w))
+            fm = QFontMetrics(self._title_font)
+            self.lbl.setText(fm.elidedText(self.full_title, Qt.TextElideMode.ElideRight, eff_w))
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if not self._editing:
+                self._apply_elided()
 
         def mouseDoubleClickEvent(self, event):
             event.accept()
@@ -4152,7 +4310,7 @@ if HAS_PYSIDE6:
             if self.width() == tw and self.height() == th:
                 return
             self.setFixedSize(tw, th)
-            new_max = max(140, tw - 40)
+            new_max = max(120, tw - 34)
             if self.title_w.max_px != new_max:
                 self.title_w.max_px = new_max
                 self.title_w._apply_elided()
@@ -4219,7 +4377,7 @@ if HAS_PYSIDE6:
 
             self.title_w = InlineTitleWidget(
                 self.game["name"],
-                max_px=max(160, self.width() - 40),
+                max_px=max(120, self.width() - 34),
                 muted=self.is_missing,
                 font_family=self.tile_font,
                 accent=self.theme["accent"],
@@ -4782,7 +4940,8 @@ if HAS_PYSIDE6:
             p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
             fm = p.fontMetrics()
             for t in reversed(self._toasts):
-                tw = min(380.0, max(190.0, float(fm.horizontalAdvance(t["msg"])) + 54.0))
+                max_tw = max(240.0, min(480.0, w - 36.0))
+                tw = min(max_tw, max(190.0, float(fm.horizontalAdvance(t["msg"])) + 54.0))
                 th = 40.0
                 ox = t["slide"] * (tw + 32.0)
                 rx = w - tw - 18.0 + ox
@@ -5265,13 +5424,17 @@ if HAS_PYSIDE6:
             self._flow_wrap = None
             self._flow_layout = None
             self._hero_dom_color = ""
-            self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 100))
+            self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
             self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale)
             self._zoom_save_timer = QTimer(self)
             self._zoom_save_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._zoom_save_timer.setSingleShot(True)
             self._zoom_save_timer.timeout.connect(self._persist_tile_scale)
+            self._win_geo_save_timer = QTimer(self)
+            self._win_geo_save_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._win_geo_save_timer.setSingleShot(True)
+            self._win_geo_save_timer.timeout.connect(self._save_window_state)
             self._search_timer = QTimer(self)
             self._search_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._search_timer.setSingleShot(True)
@@ -5474,7 +5637,13 @@ if HAS_PYSIDE6:
                     return True
                 if isinstance(obj, QWidget) and (obj is self or obj.window() is self):
                     lp = self.mapFromGlobal(gp)
-                    edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=8)
+                    cap_btns = (
+                        getattr(self, "btn_win_min", None),
+                        getattr(self, "btn_win_max", None),
+                        getattr(self, "btn_win_close", None),
+                    )
+                    m_edge = 3 if obj in cap_btns else 7
+                    edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=m_edge)
                     _, cur_shape = self._edge_to_qt_edges_and_cursor(edge)
                     self._set_resize_cursor(cur_shape)
             elif et == QEvent.Type.MouseButtonPress:
@@ -5485,12 +5654,20 @@ if HAS_PYSIDE6:
                 ):
                     gp = event.globalPosition().toPoint()
                     lp = self.mapFromGlobal(gp)
-                    edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=8)
+                    cap_btns = (
+                        getattr(self, "btn_win_min", None),
+                        getattr(self, "btn_win_max", None),
+                        getattr(self, "btn_win_close", None),
+                    )
+                    m_edge = 3 if obj in cap_btns else 7
+                    edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=m_edge)
                     if edge:
                         qt_edges, _ = self._edge_to_qt_edges_and_cursor(edge)
                         wh = self.windowHandle()
-                        if wh is not None and qt_edges is not None and wh.startSystemResize(qt_edges):
-                            return True
+                        if wh is not None and qt_edges is not None:
+                            self._clear_resize_cursor()
+                            if wh.startSystemResize(qt_edges):
+                                return True
                         self._manual_resize_edge = edge
                         self._manual_resize_origin = gp
                         self._manual_resize_geo = QRect(self.geometry())
@@ -5564,7 +5741,7 @@ if HAS_PYSIDE6:
                 for s in QApplication.screens()
             ]
             x, y, w, h = clamp_window_geometry(
-                win_cfg.get("x"), win_cfg.get("y"), win_cfg.get("w", 1260), win_cfg.get("h", 800), screens
+                win_cfg.get("x"), win_cfg.get("y"), win_cfg.get("w", DEFAULT_WINDOW_W), win_cfg.get("h", DEFAULT_WINDOW_H), screens
             )
             self.resize(w, h)
             if x is not None and y is not None:
@@ -5620,6 +5797,21 @@ if HAS_PYSIDE6:
                 self._clear_resize_cursor()
                 self._sync_power_state()
 
+        def _schedule_window_state_save(self):
+            if (
+                self._first_render_done
+                and not self._quitting
+                and self.isVisible()
+                and not self.isMaximized()
+                and not self.isMinimized()
+                and hasattr(self, "_win_geo_save_timer")
+            ):
+                self._win_geo_save_timer.start(500)
+
+        def moveEvent(self, event):
+            super().moveEvent(event)
+            self._schedule_window_state_save()
+
         def resizeEvent(self, event):
             super().resizeEvent(event)
             if hasattr(self, "canvas"):
@@ -5633,6 +5825,7 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sidebar.rect())
                 self._sync_sidebar_rail(animate=False)
+            self._schedule_window_state_save()
 
         def _stop_all_timers(self):
             _SMOOTH_CLOCK.clear()
@@ -5650,6 +5843,7 @@ if HAS_PYSIDE6:
                 getattr(self, "_view_fade_timer", None),
                 getattr(self, "_zoom_anim_timer", None),
                 getattr(self, "_zoom_save_timer", None),
+                getattr(self, "_win_geo_save_timer", None),
                 getattr(self, "_search_timer", None),
                 getattr(self, "_status_clear_timer", None),
                 getattr(self, "_update_check_timer", None),
@@ -5691,6 +5885,11 @@ if HAS_PYSIDE6:
                 self.showNormal()
             self.raise_()
             self.activateWindow()
+            if sys.platform == "win32":
+                try:
+                    apply_windows_backdrop(int(self.winId()), self.data["settings"].get("win11_backdrop", "off"))
+                except Exception:
+                    pass
             self._update_shell_rounding()
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sidebar.rect())
@@ -6107,7 +6306,7 @@ if HAS_PYSIDE6:
             # Compact Live Tile Size / Density Slider (also controlled via Ctrl + Mouse Wheel)
             self.density_slider = QSlider(Qt.Orientation.Horizontal)
             self.density_slider.setRange(80, 125)
-            self.density_slider.setValue(int(self.data["settings"].get("tile_scale", 100)))
+            self.density_slider.setValue(int(self.data["settings"].get("tile_scale", 80)))
             self.density_slider.setFixedWidth(74)
             self.density_slider.setToolTip("Tile size: Compact / Standard / Showcase (or Ctrl + Scroll)")
             self.density_slider.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6285,7 +6484,7 @@ if HAS_PYSIDE6:
                 "QFrame#StatusBar { background: #0c0b13; border-top: 1px solid #1e1e30; border-bottom-right-radius: 14px; }"
             )
             st_lay = QHBoxLayout(statusbar)
-            st_lay.setContentsMargins(16, 0, 6, 0)
+            st_lay.setContentsMargins(16, 0, 10, 0)
             self.status_lbl = QLabel("")
             self.status_lbl.setStyleSheet("color: #8b8ca6; font-size: 12px; border: none; background: transparent;")
             self.clock_lbl = QLabel("")
@@ -6521,6 +6720,9 @@ if HAS_PYSIDE6:
                 self.sfx.play("nav")
             self.current_filter = f
             self.clear_selection(rerender=False)
+            if hasattr(self, "scroll"):
+                self.scroll.stop_glide()
+                self.scroll.verticalScrollBar().setValue(0)
             self._pending_slide_wave = True
             self._update_nav_styles()
             self._sync_sidebar_rail(animate=True)
@@ -6530,6 +6732,9 @@ if HAS_PYSIDE6:
             if self.current_view != v:
                 self.sfx.play("click")
                 self.current_view = v
+                if hasattr(self, "scroll"):
+                    self.scroll.stop_glide()
+                    self.scroll.verticalScrollBar().setValue(0)
                 self._update_view_buttons()
                 self._trigger_view_fade()
                 self.render_games()
@@ -6988,6 +7193,10 @@ if HAS_PYSIDE6:
                             changed = True
                     break
             if changed:
+                _TILE_COVER_CACHE.clear()
+                _TILE_ICON_CACHE.clear()
+                if hasattr(self, "hero_widget"):
+                    self.hero_widget.clear_caches()
                 save_data(self.data, self.reg_path)
                 self.render_games()
                 if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
@@ -7037,8 +7246,14 @@ if HAS_PYSIDE6:
             for g in self.data["games"]:
                 if g["id"] == gid:
                     g[key] = saved_path
+                    _TILE_COVER_CACHE.clear()
+                    _TILE_ICON_CACHE.clear()
+                    if hasattr(self, "hero_widget"):
+                        self.hero_widget.clear_caches()
                     save_data(self.data, self.reg_path)
                     self.refresh_ui(f"Downloaded {kind} for {g['name']}")
+                    if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
+                        self.inspector.refresh_content()
                     return
 
         # ---- Rendering Hero + Full-Cover Tiles ----
@@ -7163,7 +7378,7 @@ if HAS_PYSIDE6:
                 flow = FlowLayout(flow_wrap, margin=0, h_spacing=18, v_spacing=18)
                 self._flow_wrap = flow_wrap
                 self._flow_layout = flow
-                self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 100))
+                self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
                 self._target_tile_scale = self._cur_tile_scale
                 self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale)
                 for idx, g in enumerate(filtered):
@@ -7180,7 +7395,7 @@ if HAS_PYSIDE6:
                         glass_blur=glass_blur,
                         tile_font=tile_font,
                         slide_delay_ms=delay,
-                        tile_scale=int(self.data["settings"].get("tile_scale", 100)),
+                        tile_scale=int(self.data["settings"].get("tile_scale", 80)),
                         is_loading_art=(gid in self._fetching_covers),
                     )
                     self._tile_widgets[gid] = tile
@@ -8053,6 +8268,8 @@ if HAS_PYSIDE6:
                 dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
             _TILE_COVER_CACHE.clear()
+            if hasattr(self, "hero_widget"):
+                self.hero_widget.clear_caches()
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
                 if g["id"] == gid:
@@ -8525,9 +8742,50 @@ if HAS_PYSIDE6:
             b_chk_upd.setFixedHeight(30)
             b_chk_upd.setCursor(Qt.CursorShape.PointingHandCursor)
             b_chk_upd.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
-            b_chk_upd.clicked.connect(lambda: self.check_for_updates(manual=True))
+            upd_status_lbl = QLabel("")
+            upd_status_lbl.setWordWrap(True)
+            upd_status_lbl.setStyleSheet("color: #9ea0b8; font-size: 11.5px;")
+            upd_status_lbl.hide()
+
+            def _on_settings_upd_done(info: dict, err: str, manual: bool):
+                if not manual:
+                    return
+                try:
+                    b_chk_upd.setEnabled(True)
+                    b_chk_upd.setText("Check Now")
+                    if err:
+                        upd_status_lbl.setStyleSheet("color: #fb923c; font-size: 11.5px;")
+                        upd_status_lbl.setText(f"Update check failed: {err}")
+                    elif info.get("available"):
+                        upd_status_lbl.setStyleSheet("color: #4ade80; font-size: 11.5px; font-weight: 600;")
+                        upd_status_lbl.setText(f"Update available: v{info.get('latest_version', '')}")
+                    else:
+                        upd_status_lbl.setStyleSheet("color: #4ade80; font-size: 11.5px;")
+                        upd_status_lbl.setText(f"You're up to date (v{APP_VERSION})")
+                    upd_status_lbl.show()
+                except RuntimeError:
+                    pass
+
+            self.update_check_done.connect(_on_settings_upd_done)
+            def _disconnect_upd(_r=None):
+                try:
+                    self.update_check_done.disconnect(_on_settings_upd_done)
+                except Exception:
+                    pass
+            dlg.finished.connect(_disconnect_upd)
+
+            def _trigger_chk():
+                b_chk_upd.setEnabled(False)
+                b_chk_upd.setText("Checking...")
+                upd_status_lbl.setStyleSheet("color: #9ea0b8; font-size: 11.5px;")
+                upd_status_lbl.setText("Checking GitHub releases...")
+                upd_status_lbl.show()
+                self.check_for_updates(manual=True)
+
+            b_chk_upd.clicked.connect(_trigger_chk)
             upd_row.addWidget(b_chk_upd)
             lay.addLayout(upd_row)
+            lay.addWidget(upd_status_lbl)
 
             # Save / Cancel
             btns = QHBoxLayout()
@@ -8554,6 +8812,7 @@ if HAS_PYSIDE6:
                         self.theme_dots["custom"].c2 = ct_state.get("bg", "#8b5cf6")
                         self.theme_dots["custom"].update()
                 s["win11_backdrop"] = bd_keys[cb_backdrop.currentIndex()]
+                s["win11_backdrop_user_set"] = True
                 s["controller_nav"] = bool(sw_controller._checked)
                 self._sync_power_state()
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
@@ -8760,7 +9019,7 @@ if HAS_PYSIDE6:
                 f"<b>Windows Game Mode:</b> {gm_txt}<br>"
                 f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
                 f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
-                f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Zoom:</b> {int(self.data['settings'].get('tile_scale', 100))}%<br>"
+                f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Zoom:</b> {int(self.data['settings'].get('tile_scale', 80))}%<br>"
                 f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({GITHUB_REPO}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
                 f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
                 f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {sum(1 for g in self.data['games'] if g.get('variants'))}<br>"
@@ -8788,7 +9047,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.4.0 GamesBai Launcher test suite (27 groups)...")
+    print("Running v5.4.0 GamesBai Launcher test suite (29 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -9193,6 +9452,19 @@ def run_self_tests() -> int:
                     self.send_response(404); self.end_headers()
                 elif self.path == "/releases/limited":
                     self.send_response(429); self.end_headers()
+                elif self.path == "/web/releases/latest":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{port_gh}/web/releases/tag/v5.5.0")
+                    self.end_headers()
+                elif self.path == "/web/releases/tag/v5.5.0":
+                    html = '<div class="markdown-body"><p>Web fallback notes!</p></div>'.encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(html)
+                elif self.path == "/web/releases/expanded_assets/v5.5.0":
+                    html = (
+                        '<a href="/web/releases/download/v5.5.0/GamesBaiLauncher_Portable.zip">zip</a>'
+                        '<a href="/web/releases/download/v5.5.0/GamesBaiLauncher_Setup.exe">exe</a>'
+                    ).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(html)
                 elif self.path == "/setup.exe":
                     self.send_response(200); self.end_headers(); self.wfile.write(pe_stub)
                 else:
@@ -9216,6 +9488,15 @@ def run_self_tests() -> int:
             except RuntimeError as rl_exc:
                 got_rl = "rate limit" in str(rl_exc).lower()
             assert got_rl is True
+            # When rate-limited (429), automatic web redirect fallback succeeds with zero error!
+            uweb = check_github_latest_release(
+                current_ver="5.4.0",
+                api_url=f"http://127.0.0.1:{gh_port}/releases/limited",
+                web_url=f"http://127.0.0.1:{gh_port}/web/releases/latest",
+            )
+            assert uweb["available"] is True and uweb["latest_version"] == "5.5.0"
+            assert uweb["asset_name"] == "GamesBaiLauncher_Setup.exe"
+            assert "Web fallback notes!" in uweb["notes"]
         finally:
             gh_srv.shutdown()
             gh_srv.server_close()
@@ -9265,13 +9546,32 @@ def run_self_tests() -> int:
         out_ico, ow, oh = extract_best_ico_frame(synth_ico)
         assert ow == 128 and oh == 128 and out_ico.startswith(b"\x00\x00\x01\x00\x01\x00")
 
+        # 28. Windows 11 glass backdrop defaults to "off" on 1st install & legacy migration, preserves explicit user choice
+        fresh_d = normalize_data_schema({})
+        assert fresh_d["settings"]["win11_backdrop"] == "off"
+        assert fresh_d["settings"]["win11_backdrop_user_set"] is False
+        legacy_d = normalize_data_schema({"settings": {"win11_backdrop": "acrylic"}})
+        assert legacy_d["settings"]["win11_backdrop"] == "off"
+        explicit_d = normalize_data_schema({"settings": {"win11_backdrop": "mica", "win11_backdrop_user_set": True}})
+        assert explicit_d["settings"]["win11_backdrop"] == "mica"
+        invalid_d = normalize_data_schema({"settings": {"win11_backdrop": "bogus", "win11_backdrop_user_set": True}})
+        assert invalid_d["settings"]["win11_backdrop"] == "off"
+
+        # 29. First-install default window geometry (1300x836, centered, screen-clamped) & 80% 4-col tile density
+        assert fresh_d["settings"]["window"]["w"] == 1300 and fresh_d["settings"]["window"]["h"] == 836
+        assert fresh_d["settings"]["tile_scale"] == 80
+        fx, fy, fw, fh = clamp_window_geometry(None, None, 1300, 836, [(0, 0, 1920, 1080)])
+        assert (fx, fy, fw, fh) == (310, 122, 1300, 836)
+        sx2, sy2, sw2, sh2 = clamp_window_geometry(None, None, 1300, 836, [(0, 0, 1280, 720)])
+        assert (sx2, sy2, sw2, sh2) == (0, 0, 1280, 720)
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 27 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 29 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
