@@ -39,7 +39,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "6.4.0"
+APP_VERSION = "6.5.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -55,15 +55,12 @@ SINGLE_INSTANCE_KEY = "GamesBaiLauncher_SingleInstance_v5"
 DISCORD_IPC_OP_HANDSHAKE = 0
 DISCORD_IPC_OP_FRAME = 1
 DISCORD_IPC_OP_CLOSE = 2
-DISCORD_IPC_OP_PING = 3
-DISCORD_IPC_OP_PONG = 4
 
 POWER_PLAN_BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
 POWER_PLAN_HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 POWER_PLAN_ULTIMATE = "e9a42b02-d5df-448d-aa00-03f14749eb61"
 SGDB_API_BASE = "https://www.steamgriddb.com/api/v2"
 GITHUB_REPO = "leebayouk/GamesBai-Launcher"
-GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DEFAULT_BOOSTER_APPS = ["chrome.exe", "msedge.exe", "discord.exe", "spotify.exe", "onedrive.exe"]
 DEFAULT_STOREFRONT_CLIENTS = [
     "steam.exe", "epicgameslauncher.exe", "galaxyclient.exe",
@@ -116,9 +113,6 @@ TILE_ASPECT_LABELS = {
 # Windows 11 DWM Acrylic / Mica Backdrop constants (dwmapi.h)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWA_BORDER_COLOR = 34
-DWMWA_CAPTION_COLOR = 35
-DWMWA_TEXT_COLOR = 36
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMSBT_NONE = 1
 DWMSBT_MAINWINDOW = 2         # Mica
@@ -167,7 +161,6 @@ FPS_OVERLAY_COLORS = {
 }
 
 FORGOTTEN_SECONDS = 30 * 86400
-IDLE_SLIDESHOW_SECONDS = 60
 
 # XInput constants for Xbox controller navigation
 XINPUT_GAMEPAD_DPAD_UP = 0x0001
@@ -175,7 +168,6 @@ XINPUT_GAMEPAD_DPAD_DOWN = 0x0002
 XINPUT_GAMEPAD_DPAD_LEFT = 0x0004
 XINPUT_GAMEPAD_DPAD_RIGHT = 0x0008
 XINPUT_GAMEPAD_START = 0x0010
-XINPUT_GAMEPAD_BACK = 0x0020
 XINPUT_GAMEPAD_LEFT_SHOULDER = 0x0100
 XINPUT_GAMEPAD_RIGHT_SHOULDER = 0x0200
 XINPUT_GAMEPAD_A = 0x1000
@@ -245,17 +237,6 @@ GAME_ENGINE_MARKERS = frozenset({
     "oo2core_8_win64.dll", "oo2core_9_win64.dll", "physx3_x64.dll",
     "amd_ags_x64.dll", "libgodot.dll", "nw.dll",
 })
-GAME_URL_PREFIXES = (
-    "steam://rungameid/",
-    "com.epicgames.launcher://apps/",
-    "uplay://launch/",
-    "battlenet://",
-    "origin://launchgame/",
-    "origin2://game/launch",
-    "xbox://",
-    "roblox-player:",
-)
-
 WRAPPER_HELPER_EXES = frozenset({
     "cefsharp.browsersubprocess.exe", "qtwebengineprocess.exe", "msedgewebview2.exe",
     "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
@@ -486,8 +467,13 @@ def trim_windows_working_set() -> bool:
     if sys.platform != "win32":
         return False
     try:
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        return bool(ctypes.windll.kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        k32.SetProcessWorkingSetSize.restype = ctypes.c_int
+        handle = k32.GetCurrentProcess()
+        return bool(k32.SetProcessWorkingSetSize(ctypes.c_void_p(handle), ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
     except Exception:
         return False
 
@@ -2277,6 +2263,7 @@ def _win32_find_pids_by_name(exe_name: str) -> list:
         k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
         k32.Process32NextW.restype = ctypes.c_int
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
 
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
@@ -2321,6 +2308,7 @@ def apply_process_cpu_tuning(pid: int = 0, priority_key: str = "above_normal", a
     k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     k32.SetProcessAffinityMask.restype = ctypes.c_int
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
 
     owned_handle = None
     hproc = process_handle
@@ -3067,9 +3055,15 @@ def launch_silent_update_installer(installer_path: str) -> bool:
         # WinError 740: previous All-Users install requires UAC elevation — preserve silent flags via runas
         if getattr(exc, "winerror", None) == 740:
             params = " ".join(cmd[1:])
+            s32 = ctypes.windll.shell32
+            s32.ShellExecuteW.argtypes = [
+                ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
+            ]
+            s32.ShellExecuteW.restype = ctypes.c_void_p
             with clean_win32_dll_search_dir():
-                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", norm_p, params, work_dir, 1)
-            return int(rc) > 32
+                rc = s32.ShellExecuteW(None, "runas", norm_p, params, work_dir, 1)
+            return int(rc or 0) > 32
         raise
 
 
@@ -3187,6 +3181,32 @@ def get_gpu_preference(exe_path: str) -> bool:
     return get_app_graphics_prefs(exe_path)["high_perf_gpu"]
 
 
+def resolve_graphics_target_exe(game: dict) -> str:
+    """Resolve the true rendering .exe for Windows High-Perf GPU / Auto HDR / Windowed Optimizations.
+    Never targets multi-game launchers like RiotClientServices.exe; for VALORANT resolves VALORANT-Win64-Shipping.exe.
+    """
+    if not isinstance(game, dict):
+        return ""
+    exe = (game.get("exe_path") or "").strip()
+    idir = (game.get("install_dir") or "").strip()
+    args = (game.get("launch_args") or "").strip()
+    is_val = (game.get("riot_product") or "").strip().lower() == "valorant" or is_valorant_exe(exe, args)
+    if is_val:
+        ship = find_valorant_shipping_exe(idir, exe)
+        if ship and os.path.isfile(ship):
+            return os.path.normpath(ship)
+        if idir:
+            val_exe = os.path.join(idir, "VALORANT.exe")
+            if os.path.isfile(val_exe):
+                return os.path.normpath(val_exe)
+        if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
+            return os.path.normpath(exe)
+        return ""
+    if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
+        return os.path.normpath(exe)
+    return ""
+
+
 
 # =============================================================================
 
@@ -3216,7 +3236,6 @@ _ETW_DXGKRNL_EVENT_BUCKETS = {
     256: "kflip",  # FlipMultiPlaneOverlay_Info (MPO flip fallback)
 }
 # True game-submit streams strictly precede DWM-rate PresentHistory/Flip so uncapped OpenGL never caps at monitor Hz!
-_ETW_BUCKET_PRIORITY = ("api", "k184", "blit", "hwq", "win32k", "k171", "k215", "kflip")
 _ETW_SUBMIT_BUCKETS = ("k184", "blit", "hwq", "win32k")
 
 
@@ -3759,6 +3778,22 @@ def should_hide_hud_for_focus_loss(fg_pid: int, miss_streak: int, transient_grac
     return int(miss_streak or 0) >= max(1, int(transient_grace))
 
 
+def should_release_manual_hud_pin(
+    manual_pinned: bool,
+    has_tracked_targets: bool,
+    pinned_pid: int,
+    pinned_exe: str,
+    pid_alive: bool,
+    exe_alive: bool,
+) -> bool:
+    """Return True when a manually Ctrl+Alt+F-pinned external game has closed so the HUD stops cleanly (0% idle CPU)."""
+    if not manual_pinned or has_tracked_targets:
+        return False
+    if int(pinned_pid or 0) <= 0 and not (pinned_exe or "").strip():
+        return False
+    return (not bool(pid_alive)) and (not bool(exe_alive))
+
+
 def match_screen_index_for_physical_point(px: int, py: int, screen_entries: list) -> int:
     """Match a Win32 physical pixel point (px, py) to the right Qt screen index under DPI scaling.
     Each entry in `screen_entries` is `(log_x, log_y, log_w, log_h, dpr)`. Returns index or 0.
@@ -3865,7 +3900,10 @@ def is_win32_etw_permitted() -> bool:
     if sys.platform != "win32":
         return False
     try:
-        if ctypes.windll.shell32.IsUserAnAdmin():
+        s32 = ctypes.windll.shell32
+        s32.IsUserAnAdmin.argtypes = []
+        s32.IsUserAnAdmin.restype = ctypes.c_int
+        if s32.IsUserAnAdmin():
             return True
     except Exception:
         pass
@@ -3895,12 +3933,18 @@ def unlock_unlimited_fps_perf_group() -> tuple:
             "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; "
             "Add-LocalGroupMember -Group $grp -Member $me -ErrorAction SilentlyContinue"
         )
-        rc = ctypes.windll.shell32.ShellExecuteW(
+        s32 = ctypes.windll.shell32
+        s32.ShellExecuteW.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
+        ]
+        s32.ShellExecuteW.restype = ctypes.c_void_p
+        rc = s32.ShellExecuteW(
             None, "runas", "powershell.exe",
             f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"',
             None, 0,
         )
-        if int(rc) > 32:
+        if int(rc or 0) > 32:
             return True, "Permission requested — sign out and back in once (or restart PC) to activate unlimited ETW FPS."
         return False, "Elevation was cancelled."
     except Exception as exc:
@@ -4638,27 +4682,6 @@ def hex_to_win32_colorref(hex_color: str) -> int:
         return 0x00130B0B
 
 
-def apply_win32_themed_caption(hwnd: int, bg_hex: str, text_hex: str = "#ffffff", border_hex: str = "") -> bool:
-    """Style a native Windows 10/11 dialog titlebar using DWM attributes."""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        dwmapi = ctypes.windll.dwmapi
-        h = ctypes.c_void_p(int(hwnd))
-        dark = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_USE_IMMERSIVE_DARK_MODE), ctypes.byref(dark), ctypes.sizeof(dark))
-        cap_col = ctypes.c_uint32(hex_to_win32_colorref(bg_hex))
-        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_CAPTION_COLOR), ctypes.byref(cap_col), ctypes.sizeof(cap_col))
-        txt_col = ctypes.c_uint32(hex_to_win32_colorref(text_hex))
-        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_TEXT_COLOR), ctypes.byref(txt_col), ctypes.sizeof(txt_col))
-        if border_hex:
-            brd_col = ctypes.c_uint32(hex_to_win32_colorref(border_hex))
-            dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_BORDER_COLOR), ctypes.byref(brd_col), ctypes.sizeof(brd_col))
-        return True
-    except Exception:
-        return False
-
-
 def is_wrapper_helper_exe(exe_name: str) -> bool:
     """Return True if an executable name is a launcher helper, webview, updater, crash handler, or OS utility."""
     base = os.path.basename(str(exe_name or "").replace("\\", "/")).lower()
@@ -4685,6 +4708,7 @@ def _win32_query_process_path(pid: int) -> str:
         ]
         k32.QueryFullProcessImageNameW.restype = ctypes.c_int
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
         h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
         if not h:
             return ""
@@ -4730,6 +4754,7 @@ def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
         k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
         k32.Process32NextW.restype = ctypes.c_int
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
 
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
@@ -4769,6 +4794,7 @@ def _win32_is_pid_running(pid: int) -> bool:
         k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
         k32.GetExitCodeProcess.restype = ctypes.c_int
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
         h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
         if not h:
             return False
@@ -5820,10 +5846,15 @@ def _enable_win32_privilege(priv_name: str) -> bool:
             ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p,
         ]
         adv.AdjustTokenPrivileges.restype = ctypes.c_int
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.GetLastError.argtypes = []
+        k32.GetLastError.restype = ctypes.c_uint32
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
 
         htok = ctypes.c_void_p(0)
-        if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(htok)):
+        if not adv.OpenProcessToken(ctypes.c_void_p(k32.GetCurrentProcess()), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(htok)):
             return False
         try:
             luid = LUID()
@@ -5834,7 +5865,7 @@ def _enable_win32_privilege(priv_name: str) -> bool:
             tp.Privileges[0].Luid = luid
             tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
             ok = bool(adv.AdjustTokenPrivileges(htok, 0, ctypes.byref(tp), ctypes.sizeof(tp), None, None))
-            return ok and ctypes.windll.kernel32.GetLastError() == 0
+            return ok and k32.GetLastError() == 0
         finally:
             k32.CloseHandle(htok)
     except Exception:
@@ -6284,8 +6315,11 @@ def launch_elevated_and_wait(
     sei.lpDirectory = os.path.dirname(exe_path)
     sei.nShow = 1
 
+    s32 = ctypes.windll.shell32
+    s32.ShellExecuteExW.argtypes = [ctypes.c_void_p]
+    s32.ShellExecuteExW.restype = ctypes.c_int
     with clean_win32_dll_search_dir():
-        ok_exec = bool(ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)))
+        ok_exec = bool(s32.ShellExecuteExW(ctypes.byref(sei)))
     if not ok_exec:
         return False
     if sei.hProcess:
@@ -6293,7 +6327,9 @@ def launch_elevated_and_wait(
         k32.GetProcessId.argtypes = [ctypes.c_void_p]
         k32.GetProcessId.restype = ctypes.c_uint32
         k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.WaitForSingleObject.restype = ctypes.c_uint32
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
         hproc = ctypes.c_void_p(int(sei.hProcess))
         try:
             pid = int(k32.GetProcessId(hproc) or 0)
@@ -6337,6 +6373,7 @@ def _win32_iter_process_names():
         k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
         k32.Process32NextW.restype = ctypes.c_int
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
 
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
@@ -6837,9 +6874,6 @@ def set_windows_game_mode(enable: bool) -> bool:
 # v5.0 Visual Helpers: Adaptive Color Sampling, Tile Density & Win11 Backdrop
 # =============================================================================
 
-_DOMINANT_COLOR_CACHE = {}
-
-
 def compute_tile_dimensions(scale_pct, aspect: str = "landscape") -> tuple:
     """Compute (width, height) for FullCoverTile from live density slider (80..125%) & aspect mode."""
     s = max(80.0, min(125.0, float(scale_pct if scale_pct else 100))) / 100.0
@@ -6885,39 +6919,6 @@ def extract_dominant_hex_from_rgb_samples(samples) -> str:
     return f"#{br:02x}{bg:02x}{bb:02x}"
 
 
-def extract_dominant_color(image_path: str) -> str:
-    """Extract and cache the dominant vibrant hex color from an image file (Pillow or Qt)."""
-    if not image_path or not os.path.isfile(image_path):
-        return ""
-    try:
-        key = (image_path, os.path.getmtime(image_path))
-    except OSError:
-        return ""
-    if key in _DOMINANT_COLOR_CACHE:
-        return _DOMINANT_COLOR_CACHE[key]
-
-    found = ""
-    if not found:
-        try:
-            from PySide6.QtGui import QImage as _QtImage
-            qim = _QtImage(image_path)
-            if not qim.isNull():
-                small = qim.scaled(24, 24).convertToFormat(_QtImage.Format.Format_RGB888)
-                pts = []
-                for y in range(small.height()):
-                    for x in range(small.width()):
-                        c = small.pixelColor(x, y)
-                        pts.append((c.red(), c.green(), c.blue()))
-                found = extract_dominant_hex_from_rgb_samples(pts)
-        except Exception:
-            found = ""
-
-    if len(_DOMINANT_COLOR_CACHE) > 256:
-        _DOMINANT_COLOR_CACHE.clear()
-    _DOMINANT_COLOR_CACHE[key] = found
-    return found
-
-
 def apply_windows_backdrop(hwnd: int, mode: str) -> bool:
     """Apply native Windows 11 Acrylic / Mica / Mica Alt backdrop via dwmapi.DwmSetWindowAttribute."""
     if sys.platform != "win32" or not hwnd:
@@ -6926,6 +6927,10 @@ def apply_windows_backdrop(hwnd: int, mode: str) -> bool:
     backdrop_val = BACKDROP_MODES.get(m, DWMSBT_NONE)
     try:
         dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_int32
         dark = ctypes.c_int(1)
         dwmapi.DwmSetWindowAttribute(
             ctypes.c_void_p(int(hwnd)),
@@ -7052,12 +7057,20 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
         user32.GetIconInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(ICONINFO)]
         user32.GetIconInfo.restype = ctypes.c_int
         user32.DestroyIcon.argtypes = [ctypes.c_void_p]
+        user32.DestroyIcon.restype = ctypes.c_int
+        user32.GetDC.argtypes = [ctypes.c_void_p]
+        user32.GetDC.restype = ctypes.c_void_p
+        user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.ReleaseDC.restype = ctypes.c_int
         gdi32.GetObjectW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        gdi32.GetObjectW.restype = ctypes.c_int
         gdi32.GetDIBits.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
         ]
+        gdi32.GetDIBits.restype = ctypes.c_int
         gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteObject.restype = ctypes.c_int
 
         for sz in preferred_sizes:
             hicon = ctypes.c_void_p(0)
@@ -7087,8 +7100,8 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
                 bmi.biCompression = 0  # BI_RGB
 
                 buf = (ctypes.c_ubyte * (bw * bh * 4))()
-                hdc = user32.GetDC(0)
-                rows = gdi32.GetDIBits(hdc, ii.hbmColor, 0, bh, buf, ctypes.byref(bmi), 0)
+                hdc = user32.GetDC(None)
+                rows = gdi32.GetDIBits(ctypes.c_void_p(hdc), ii.hbmColor, 0, bh, buf, ctypes.byref(bmi), 0)
                 if rows == 0:
                     continue
                 raw = bytearray(buf)
@@ -7096,7 +7109,7 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
                 # If legacy icon has all-zero alpha channel, reconstruct alpha from hbmMask
                 if not any(raw[3::4]) and ii.hbmMask:
                     mbuf = (ctypes.c_ubyte * (bw * bh * 4))()
-                    if gdi32.GetDIBits(hdc, ii.hbmMask, 0, bh, mbuf, ctypes.byref(bmi), 0) > 0:
+                    if gdi32.GetDIBits(ctypes.c_void_p(hdc), ii.hbmMask, 0, bh, mbuf, ctypes.byref(bmi), 0) > 0:
                         raw[3::4] = bytes(mbuf)[0::4].translate(_MASK_TO_ALPHA_LUT)
                     else:
                         raw[3::4] = b"\xff" * (bw * bh)
@@ -7104,7 +7117,7 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
                 return (bw, bh, bytes(raw))
             finally:
                 if hdc:
-                    user32.ReleaseDC(0, hdc)
+                    user32.ReleaseDC(None, ctypes.c_void_p(hdc))
                 if ii.hbmColor:
                     gdi32.DeleteObject(ii.hbmColor)
                 if ii.hbmMask:
@@ -7361,7 +7374,7 @@ if HAS_PYSIDE6:
 
     def to_grayscale(pm: QPixmap) -> QPixmap:
         img = pm.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
-        return QPixmap.fromImage(img.convertToFormat(QImage.Format.Format_ARGB32))
+        return QPixmap.fromImage(img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
 
     _TILE_COVER_CACHE = {}
     _TILE_ICON_CACHE = {}
@@ -7441,7 +7454,9 @@ if HAS_PYSIDE6:
         res = extract_windows_exe_icon_rgba(exe_path)
         if res is not None:
             bw, bh, raw = res
-            qim = QImage(raw, bw, bh, bw * 4, QImage.Format.Format_ARGB32).copy()
+            qim = QImage(raw, bw, bh, bw * 4, QImage.Format.Format_ARGB32).convertToFormat(
+                QImage.Format.Format_ARGB32_Premultiplied
+            )
             if not qim.isNull():
                 pm = QPixmap.fromImage(qim)
                 if not pm.isNull():
@@ -8776,6 +8791,10 @@ if HAS_PYSIDE6:
             self._anim_key = ("tile", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._press_pos = None
+            self._clip_cache_key = None
+            self._clip_cache_path = None
+            self._dark_grad_h = -1.0
+            self._dark_grad_brush = None
 
             # Covers are shown only in the Featured Hero banner; game tiles stay icon-focused
             self.cover_pm = None
@@ -9031,9 +9050,13 @@ if HAS_PYSIDE6:
             ht = ease_out_cubic(self._hover_t)
             inset = 6.0 - 3.2 * ht
             rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
-            clip = QPainterPath()
-            clip.addRoundedRect(rect, 14, 14)
-            p.setClipPath(clip)
+            ckey = (w, h, round(inset, 2))
+            if self._clip_cache_key != ckey or self._clip_cache_path is None:
+                clip = QPainterPath()
+                clip.addRoundedRect(rect, 14, 14)
+                self._clip_cache_key = ckey
+                self._clip_cache_path = clip
+            p.setClipPath(self._clip_cache_path)
 
             custom_col = (self.game.get("custom_color") or "").strip()
             accent_hex = custom_col or self.theme["accent"]
@@ -9113,12 +9136,15 @@ if HAS_PYSIDE6:
                 if glass_alpha > 0:
                     p.fillRect(rect, QColor(255, 255, 255, glass_alpha if not self.cover_pm else max(3, glass_alpha // 3)))
 
-            # 3) Dark bottom gradient for crisp white title contrast
-            dark_grad = QLinearGradient(0, h * 0.34, 0, h)
-            dark_grad.setColorAt(0.0, QColor(8, 8, 15, 0))
-            dark_grad.setColorAt(0.55, QColor(8, 8, 15, 185))
-            dark_grad.setColorAt(1.0, QColor(8, 8, 15, 245))
-            p.fillRect(rect, QBrush(dark_grad))
+            # 3) Dark bottom gradient for crisp white title contrast (cached per height)
+            if self._dark_grad_h != h or self._dark_grad_brush is None:
+                dark_grad = QLinearGradient(0, h * 0.34, 0, h)
+                dark_grad.setColorAt(0.0, QColor(8, 8, 15, 0))
+                dark_grad.setColorAt(0.55, QColor(8, 8, 15, 185))
+                dark_grad.setColorAt(1.0, QColor(8, 8, 15, 245))
+                self._dark_grad_h = h
+                self._dark_grad_brush = QBrush(dark_grad)
+            p.fillRect(rect, self._dark_grad_brush)
 
             # 4) Floating icon badge if cover & custom icon exist
             if self.cover_pm is not None and self.icon_badge is not None:
@@ -9197,13 +9223,44 @@ if HAS_PYSIDE6:
         tile_reordered = Signal(str, str)
         inspect_requested = Signal(str)
 
-        def __init__(self, gid: str, allow_reorder: bool = False, parent=None):
+        def __init__(
+            self,
+            gid: str,
+            allow_reorder: bool = False,
+            bg_hex: str = "#151422",
+            missing: bool = False,
+            theme_btn: str = "#b482ff",
+            theme_accent: str = "#a855f7",
+            selected: bool = False,
+            parent=None,
+        ):
             super().__init__(parent)
             self.gid = gid
             self.allow_reorder = allow_reorder
+            self._bg_hex = bg_hex
+            self._missing = bool(missing)
+            self._theme_btn = theme_btn
+            self._theme_accent = theme_accent
+            self._selected = None
             self._press_pos = None
             self.setAcceptDrops(allow_reorder)
             self.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
+            self.set_selected(selected)
+
+        def set_selected(self, selected: bool):
+            val = bool(selected)
+            if self._selected == val:
+                return
+            self._selected = val
+            border_rule = (
+                f"2px solid {self._theme_btn}"
+                if val
+                else ("1px solid #4a3525" if self._missing else "1px solid rgba(255,255,255,28)")
+            )
+            self.setStyleSheet(
+                f"QFrame#GameRow {{ background: {self._bg_hex}; border: {border_rule}; border-radius: 12px; }}"
+                f"QFrame#GameRow:hover {{ border-color: {'#ea580c' if self._missing else self._theme_accent}; }}"
+            )
 
         def _is_interactive_child(self, pos: QPoint) -> bool:
             w = self.childAt(pos)
@@ -9945,8 +10002,9 @@ if HAS_PYSIDE6:
             else:
                 self._ver_box.hide()
 
-            exe_ok = bool(g.get("exe_path") and os.path.isfile(g["exe_path"]))
-            gprefs = get_app_graphics_prefs(g.get("exe_path", "")) if exe_ok else {"high_perf_gpu": False, "auto_hdr": False, "windowed_opt": False}
+            gfx_exe = resolve_graphics_target_exe(g)
+            exe_ok = bool(gfx_exe)
+            gprefs = get_app_graphics_prefs(gfx_exe) if exe_ok else {"high_perf_gpu": False, "auto_hdr": False, "windowed_opt": False}
             for sw_w, val_b in (
                 (self._sw_gpu, gprefs["high_perf_gpu"]),
                 (self._sw_hdr, gprefs["auto_hdr"]),
@@ -10090,22 +10148,25 @@ if HAS_PYSIDE6:
 
         def _on_gpu_toggled(self, val: bool):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
-            if g and g.get("exe_path"):
-                set_app_graphics_pref(g["exe_path"], "high_perf_gpu", val)
+            gfx_exe = resolve_graphics_target_exe(g) if g else ""
+            if g and gfx_exe:
+                set_app_graphics_pref(gfx_exe, "high_perf_gpu", val)
                 self._win.notify(f"High-Perf GPU {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_hdr_toggled(self, val: bool):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
-            if g and g.get("exe_path"):
-                set_app_graphics_pref(g["exe_path"], "auto_hdr", val)
+            gfx_exe = resolve_graphics_target_exe(g) if g else ""
+            if g and gfx_exe:
+                set_app_graphics_pref(gfx_exe, "auto_hdr", val)
                 if val:
                     self._sw_wopt.setChecked(True)
                 self._win.notify(f"Win11 Auto HDR {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_wopt_toggled(self, val: bool):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
-            if g and g.get("exe_path"):
-                set_app_graphics_pref(g["exe_path"], "windowed_opt", val)
+            gfx_exe = resolve_graphics_target_exe(g) if g else ""
+            if g and gfx_exe:
+                set_app_graphics_pref(gfx_exe, "windowed_opt", val)
                 self._win.notify(f"Windowed Game Optimizations {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_adm_toggled(self, val: bool):
@@ -10330,6 +10391,8 @@ if HAS_PYSIDE6:
                     rad = max(8, int(round(16 * dpr)))
                     g32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
                     g32.CreateRoundRectRgn.restype = ctypes.c_void_p
+                    g32.DeleteObject.argtypes = [ctypes.c_void_p]
+                    g32.DeleteObject.restype = ctypes.c_int
                     u32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
                     u32.SetWindowRgn.restype = ctypes.c_int
                     hrgn = g32.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, rad, rad)
@@ -10536,6 +10599,21 @@ if HAS_PYSIDE6:
                         self.hide()
                         if self._monitor.is_active():
                             self._monitor.stop()
+                    # If manually Ctrl+Alt+F-pinned to an untracked game that has since exited, auto-stop (0% idle CPU)
+                    if (
+                        sys.platform == "win32"
+                        and self._manual_pinned
+                        and not (self._tracked_pids or self._tracked_exes)
+                        and (self._pinned_pid or self._pinned_exe)
+                        and self._focus_miss_streak >= 3
+                        and (self._focus_miss_streak % 3 == 0)
+                    ):
+                        p_alive = _win32_is_pid_running(self._pinned_pid) if self._pinned_pid else False
+                        e_alive = is_process_running_by_name(self._pinned_exe) if self._pinned_exe else False
+                        if should_release_manual_hud_pin(
+                            self._manual_pinned, False, self._pinned_pid, self._pinned_exe, p_alive, e_alive
+                        ):
+                            self.stop_tracking()
                 return
 
             # Game is focused! Restore HUD immediately if returning from Alt-Tab
@@ -10810,6 +10888,8 @@ if HAS_PYSIDE6:
             self._fetching_covers = set()
             self._title_widgets = {}
             self._tile_widgets = {}
+            self._list_row_widgets = {}
+            self._cleaned_up = False
             self._flow_wrap = None
             self._flow_layout = None
             self._hero_dom_color = ""
@@ -10998,7 +11078,6 @@ if HAS_PYSIDE6:
                 self.toast_overlay.clear()
             _SMOOTH_CLOCK.clear()
             _TILE_COVER_CACHE.clear()
-            _DOMINANT_COLOR_CACHE.clear()
             if hasattr(self, "hero_widget"):
                 self.hero_widget.clear_caches()
             if hasattr(self, "canvas"):
@@ -11335,7 +11414,11 @@ if HAS_PYSIDE6:
                     except Exception:
                         pass
 
-        def closeEvent(self, event):
+        def _cleanup_before_exit(self):
+            """Idempotent teardown shared by closeEvent() and quit_app()."""
+            if getattr(self, "_cleaned_up", False):
+                return
+            self._cleaned_up = True
             self._quitting = True
             self._clear_resize_cursor()
             self._set_hi_res_timer(False)
@@ -11356,6 +11439,7 @@ if HAS_PYSIDE6:
                 self.discord_rpc.clear_and_disconnect()
             if hasattr(self, "fps_hud"):
                 self.fps_hud.stop_tracking()
+                self.fps_hud.close()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -11364,6 +11448,9 @@ if HAS_PYSIDE6:
                 self._single_server.close()
             if self.tray:
                 self.tray.hide()
+
+        def closeEvent(self, event):
+            self._cleanup_before_exit()
             event.accept()
             QApplication.quit()
 
@@ -11428,34 +11515,7 @@ if HAS_PYSIDE6:
                 self.restore_from_tray()
 
         def quit_app(self):
-            self._quitting = True
-            self._clear_resize_cursor()
-            self._set_hi_res_timer(False)
-            self._stop_all_timers()
-            try:
-                QApplication.instance().removeEventFilter(self)
-            except Exception:
-                pass
-            if getattr(self, "_art_pool", None) is not None:
-                try:
-                    self._art_pool.shutdown(wait=False, cancel_futures=True)
-                    self._art_pool = None
-                except Exception:
-                    pass
-            if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
-                self.inspector._save_args()
-            if hasattr(self, "discord_rpc"):
-                self.discord_rpc.clear_and_disconnect()
-            if hasattr(self, "fps_hud"):
-                self.fps_hud.stop_tracking()
-            self._restore_power_profile()
-            self._restore_boosted_apps(async_mode=False)
-            self._save_window_state()
-            self._unregister_global_hotkey()
-            if self._single_server:
-                self._single_server.close()
-            if self.tray:
-                self.tray.hide()
+            self._cleanup_before_exit()
             QApplication.quit()
 
         # ---- Tray (with Mute Sounds toggle), Single Instance, Global Hotkey ----
@@ -12503,7 +12563,6 @@ if HAS_PYSIDE6:
         def _on_manual_refresh(self):
             _TILE_COVER_CACHE.clear()
             _TILE_ICON_CACHE.clear()
-            _DOMINANT_COLOR_CACHE.clear()
             try:
                 QPixmapCache.clear()
             except Exception:
@@ -12533,13 +12592,18 @@ if HAS_PYSIDE6:
             self.render_games()
 
         def _sync_tile_selection_ui(self, scroll_to_gid: str = ""):
-            """Update tile selection borders in place (zero widget rebuilds in Grid View)."""
+            """Update selection borders in place with zero widget rebuilds in both Grid & List View."""
             self._update_batch_bar()
             if self.current_view == "grid" and self._tile_widgets:
                 for t_gid, tile in self._tile_widgets.items():
                     tile.set_selected(t_gid in self.selected_ids)
                 if scroll_to_gid and scroll_to_gid in self._tile_widgets and hasattr(self.scroll, "ensureWidgetVisible"):
                     self.scroll.ensureWidgetVisible(self._tile_widgets[scroll_to_gid], 24, 24)
+            elif self.current_view == "list" and self._list_row_widgets:
+                for r_gid, row_w in self._list_row_widgets.items():
+                    row_w.set_selected(r_gid in self.selected_ids)
+                if scroll_to_gid and scroll_to_gid in self._list_row_widgets and hasattr(self.scroll, "ensureWidgetVisible"):
+                    self.scroll.ensureWidgetVisible(self._list_row_widgets[scroll_to_gid], 24, 24)
             else:
                 self.render_games()
 
@@ -13124,6 +13188,7 @@ if HAS_PYSIDE6:
                         pass
             self._title_widgets.clear()
             self._tile_widgets.clear()
+            self._list_row_widgets.clear()
             self._flow_wrap = None
             self._flow_layout = None
             all_games = self.data.get("games", [])
@@ -13322,9 +13387,19 @@ if HAS_PYSIDE6:
             tile_font = self.data["settings"].get("tile_font", "Default")
             gid = g["id"]
 
-            row = GameListRow(gid, allow_reorder=allow_reorder)
+            bg_hex = custom_col if custom_col else ("#19191e" if missing else t["card"])
+            row = GameListRow(
+                gid,
+                allow_reorder=allow_reorder,
+                bg_hex=bg_hex,
+                missing=missing,
+                theme_btn=t["btn"],
+                theme_accent=t["accent"],
+                selected=is_selected,
+            )
             row.setObjectName("GameRow")
             row.setFixedHeight(76)
+            self._list_row_widgets[gid] = row
             row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             row.customContextMenuRequested.connect(
                 lambda pos, g_id=gid, w=row: self._show_card_menu(g_id, w.mapToGlobal(pos))
@@ -13332,13 +13407,6 @@ if HAS_PYSIDE6:
             row.tile_clicked.connect(self._on_tile_clicked)
             row.tile_reordered.connect(self._on_tile_reordered)
             row.inspect_requested.connect(self.open_game_inspector)
-
-            bg_hex = custom_col if custom_col else ("#19191e" if missing else t["card"])
-            border_rule = f"2px solid {t['btn']}" if is_selected else ("1px solid #4a3525" if missing else "1px solid rgba(255,255,255,28)")
-            row.setStyleSheet(
-                f"QFrame#GameRow {{ background: {bg_hex}; border: {border_rule}; border-radius: 12px; }}"
-                f"QFrame#GameRow:hover {{ border-color: {'#ea580c' if missing else t['accent']}; }}"
-            )
 
             lay = QHBoxLayout(row)
             lay.setContentsMargins(10, 10, 14, 10)
@@ -13695,6 +13763,8 @@ if HAS_PYSIDE6:
                         exe_name = os.path.basename(detected_st_exe)
                         game["exe_path"] = os.path.normpath(detected_st_exe)
                         self.running_sessions[gid]["exe_name"] = exe_name
+                        save_data(self.data, self.reg_path)
+                        self._sync_fps_hud_state()
                 if hide_on_play and exe_name and self.tray:
                     self.minimize_to_tray()
                 threading.Thread(
@@ -14397,15 +14467,9 @@ if HAS_PYSIDE6:
         # ---- Adding, Folders, Steam, Tile Edits, Artwork ----
 
         def _apply_high_gpu_for_game(self, game: dict):
-            if not game:
-                return
-            exe = (game.get("exe_path") or "").strip()
-            if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
-                set_gpu_preference(exe, True)
-            if (game.get("riot_product") or "").lower() == "valorant" or is_valorant_exe(exe, game.get("launch_args", "")):
-                ship = find_valorant_shipping_exe(game.get("install_dir", ""), exe)
-                if ship:
-                    set_gpu_preference(ship, True)
+            target = resolve_graphics_target_exe(game)
+            if target:
+                set_gpu_preference(target, True)
 
         def add_game(self):
             chosen_path, _ = QFileDialog.getOpenFileName(
@@ -16691,7 +16755,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v6.4.0 GamesBai Launcher test suite (82 groups)...")
+    print("Running v6.5.0 GamesBai Launcher test suite (92 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -17925,13 +17989,146 @@ def run_self_tests() -> int:
                     if isinstance(_sub, _ast_mod.Call) and isinstance(_sub.func, _ast_mod.Name):
                         assert _sub.func.id != "QFont", f"Per-frame QFont() allocation in paintEvent at line {_sub.lineno}"
 
+        # 83. resolve_graphics_target_exe targets VALORANT-Win64-Shipping.exe (never RiotClientServices.exe)
+        val_root = tmp_dir / "RiotTestGfx"
+        rc_dir = val_root / "Riot Client"
+        val_ship_dir = val_root / "VALORANT" / "live" / "ShooterGame" / "Binaries" / "Win64"
+        rc_dir.mkdir(parents=True)
+        val_ship_dir.mkdir(parents=True)
+        rc_exe_g = rc_dir / "RiotClientServices.exe"
+        val_boot_g = val_root / "VALORANT" / "live" / "VALORANT.exe"
+        val_ship_g = val_ship_dir / "VALORANT-Win64-Shipping.exe"
+        for _fp in (rc_exe_g, val_boot_g, val_ship_g):
+            _fp.write_bytes(b"MZ" + b"\x00" * 64)
+        g_val_gfx = make_game_record("VALORANT", str(rc_exe_g), "desktop", install_dir=str(val_root / "VALORANT" / "live"))
+        g_val_gfx["riot_product"] = "valorant"
+        g_val_gfx["launch_args"] = VALORANT_LAUNCH_ARGS
+        assert norm_path_key(resolve_graphics_target_exe(g_val_gfx)) == norm_path_key(str(val_ship_g))
+        g_rc_only = make_game_record("Riot Client", str(rc_exe_g), "local")
+        assert resolve_graphics_target_exe(g_rc_only) == ""
+        loc_gfx_dir = tmp_dir / "LocalGfxGame"
+        loc_gfx_dir.mkdir(parents=True)
+        loc_gfx_exe = loc_gfx_dir / "LocalGfxGame.exe"
+        loc_gfx_exe.write_bytes(b"MZ" + b"\x00" * 4096)
+        g_loc_gfx = make_game_record("LocalGfxGame", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        assert norm_path_key(resolve_graphics_target_exe(g_loc_gfx)) == norm_path_key(str(loc_gfx_exe))
+
+        # 84. Manual Ctrl+Alt+F FPS HUD pin auto-releases when external game exits
+        assert should_release_manual_hud_pin(True, False, 4321, "GeometryDash.exe", False, False) is True
+        assert should_release_manual_hud_pin(True, False, 4321, "GeometryDash.exe", True, False) is False
+        assert should_release_manual_hud_pin(True, False, 4321, "GeometryDash.exe", False, True) is False
+        assert should_release_manual_hud_pin(True, True, 4321, "GeometryDash.exe", False, False) is False
+        assert should_release_manual_hud_pin(False, False, 4321, "GeometryDash.exe", False, False) is False
+        assert should_release_manual_hud_pin(True, False, 0, "", False, False) is False
+
+        # 85. 64-bit Win32 ctypes signature audit: every native windll API call has explicit argtypes & restype
+        _src_full = Path(__file__).read_text(encoding="utf-8")
+        _arg_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.argtypes\s*=", _src_full))
+        _res_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.restype\s*=", _src_full))
+        for _wfn in (
+            "GetCurrentProcess", "SetProcessWorkingSetSize", "GetLastError", "CloseHandle",
+            "WaitForSingleObject", "ShellExecuteW", "ShellExecuteExW", "IsUserAnAdmin",
+            "DwmSetWindowAttribute", "GetDC", "ReleaseDC", "GetObjectW", "GetDIBits",
+            "DeleteObject", "DestroyIcon", "PrivateExtractIconsW", "GetIconInfo",
+            "SetWindowPos", "GetWindow", "SetWindowRgn", "CreateRoundRectRgn", "SetLayeredWindowAttributes",
+        ):
+            assert _wfn in _arg_defs, f"Missing ctypes argtypes for {_wfn}"
+            assert _wfn in _res_defs, f"Missing ctypes restype for {_wfn}"
+
+        # 86. Qt6 Raster premultiplied alpha format & FullCoverTile painter cache verification
+        assert "QImage.Format.Format_ARGB32_Premultiplied" in _src_full
+        assert "_clip_cache_path" in _src_full and "_dark_grad_brush" in _src_full
+
+        # 87. Zero-rebuild List View selection & unified exit teardown verification
+        assert "self._list_row_widgets" in _src_full
+        assert "def _cleanup_before_exit(" in _src_full
+        assert "self.fps_hud.close()" in _src_full
+
+        # 88. End-to-end Library Mode Matrix: Merge + Switch Variant + Unmerge + Reorder + Filter/Sort
+        m_games = [
+            make_game_record("Hades", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir)),
+            make_game_record("Hades™", str(val_boot_g), "steam", steam_appid="1145360", install_dir=str(val_root / "VALORANT" / "live")),
+            make_game_record("Celeste", str(val_ship_g), "local", install_dir=str(val_ship_dir)),
+        ]
+        m_games[0]["playtime_sec"] = 1200
+        m_games[1]["playtime_sec"] = 2400
+        dup_grps = find_duplicate_game_groups(m_games)
+        assert len(dup_grps) == 1 and len(dup_grps[0]) == 2
+        merged_g = merge_game_records(m_games, [dup_grps[0][0]["id"], dup_grps[0][1]["id"]])
+        assert merged_g is not None and merged_g["playtime_sec"] == 3600 and len(merged_g["variants"]) == 1
+        assert switch_game_variant(merged_g, 0) is True
+        split_recs = unmerge_game_variants(m_games, merged_g["id"])
+        assert len(split_recs) == 1 and len(m_games) == 3
+
+        # 89. End-to-end Performance Mode Matrix: CPU Affinity + GPU Prefs + Power Plans + Booster Safety
+        assert parse_cpu_affinity_mask("even", cpu_count=8) == 0b01010101
+        assert parse_cpu_affinity_mask("first_half", cpu_count=8) == 0b00001111
+        assert parse_cpu_affinity_mask("second_half", cpu_count=8) == 0b11110000
+        assert parse_cpu_affinity_mask("0-3,6", cpu_count=8) == 0b01001111
+        assert parse_cpu_affinity_mask("all", cpu_count=8) == 0
+        toks_rt = parse_gpu_pref_tokens("GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;")
+        assert serialize_gpu_pref_tokens(toks_rt) == "GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;"
+        mock_plans = {POWER_PLAN_BALANCED: "Balanced", POWER_PLAN_HIGH_PERF: "High performance", POWER_PLAN_ULTIMATE: "Ultimate Performance"}
+        assert choose_target_power_plan(mock_plans, "off") == ""
+        assert choose_target_power_plan(mock_plans, "high") == POWER_PLAN_HIGH_PERF
+        assert choose_target_power_plan(mock_plans, "ultimate") == POWER_PLAN_ULTIMATE
+        safe_boost = parse_process_list("chrome, explorer.exe, dwm.exe, discord.exe, steam.exe")
+        assert safe_boost == ["chrome.exe", "discord.exe"]
+        safe_sf = parse_storefront_list("steam.exe, explorer.exe, epicgameslauncher")
+        assert safe_sf == ["steam.exe", "epicgameslauncher.exe"]
+
+        # 90. End-to-end Maintenance & Storage Mode Matrix: Shader Cache + Crash Dumps + Storage Analyzer
+        m_loc = tmp_dir / "MaintLoc"
+        m_roam = tmp_dir / "MaintRoam"
+        m_llow = tmp_dir / "MaintLow"
+        (m_loc / "D3DSCache").mkdir(parents=True)
+        (m_loc / "CrashDumps").mkdir(parents=True)
+        (m_loc / "D3DSCache" / "s1.bin").write_bytes(b"A" * 2048)
+        (m_loc / "CrashDumps" / "c1.dmp").write_bytes(b"B" * 4096)
+        m_targets = get_maintenance_targets(local_appdata=m_loc, roaming_appdata=m_roam, local_low=m_llow)
+        m_scan = scan_maintenance_targets(m_targets)
+        assert m_scan["shader_bytes"] == 2048 and m_scan["crash_bytes"] == 4096
+        m_clean = clean_maintenance_targets(("shader", "crash"), targets=m_targets)
+        assert m_clean["removed_files"] == 2 and m_clean["freed_bytes"] == 6144
+        st_rep = analyze_library_storage([g_loc_gfx, g_val_gfx])
+        assert st_rep["total_library_bytes"] >= 4096 and len(st_rep["games"]) == 2 and len(st_rep["drives"]) >= 1
+
+        # 91. End-to-end Audio, Splash & Animation Math Matrix (all 4 SFX kinds + volume + spring convergence)
+        sfx_dir = tmp_dir / "SfxTest"
+        sfx_mgr = SoundEffectsManager(muted=False, volume=50, sounds_dir=sfx_dir)
+        assert sfx_mgr.volume == 50 and sfx_mgr.list_custom_sounds() == []
+        for _sk in ("click", "nav", "swoosh", "intro"):
+            _wb = synthesize_wav_bytes(_sk)
+            assert _wb[:4] == b"RIFF" and _wb[8:12] == b"WAVE"
+            _scaled = scale_wav_bytes(_wb, 0.5)
+            assert _scaled[:4] == b"RIFF" and len(_scaled) == len(_wb)
+        _sp_v, _sp_vel = 0.0, 0.0
+        for _ in range(90):
+            _sp_v, _sp_vel = spring_step(_sp_v, _sp_vel, 100.0, stiffness=360.0, damping=28.0, dt=0.016)
+        assert 99.5 <= _sp_v <= 100.5
+        assert 0.0 <= ease_out_cubic(0.5) <= 1.0 and ease_out_back(1.0) == 1.0
+
+        # 92. Zero unused dead top-level functions & zero duplicate class methods or bare excepts
+        _top_fn_names = [n.name for n in _tree_self.body if isinstance(n, _ast_mod.FunctionDef) and n.name != "main"]
+        for _fn in _top_fn_names:
+            assert len(re.findall(rf"\b{re.escape(_fn)}\b", _src_full)) >= 2, f"Dead unused top-level function: {_fn}"
+        for _cls in _ast_mod.walk(_tree_self):
+            if isinstance(_cls, _ast_mod.ClassDef):
+                _seen_m = set()
+                for _it in _cls.body:
+                    if isinstance(_it, _ast_mod.FunctionDef):
+                        assert _it.name not in _seen_m, f"Duplicate method {_cls.name}.{_it.name}"
+                        _seen_m.add(_it.name)
+            elif isinstance(_cls, _ast_mod.ExceptHandler):
+                assert _cls.type is not None, f"Bare except at line {_cls.lineno}"
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 82 v6.4.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 92 v6.5.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v6.4.0)'
+        description: 'Release tag (e.g. v6.5.0)'
         required: true
-        default: 'v6.4.0'
+        default: 'v6.5.0'
 
 permissions:
   contents: write
@@ -40,7 +40,7 @@ jobs:
             python generate_icon.py
           }
 
-      - name: Run automated self-test suite (82 groups)
+      - name: Run automated self-test suite (92 groups)
         shell: pwsh
         run: python launcher.py --self-test
 
