@@ -1,3 +1,4 @@
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
@@ -38,7 +39,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "6.1.0"
+APP_VERSION = "6.2.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -744,7 +745,6 @@ def default_data() -> dict:
             "fps_overlay_enabled": False,    # MSI Afterburner-style in-game FPS & telemetry HUD
             "fps_overlay_corner": "top_left",
             "fps_overlay_color": "afterburner",
-            "fps_overlay_show_graph": False,
             "fps_overlay_show_stats": True,
             "global_pre_launch_cmd": "",
             "global_post_exit_cmd": "",
@@ -3026,6 +3026,52 @@ def download_update_installer(
     os.replace(tmp, dest)
     return str(dest)
 
+SILENT_UPDATE_INSTALLER_FLAGS = (
+    "/VERYSILENT",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/SP-",
+    "/CLOSEAPPLICATIONS",
+    "/FORCECLOSEAPPLICATIONS",
+)
+
+
+def build_silent_update_installer_cmd(installer_path: str) -> list:
+    """Build zero-click Inno Setup silent install command line for seamless auto-updates."""
+    cleaned = (str(installer_path or "")).strip().strip('"')
+    if not cleaned or not cleaned.lower().endswith(".exe"):
+        return []
+    return [os.path.normpath(cleaned)] + list(SILENT_UPDATE_INSTALLER_FLAGS)
+
+
+def launch_silent_update_installer(installer_path: str) -> bool:
+    """Launch downloaded Setup.exe completely silently (zero clicks) and auto-relaunch GamesBai after install."""
+    cleaned = (str(installer_path or "")).strip().strip('"')
+    if not cleaned or not os.path.isfile(cleaned):
+        return False
+    norm_p = os.path.normpath(cleaned)
+    if not norm_p.lower().endswith(".exe"):
+        return open_path_in_os(norm_p)
+
+    cmd = build_silent_update_installer_cmd(norm_p)
+    work_dir = os.path.dirname(norm_p) or None
+    if sys.platform != "win32":
+        return False
+
+    cflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    try:
+        with clean_win32_dll_search_dir():
+            subprocess.Popen(cmd, cwd=work_dir, env=build_clean_game_env(), creationflags=cflags)
+        return True
+    except OSError as exc:
+        # WinError 740: previous All-Users install requires UAC elevation — preserve silent flags via runas
+        if getattr(exc, "winerror", None) == 740:
+            params = " ".join(cmd[1:])
+            with clean_win32_dll_search_dir():
+                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", norm_p, params, work_dir, 1)
+            return int(rc) > 32
+        raise
+
 
 # =============================================================================
 # Windows Native Helpers (GPU Registry, Steam, Admin, Xbox XInput Controller)
@@ -3147,8 +3193,17 @@ def get_gpu_preference(exe_path: str) -> bool:
 # =============================================================================
 
 # =============================================================================
-# v6.1.0 Live Performance Monitor (Anti-Cheat Safe DXGI 1.2 Frame Counter & HUD)
+# v6.2.0 Live Performance Monitor (Unlimited Anti-Cheat-Safe ETW + DXGI Engine)
 # =============================================================================
+
+_ETW_SESSION_NAME = "GamesBaiLauncher_FPS_ETW"
+_ETW_GUID_DXGI = "ca11c036-0102-4a2d-a6ad-f03cfed5d3c9"
+_ETW_GUID_D3D9 = "783aca0a-790e-4d7f-8451-aa850511c6b9"
+_ETW_GUID_DXGKRNL = "802ec45a-1e99-4b83-9920-87c98277ba9d"
+_ETW_DXGI_PRESENT_IDS = frozenset({42, 55})   # Present_Start, PresentMultiplaneOverlay_Start
+_ETW_D3D9_PRESENT_IDS = frozenset({1})        # Present_Start
+_ETW_DXGKRNL_PRESENT_IDS = frozenset({184})   # Present_Info (OpenGL / Vulkan / universal fallback)
+
 
 class _WIN32_GUID(ctypes.Structure):
     _fields_ = [
@@ -3161,6 +3216,9 @@ class _WIN32_GUID(ctypes.Structure):
     @classmethod
     def from_uuid(cls, u_str: str):
         return cls.from_buffer_copy(uuid.UUID(u_str).bytes_le)
+
+    def key_tuple(self) -> tuple:
+        return (self.Data1, self.Data2, self.Data3, bytes(self.Data4))
 
 
 class _WIN32_POINT(ctypes.Structure):
@@ -3206,6 +3264,190 @@ class _WIN32_DXGI_OUTPUT_DESC(ctypes.Structure):
         ("AttachedToDesktop", ctypes.c_int32),
         ("Rotation", ctypes.c_uint32),
         ("Monitor", ctypes.c_void_p),
+    ]
+
+
+# Exact 64-bit Windows SDK ETW structures (wmistr.h, evntrace.h, evntcons.h)
+class _WNODE_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("BufferSize", ctypes.c_uint32),
+        ("ProviderId", ctypes.c_uint32),
+        ("HistoricalContext", ctypes.c_uint64),
+        ("TimeStamp", ctypes.c_int64),
+        ("Guid", _WIN32_GUID),
+        ("ClientContext", ctypes.c_uint32),
+        ("Flags", ctypes.c_uint32),
+    ]
+
+
+class _EVENT_TRACE_PROPERTIES(ctypes.Structure):
+    _fields_ = [
+        ("Wnode", _WNODE_HEADER),
+        ("BufferSize", ctypes.c_uint32),
+        ("MinimumBuffers", ctypes.c_uint32),
+        ("MaximumBuffers", ctypes.c_uint32),
+        ("MaximumFileSize", ctypes.c_uint32),
+        ("LogFileMode", ctypes.c_uint32),
+        ("FlushTimer", ctypes.c_uint32),
+        ("EnableFlags", ctypes.c_uint32),
+        ("AgeLimit", ctypes.c_int32),
+        ("NumberOfBuffers", ctypes.c_uint32),
+        ("FreeBuffers", ctypes.c_uint32),
+        ("EventsLost", ctypes.c_uint32),
+        ("BuffersWritten", ctypes.c_uint32),
+        ("LogBuffersLost", ctypes.c_uint32),
+        ("RealTimeBuffersLost", ctypes.c_uint32),
+        ("LoggerThreadId", ctypes.c_void_p),
+        ("LogFileNameOffset", ctypes.c_uint32),
+        ("LoggerNameOffset", ctypes.c_uint32),
+    ]
+
+
+class _EVENT_DESCRIPTOR(ctypes.Structure):
+    _fields_ = [
+        ("Id", ctypes.c_uint16),
+        ("Version", ctypes.c_uint8),
+        ("Channel", ctypes.c_uint8),
+        ("Level", ctypes.c_uint8),
+        ("Opcode", ctypes.c_uint8),
+        ("Task", ctypes.c_uint16),
+        ("Keyword", ctypes.c_uint64),
+    ]
+
+
+class _EVENT_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("Size", ctypes.c_uint16),
+        ("HeaderType", ctypes.c_uint16),
+        ("Flags", ctypes.c_uint16),
+        ("EventProperty", ctypes.c_uint16),
+        ("ThreadId", ctypes.c_uint32),
+        ("ProcessId", ctypes.c_uint32),
+        ("TimeStamp", ctypes.c_int64),
+        ("ProviderId", _WIN32_GUID),
+        ("EventDescriptor", _EVENT_DESCRIPTOR),
+        ("KernelTime", ctypes.c_uint32),
+        ("UserTime", ctypes.c_uint32),
+        ("ActivityId", _WIN32_GUID),
+    ]
+
+
+class _ETW_BUFFER_CONTEXT(ctypes.Structure):
+    _fields_ = [
+        ("ProcessorNumber", ctypes.c_uint8),
+        ("Alignment", ctypes.c_uint8),
+        ("LoggerId", ctypes.c_uint16),
+    ]
+
+
+class _EVENT_RECORD(ctypes.Structure):
+    _fields_ = [
+        ("EventHeader", _EVENT_HEADER),
+        ("BufferContext", _ETW_BUFFER_CONTEXT),
+        ("ExtendedDataCount", ctypes.c_uint16),
+        ("UserDataLength", ctypes.c_uint16),
+        ("ExtendedData", ctypes.c_void_p),
+        ("UserData", ctypes.c_void_p),
+        ("UserContext", ctypes.c_void_p),
+    ]
+
+
+class _EVENT_TRACE_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("Size", ctypes.c_uint16),
+        ("HeaderType", ctypes.c_uint8),
+        ("MarkerFlags", ctypes.c_uint8),
+        ("Type", ctypes.c_uint8),
+        ("Level", ctypes.c_uint8),
+        ("Version", ctypes.c_uint16),
+        ("ThreadId", ctypes.c_uint32),
+        ("ProcessId", ctypes.c_uint32),
+        ("TimeStamp", ctypes.c_int64),
+        ("Guid", _WIN32_GUID),
+        ("KernelTime", ctypes.c_uint32),
+        ("UserTime", ctypes.c_uint32),
+    ]
+
+
+class _EVENT_TRACE(ctypes.Structure):
+    _fields_ = [
+        ("Header", _EVENT_TRACE_HEADER),
+        ("InstanceId", ctypes.c_uint32),
+        ("ParentInstanceId", ctypes.c_uint32),
+        ("ParentGuid", _WIN32_GUID),
+        ("MofData", ctypes.c_void_p),
+        ("MofLength", ctypes.c_uint32),
+        ("BufferContext", _ETW_BUFFER_CONTEXT),
+    ]
+
+
+class _SYSTEMTIME(ctypes.Structure):
+    _fields_ = [
+        ("wYear", ctypes.c_uint16),
+        ("wMonth", ctypes.c_uint16),
+        ("wDayOfWeek", ctypes.c_uint16),
+        ("wDay", ctypes.c_uint16),
+        ("wHour", ctypes.c_uint16),
+        ("wMinute", ctypes.c_uint16),
+        ("wSecond", ctypes.c_uint16),
+        ("wMilliseconds", ctypes.c_uint16),
+    ]
+
+
+class _TIME_ZONE_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("Bias", ctypes.c_int32),
+        ("StandardName", ctypes.c_uint16 * 32),
+        ("StandardDate", _SYSTEMTIME),
+        ("StandardBias", ctypes.c_int32),
+        ("DaylightName", ctypes.c_uint16 * 32),
+        ("DaylightDate", _SYSTEMTIME),
+        ("DaylightBias", ctypes.c_int32),
+    ]
+
+
+class _TRACE_LOGFILE_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("BufferSize", ctypes.c_uint32),
+        ("Version", ctypes.c_uint32),
+        ("ProviderVersion", ctypes.c_uint32),
+        ("NumberOfProcessors", ctypes.c_uint32),
+        ("EndTime", ctypes.c_int64),
+        ("TimerResolution", ctypes.c_uint32),
+        ("MaximumFileSize", ctypes.c_uint32),
+        ("LogFileMode", ctypes.c_uint32),
+        ("BuffersWritten", ctypes.c_uint32),
+        ("StartBuffers", ctypes.c_uint32),
+        ("PointerSize", ctypes.c_uint32),
+        ("EventsLost", ctypes.c_uint32),
+        ("CpuSpeedInMHz", ctypes.c_uint32),
+        ("LoggerName", ctypes.c_void_p),
+        ("LogFileName", ctypes.c_void_p),
+        ("TimeZone", _TIME_ZONE_INFORMATION),
+        ("BootTime", ctypes.c_int64),
+        ("PerfFreq", ctypes.c_int64),
+        ("StartTime", ctypes.c_int64),
+        ("ReservedFlags", ctypes.c_uint32),
+        ("BuffersRead", ctypes.c_uint32),
+    ]
+
+
+class _EVENT_TRACE_LOGFILEW(ctypes.Structure):
+    _fields_ = [
+        ("LogFileName", ctypes.c_wchar_p),
+        ("LoggerName", ctypes.c_wchar_p),
+        ("CurrentTime", ctypes.c_int64),
+        ("BuffersRead", ctypes.c_uint32),
+        ("ProcessTraceMode", ctypes.c_uint32),
+        ("CurrentEvent", _EVENT_TRACE),
+        ("LogfileHeader", _TRACE_LOGFILE_HEADER),
+        ("BufferCallback", ctypes.c_void_p),
+        ("BufferSize", ctypes.c_uint32),
+        ("Filled", ctypes.c_uint32),
+        ("EventsLost", ctypes.c_uint32),
+        ("EventRecordCallback", ctypes.c_void_p),
+        ("IsKernelTrace", ctypes.c_uint32),
+        ("Context", ctypes.c_void_p),
     ]
 
 
@@ -3293,9 +3535,7 @@ def compute_fps_metrics(fps_samples: list) -> dict:
 
 
 def is_hud_only_dirty_rects(dirty_rects: list, hud_rect: tuple, pad: int = 8) -> bool:
-    """Return True if every dirty rectangle lies strictly inside our own FPS HUD bounding box.
-    Prevents our own 2 Hz HUD repaint from being miscounted as a '2 FPS' game frame!
-    """
+    """Return True if every dirty rectangle lies strictly inside our own FPS HUD bounding box."""
     if not dirty_rects or not hud_rect or len(hud_rect) < 4:
         return False
     hx1, hy1, hx2, hy2 = int(hud_rect[0]) - pad, int(hud_rect[1]) - pad, int(hud_rect[2]) + pad, int(hud_rect[3]) + pad
@@ -3310,8 +3550,10 @@ def is_hud_only_dirty_rects(dirty_rects: list, hud_rect: tuple, pad: int = 8) ->
     return True
 
 
-def compute_windowed_fps_and_frametime(events: list, now_ts: float, window_sec: float = 1.0) -> dict:
-    """Compute accurate FPS and frametime (ms) from rolling (timestamp_sec, accumulated_frames) events."""
+def compute_windowed_fps_and_frametime(events, now_ts: float, window_sec: float = 1.0) -> dict:
+    """Compute unlimited FPS and frametime (ms) from rolling (timestamp_sec, accumulated_frames) events.
+    No artificial 100 or 999 FPS cap: accurately reports any framerate the game produces.
+    """
     win = max(0.25, float(window_sec))
     cutoff = float(now_ts) - win
     recent = [(float(t), max(1, int(c))) for t, c in (events or ()) if float(t) >= cutoff]
@@ -3321,9 +3563,8 @@ def compute_windowed_fps_and_frametime(events: list, now_ts: float, window_sec: 
     if (float(now_ts) - last_t) > 1.15:
         return {"fps": 0.0, "frametime_ms": 0.0, "active": False}
     if len(recent) == 1:
-        # Single isolated frame inside window -> wait for next frame or estimate conservatively
         if recent[0][1] > 1:
-            fps = min(999.0, recent[0][1] / max(0.05, float(now_ts) - cutoff))
+            fps = recent[0][1] / max(0.05, float(now_ts) - cutoff)
             return {"fps": round(fps, 1), "frametime_ms": round(1000.0 / fps, 1), "active": True}
         return {"fps": 0.0, "frametime_ms": 0.0, "active": False}
 
@@ -3331,20 +3572,57 @@ def compute_windowed_fps_and_frametime(events: list, now_ts: float, window_sec: 
     t_last = recent[-1][0]
     frames_after_first = sum(c for _, c in recent[1:])
     span = t_last - t_first
-    # Smoothly decay if frames stopped arriving for > 0.25s
     if (float(now_ts) - t_last) > 0.25:
         span = max(span, float(now_ts) - t_first)
-    if span <= 0.0005:
+    if span <= 0.0001:
         return {"fps": 0.0, "frametime_ms": 0.0, "active": False}
-    fps = min(999.0, max(0.0, frames_after_first / span))
+    fps = max(0.0, frames_after_first / span)
     ft_ms = (1000.0 / fps) if fps > 0.1 else 0.0
     return {"fps": round(fps, 1), "frametime_ms": round(ft_ms, 1), "active": fps >= 1.0}
 
 
-def aggregate_gpu_engine_utilization(items: list) -> float:
-    """Aggregate Windows PDH GPU Engine counter rows using Windows Task Manager's exact max-engine formula.
-    Each item is (instance_name, utilization_pct). Sums per (adapter_luid, engtype) and returns the max (0..100).
+def select_etw_present_events(pid_buckets: dict, preferred_pids: tuple, ignore_pids: set, now_ts: float, window_sec: float = 1.0) -> tuple:
+    """Select the best non-double-counted ETW present event stream from {pid: {'api': deque, 'krnl': deque}}.
+    - Prefers DXGI/D3D9 ('api') events over DxgKrnl ('krnl') for any PID to guarantee zero double-counting.
+    - Checks preferred_pids (tracked game PID, foreground window PID) first, then highest-activity active game PID.
+    Returns (chosen_pid, list_of_(ts, 1)).
     """
+    cutoff = float(now_ts) - max(0.25, float(window_sec))
+    ignored = set(ignore_pids or ())
+
+    def _pick_stream(pid_val: int):
+        b = pid_buckets.get(pid_val)
+        if not b:
+            return []
+        api_ev = [t for t in b.get("api", ()) if t >= cutoff]
+        if len(api_ev) >= 2:
+            return [(t, 1) for t in api_ev]
+        krnl_ev = [t for t in b.get("krnl", ()) if t >= cutoff]
+        if len(krnl_ev) >= 2:
+            return [(t, 1) for t in krnl_ev]
+        return []
+
+    for pref in (preferred_pids or ()):
+        p_int = int(pref or 0)
+        if p_int > 0 and p_int not in ignored:
+            stream = _pick_stream(p_int)
+            if stream:
+                return p_int, stream
+
+    best_pid = 0
+    best_stream = []
+    for pid_val in list(pid_buckets.keys()):
+        if pid_val <= 4 or pid_val in ignored:
+            continue
+        stream = _pick_stream(pid_val)
+        if len(stream) > len(best_stream):
+            best_pid = pid_val
+            best_stream = stream
+    return best_pid, best_stream
+
+
+def aggregate_gpu_engine_utilization(items: list) -> float:
+    """Aggregate Windows PDH GPU Engine counter rows using Windows Task Manager's exact max-engine formula."""
     buckets = {}
     for inst_name, raw_val in (items or ()):
         try:
@@ -3407,14 +3685,16 @@ def _read_win32_system_times():
     return None
 
 
-def _get_win32_foreground_monitor_info():
-    """Return (hwnd, hmonitor, (left, top, width, height)) for the currently focused Windows window."""
+def _get_win32_foreground_info():
+    """Return (hwnd, fg_pid, hmonitor, (left, top, width, height)) for the focused Windows window."""
     if sys.platform != "win32":
-        return 0, 0, None
+        return 0, 0, 0, None
     try:
         u32 = ctypes.windll.user32
         u32.GetForegroundWindow.argtypes = []
         u32.GetForegroundWindow.restype = ctypes.c_void_p
+        u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
         u32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         u32.MonitorFromWindow.restype = ctypes.c_void_p
         u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_MONITORINFO)]
@@ -3422,18 +3702,67 @@ def _get_win32_foreground_monitor_info():
 
         fg = u32.GetForegroundWindow()
         if not fg:
-            return 0, 0, None
-        hmon = u32.MonitorFromWindow(fg, 2)  # MONITOR_DEFAULTTONEAREST = 2
+            return 0, 0, 0, None
+        pid_val = ctypes.c_uint32(0)
+        u32.GetWindowThreadProcessId(fg, ctypes.byref(pid_val))
+        hmon = u32.MonitorFromWindow(fg, 2)
         if not hmon:
-            return int(fg), 0, None
+            return int(fg), int(pid_val.value), 0, None
         mi = _WIN32_MONITORINFO()
         mi.cbSize = ctypes.sizeof(_WIN32_MONITORINFO)
         if u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
             rc = mi.rcMonitor
-            return int(fg), int(hmon), (int(rc.left), int(rc.top), int(rc.right - rc.left), int(rc.bottom - rc.top))
-        return int(fg), int(hmon), None
+            return int(fg), int(pid_val.value), int(hmon), (int(rc.left), int(rc.top), int(rc.right - rc.left), int(rc.bottom - rc.top))
+        return int(fg), int(pid_val.value), int(hmon), None
     except Exception:
-        return 0, 0, None
+        return 0, 0, 0, None
+
+
+def is_win32_etw_permitted() -> bool:
+    """Quick check whether the current process is Admin or a member of Windows Performance Log Users (S-1-5-32-559)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            return True
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["whoami", "/groups"],
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=3,
+        )
+        return "S-1-5-32-559" in out
+    except Exception:
+        return False
+
+
+def unlock_unlimited_fps_perf_group() -> tuple:
+    """One-time Windows permission helper (same as Xbox Game Bar): adds the current user to
+    Windows' built-in Performance Log Users group (SID S-1-5-32-559, locale-independent) so ETW
+    unlimited FPS works without ever needing to run GamesBai Launcher as Administrator.
+    """
+    if sys.platform != "win32":
+        return False, "Only available on Windows."
+    try:
+        ps_cmd = (
+            "$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-559'); "
+            "$grp = $sid.Translate([System.Security.Principal.NTAccount]).Value.Split('\\')[-1]; "
+            "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; "
+            "Add-LocalGroupMember -Group $grp -Member $me -ErrorAction SilentlyContinue"
+        )
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", "powershell.exe",
+            f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"',
+            None, 0,
+        )
+        if int(rc) > 32:
+            return True, "Permission requested — sign out and back in once (or restart PC) to activate unlimited ETW FPS."
+        return False, "Elevation was cancelled."
+    except Exception as exc:
+        return False, f"Could not update group permissions: {exc}"
 
 
 def _com_vtable_fn(obj_ptr: int, slot: int, restype, *argtypes):
@@ -3454,23 +3783,257 @@ def _com_release(ptr_val):
         pass
 
 
-class _Win32DxgiFpsCounter:
-    """Anti-cheat-safe, zero-Admin, zero-pixel-copy DXGI 1.2 Desktop Duplication frame counter.
-    Counts real GPU presents on the active game monitor while ignoring our own HUD repaints.
-    Uses 0% CPU and holds 0 COM objects when stopped.
+class _Win32EtwFpsCounter:
+    """Pure-Python, anti-cheat-safe Windows ETW Present frame counter (DirectX 9/10/11/12, OpenGL, Vulkan).
+    Measures true UNLIMITED game FPS directly from game Present calls — completely independent of monitor Hz!
+    Requires Admin OR Windows 'Performance Log Users' group membership; fails cleanly on ERROR_ACCESS_DENIED (5)
+    so LivePerfMonitor can fall back to DXGI Desktop Duplication automatically.
     """
-    _IID_IDXGIFactory1 = "770aae78-f26f-4dba-a829-253c83d1b387"
-    _IID_IDXGIOutput1 = "00cddea8-939b-4b83-a340-a685226666cc"
-    _DXGI_ERROR_WAIT_TIMEOUT = -2005270489   # 0x887A0027 signed 32-bit
-    _DXGI_ERROR_NOT_FOUND = -2005270526      # 0x887A0002 signed 32-bit
+    _WNODE_FLAG_TRACED_GUID = 0x00020000
+    _EVENT_TRACE_REAL_TIME_MODE = 0x00000100
+    _EVENT_TRACE_USE_PAGED_MEMORY = 0x01000000
+    _EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1
+    _EVENT_TRACE_CONTROL_STOP = 1
+    _PROCESS_TRACE_MODE_REAL_TIME = 0x00000100
+    _PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000
+    _INVALID_PROCESSTRACE_HANDLE = 0xFFFFFFFFFFFFFFFF
 
     def __init__(self):
         self._lock = threading.Lock()
         self._stop_ev = threading.Event()
         self._thread = None
-        self._events = []
+        self._session_handle = ctypes.c_uint64(0)
+        self._trace_handle = ctypes.c_uint64(self._INVALID_PROCESSTRACE_HANDLE)
+        self._cb_ref = None
+        self._pid_buckets = {}
+        self._active = False
+        self._access_denied = False
+        self._self_pid = os.getpid()
+        self._dwm_pids = set()
+        self._preferred_pids = ()
+        self._dxgi_key = _WIN32_GUID.from_uuid(_ETW_GUID_DXGI).key_tuple()
+        self._d3d9_key = _WIN32_GUID.from_uuid(_ETW_GUID_D3D9).key_tuple()
+        self._dxgkrnl_key = _WIN32_GUID.from_uuid(_ETW_GUID_DXGKRNL).key_tuple()
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    @property
+    def access_denied(self) -> bool:
+        return self._access_denied
+
+    def set_preferred_pids(self, pids: tuple):
+        with self._lock:
+            self._preferred_pids = tuple(int(p) for p in (pids or ()) if p and int(p) > 0)
+
+    def _make_props_buffer(self):
+        name_bytes = (_ETW_SESSION_NAME + "\0").encode("utf-16-le")
+        props_sz = ctypes.sizeof(_EVENT_TRACE_PROPERTIES)
+        total_sz = props_sz + len(name_bytes) + 64
+        buf = ctypes.create_string_buffer(total_sz)
+        props = ctypes.cast(buf, ctypes.POINTER(_EVENT_TRACE_PROPERTIES)).contents
+        props.Wnode.BufferSize = total_sz
+        props.Wnode.Flags = self._WNODE_FLAG_TRACED_GUID
+        props.Wnode.ClientContext = 1  # QPC
+        props.BufferSize = 64          # Lightweight 64 KB buffers
+        props.MinimumBuffers = 2
+        props.MaximumBuffers = 8
+        props.FlushTimer = 1
+        props.LogFileMode = self._EVENT_TRACE_REAL_TIME_MODE | self._EVENT_TRACE_USE_PAGED_MEMORY
+        props.LoggerNameOffset = props_sz
+        ctypes.memmove(ctypes.addressof(buf) + props_sz, name_bytes, len(name_bytes))
+        return buf, props
+
+    def _stop_named_session(self, adv):
+        try:
+            buf, _ = self._make_props_buffer()
+            adv.ControlTraceW(ctypes.c_uint64(0), _ETW_SESSION_NAME, buf, self._EVENT_TRACE_CONTROL_STOP)
+        except Exception:
+            pass
+
+    def start(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        with self._lock:
+            if self._active and self._thread is not None and self._thread.is_alive():
+                return True
+            self._stop_ev.clear()
+            self._pid_buckets.clear()
+            self._access_denied = False
+            self._dwm_pids = set(_win32_find_pids_by_name("dwm.exe"))
+
+        try:
+            adv = ctypes.windll.advapi32
+            adv.StartTraceW.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_wchar_p, ctypes.c_void_p]
+            adv.StartTraceW.restype = ctypes.c_uint32
+            adv.ControlTraceW.argtypes = [ctypes.c_uint64, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+            adv.ControlTraceW.restype = ctypes.c_uint32
+            adv.EnableTraceEx2.argtypes = [
+                ctypes.c_uint64, ctypes.POINTER(_WIN32_GUID), ctypes.c_uint32, ctypes.c_uint8,
+                ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_void_p,
+            ]
+            adv.EnableTraceEx2.restype = ctypes.c_uint32
+            adv.OpenTraceW.argtypes = [ctypes.POINTER(_EVENT_TRACE_LOGFILEW)]
+            adv.OpenTraceW.restype = ctypes.c_uint64
+            adv.ProcessTrace.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+            adv.ProcessTrace.restype = ctypes.c_uint32
+            adv.CloseTrace.argtypes = [ctypes.c_uint64]
+            adv.CloseTrace.restype = ctypes.c_uint32
+
+            # Clean up any orphaned session from a previous crash
+            self._stop_named_session(adv)
+
+            buf, _ = self._make_props_buffer()
+            h_sess = ctypes.c_uint64(0)
+            rc = adv.StartTraceW(ctypes.byref(h_sess), _ETW_SESSION_NAME, buf)
+            if rc == 5:  # ERROR_ACCESS_DENIED
+                self._access_denied = True
+                return False
+            if rc != 0:
+                return False
+
+            self._session_handle = h_sess
+            enabled_any = False
+            providers = (
+                (_ETW_GUID_DXGI, 4, 0xFFFFFFFFFFFFFFFF),     # Information level, all DXGI
+                (_ETW_GUID_D3D9, 4, 0xFFFFFFFFFFFFFFFF),     # Information level, all D3D9
+                (_ETW_GUID_DXGKRNL, 4, 0x0000000000000001),  # Base keyword (Present_Info only -> ultra-low overhead)
+            )
+            for g_str, lvl, kw in providers:
+                g = _WIN32_GUID.from_uuid(g_str)
+                erc = adv.EnableTraceEx2(
+                    h_sess, ctypes.byref(g), self._EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    lvl, kw, 0, 0, None,
+                )
+                if erc == 0:
+                    enabled_any = True
+
+            if not enabled_any:
+                self._stop_named_session(adv)
+                self._session_handle = ctypes.c_uint64(0)
+                return False
+
+            dxgi_k = self._dxgi_key
+            d3d9_k = self._d3d9_key
+            dxgkrnl_k = self._dxgkrnl_key
+            self_pid = self._self_pid
+
+            @ctypes.WINFUNCTYPE(None, ctypes.POINTER(_EVENT_RECORD))
+            def _on_event(rec_ptr):
+                if not rec_ptr:
+                    return
+                hdr = rec_ptr.contents.EventHeader
+                pid = int(hdr.ProcessId)
+                if pid <= 4 or pid == self_pid:
+                    return
+                eid = int(hdr.EventDescriptor.Id)
+                pk = hdr.ProviderId.key_tuple()
+                kind = None
+                if pk == dxgi_k:
+                    if eid in _ETW_DXGI_PRESENT_IDS:
+                        kind = "api"
+                elif pk == d3d9_k:
+                    if eid in _ETW_D3D9_PRESENT_IDS:
+                        kind = "api"
+                elif pk == dxgkrnl_k:
+                    if eid in _ETW_DXGKRNL_PRESENT_IDS:
+                        kind = "krnl"
+                if kind is None:
+                    return
+                now = time.perf_counter()
+                with self._lock:
+                    b = self._pid_buckets.get(pid)
+                    if b is None:
+                        if len(self._pid_buckets) > 48:
+                            # Prune stale PIDs with no recent events
+                            cut = now - 2.0
+                            for old_p in [k for k, v in self._pid_buckets.items() if (not v["api"] or v["api"][-1] < cut) and (not v["krnl"] or v["krnl"][-1] < cut)]:
+                                self._pid_buckets.pop(old_p, None)
+                        b = {"api": deque(maxlen=4096), "krnl": deque(maxlen=4096)}
+                        self._pid_buckets[pid] = b
+                    b[kind].append(now)
+
+            self._cb_ref = _on_event
+            logfile = _EVENT_TRACE_LOGFILEW()
+            logfile.LoggerName = _ETW_SESSION_NAME
+            logfile.ProcessTraceMode = self._PROCESS_TRACE_MODE_REAL_TIME | self._PROCESS_TRACE_MODE_EVENT_RECORD
+            logfile.EventRecordCallback = ctypes.cast(_on_event, ctypes.c_void_p).value
+
+            h_tr = adv.OpenTraceW(ctypes.byref(logfile))
+            if h_tr == self._INVALID_PROCESSTRACE_HANDLE:
+                self._stop_named_session(adv)
+                self._session_handle = ctypes.c_uint64(0)
+                self._cb_ref = None
+                return False
+
+            self._trace_handle = ctypes.c_uint64(h_tr)
+            self._active = True
+
+            def _runner():
+                try:
+                    arr = (ctypes.c_uint64 * 1)(h_tr)
+                    adv.ProcessTrace(arr, 1, None, None)
+                except Exception:
+                    pass
+                finally:
+                    self._active = False
+
+            self._thread = threading.Thread(target=_runner, name="GamesBai_ETW_FPS", daemon=True)
+            self._thread.start()
+            return True
+        except Exception:
+            self.stop()
+            return False
+
+    def stop(self):
+        self._stop_ev.set()
+        self._active = False
+        if sys.platform == "win32":
+            try:
+                adv = ctypes.windll.advapi32
+                if self._session_handle.value:
+                    self._stop_named_session(adv)
+                    self._session_handle = ctypes.c_uint64(0)
+                if self._trace_handle.value != self._INVALID_PROCESSTRACE_HANDLE:
+                    adv.CloseTrace(self._trace_handle)
+                    self._trace_handle = ctypes.c_uint64(self._INVALID_PROCESSTRACE_HANDLE)
+            except Exception:
+                pass
+        th = self._thread
+        self._thread = None
+        if th is not None and th.is_alive():
+            th.join(timeout=0.5)
+        with self._lock:
+            self._pid_buckets.clear()
+        self._cb_ref = None
+
+    def get_metrics(self) -> dict:
+        now = time.perf_counter()
+        with self._lock:
+            pref = self._preferred_pids
+            ignored = self._dwm_pids | {self._self_pid}
+            _, events = select_etw_present_events(self._pid_buckets, pref, ignored, now, window_sec=1.0)
+        m = compute_windowed_fps_and_frametime(events, now, window_sec=1.0)
+        m["source"] = "etw"
+        return m
+
+
+class _Win32DxgiFpsCounter:
+    """Zero-Admin, zero-pixel-copy DXGI 1.2 Desktop Duplication fallback frame counter.
+    Automatically used if Windows ETW permissions aren't unlocked yet.
+    """
+    _IID_IDXGIFactory1 = "770aae78-f26f-4dba-a829-253c83d1b387"
+    _IID_IDXGIOutput1 = "00cddea8-939b-4b83-a340-a685226666cc"
+    _DXGI_ERROR_WAIT_TIMEOUT = -2005270489   # 0x887A0027 signed 32-bit
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop_ev = threading.Event()
+        self._thread = None
+        self._events = deque(maxlen=1024)
         self._target_hmon = 0
-        self._hud_rect_abs = None  # (x1, y1, x2, y2) in virtual desktop px
+        self._hud_rect_abs = None
         self._dxgi_ok = False
 
     def set_context(self, target_hmon: int = 0, hud_rect_abs: tuple = None):
@@ -3494,7 +4057,6 @@ class _Win32DxgiFpsCounter:
 
     def stop(self):
         self._stop_ev.set()
-        th = None
         with self._lock:
             th = self._thread
             self._thread = None
@@ -3505,19 +4067,18 @@ class _Win32DxgiFpsCounter:
 
     def get_metrics(self) -> dict:
         now = time.perf_counter()
+        cutoff = now - 1.5
         with self._lock:
-            # Prune events older than 1.5s
-            cutoff = now - 1.5
-            if self._events and self._events[0][0] < cutoff:
-                self._events = [e for e in self._events if e[0] >= cutoff]
+            while self._events and self._events[0][0] < cutoff:
+                self._events.popleft()
             snap = list(self._events)
             ok = self._dxgi_ok
         m = compute_windowed_fps_and_frametime(snap, now, window_sec=1.0)
         m["dxgi_ok"] = ok
+        m["source"] = "dxgi"
         return m
 
     def _open_duplicator(self, want_hmon: int):
-        """Return (dupl_ptr, device_ptr, ctx_ptr, mon_origin_xy, matched_hmon) or None."""
         dxgi = ctypes.windll.dxgi
         d3d11 = ctypes.windll.d3d11
         dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(_WIN32_GUID), ctypes.POINTER(ctypes.c_void_p)]
@@ -3546,8 +4107,7 @@ class _Win32DxgiFpsCounter:
             a_idx = 0
             while a_idx < 16:
                 adp = ctypes.c_void_p(0)
-                hr_a = enum_adapters(fac, a_idx, ctypes.byref(adp))
-                if hr_a != 0 or not adp.value:
+                if enum_adapters(fac, a_idx, ctypes.byref(adp)) != 0 or not adp.value:
                     break
                 a_idx += 1
                 used_adp = False
@@ -3555,8 +4115,7 @@ class _Win32DxgiFpsCounter:
                 o_idx = 0
                 while o_idx < 16:
                     outp = ctypes.c_void_p(0)
-                    hr_o = enum_outputs(adp, o_idx, ctypes.byref(outp))
-                    if hr_o != 0 or not outp.value:
+                    if enum_outputs(adp, o_idx, ctypes.byref(outp)) != 0 or not outp.value:
                         break
                     o_idx += 1
                     desc = _WIN32_DXGI_OUTPUT_DESC()
@@ -3565,10 +4124,7 @@ class _Win32DxgiFpsCounter:
                         hmon_i = int(desc.Monitor or 0)
                         org = (int(desc.DesktopCoordinates.left), int(desc.DesktopCoordinates.top))
                         if want_hmon and hmon_i == want_hmon:
-                            chosen_adapter = adp.value
-                            chosen_output = outp.value
-                            chosen_origin = org
-                            chosen_hmon = hmon_i
+                            chosen_adapter, chosen_output, chosen_origin, chosen_hmon = adp.value, outp.value, org, hmon_i
                             used_adp = True
                             break
                         if fallback is None:
@@ -3593,11 +4149,10 @@ class _Win32DxgiFpsCounter:
             dev = ctypes.c_void_p(0)
             ctx = ctypes.c_void_p(0)
             feat = ctypes.c_uint32(0)
-            hr_dev = d3d11.D3D11CreateDevice(
+            if d3d11.D3D11CreateDevice(
                 ctypes.c_void_p(chosen_adapter), 0, None, 0, None, 0, 7,
                 ctypes.byref(dev), ctypes.byref(feat), ctypes.byref(ctx),
-            )
-            if hr_dev != 0 or not dev.value:
+            ) != 0 or not dev.value:
                 _com_release(chosen_output)
                 _com_release(chosen_adapter)
                 return None
@@ -3666,14 +4221,14 @@ class _Win32DxgiFpsCounter:
                         cur_target = self._target_hmon
                         hud_abs = self._hud_rect_abs
                     if cur_target and active_hmon and cur_target != active_hmon:
-                        break  # Game moved to another monitor -> re-attach cleanly
+                        break
 
                     res_ptr.value = 0
                     hr = acquire(ctypes.c_void_p(dupl_ptr), 80, ctypes.byref(finfo), ctypes.byref(res_ptr))
                     if hr == self._DXGI_ERROR_WAIT_TIMEOUT:
                         continue
                     if hr != 0:
-                        break  # DXGI_ERROR_ACCESS_LOST / mode switch -> recreate cleanly
+                        break
 
                     if res_ptr.value:
                         _com_release(res_ptr.value)
@@ -3698,8 +4253,6 @@ class _Win32DxgiFpsCounter:
                         now = time.perf_counter()
                         with self._lock:
                             self._events.append((now, int(finfo.AccumulatedFrames)))
-                            if len(self._events) > 600:
-                                self._events = self._events[-400:]
             except Exception:
                 pass
             finally:
@@ -3712,10 +4265,7 @@ class _Win32DxgiFpsCounter:
 
 
 class _Win32GpuPdhReader:
-    """Locale-independent Windows Task Manager GPU Utilization reader via pdh.dll (zero Admin needed).
-    Queries all GPU engines (3D, HighPriority3D, Graphics, Compute, Copy, VideoDecode) and auto-refreshes
-    wildcard instances every 4s so newly launched games are always captured accurately.
-    """
+    """Locale-independent Windows Task Manager GPU Utilization reader via pdh.dll (zero Admin needed)."""
     def __init__(self):
         self._pdh = None
         self._query = None
@@ -3769,12 +4319,10 @@ class _Win32GpuPdhReader:
             return False
 
     def read_pct(self):
-        """Return Windows Task Manager-equivalent GPU utilization (0..100) or None if unavailable."""
         if sys.platform != "win32":
             return None
         now_m = time.monotonic()
-        # Periodically refresh wildcard instances so newly spawned games appear immediately
-        if self._ready and (now_m - self._opened_at) >= 4.0:
+        if self._ready and (now_m - self._opened_at) >= 8.0:
             self.close()
         if not self._ready and not self.open():
             return None
@@ -3832,76 +4380,97 @@ class _Win32GpuPdhReader:
 
 
 class LivePerfMonitor:
-    """Lightweight Windows FPS, Frametime, CPU, GPU, and RAM sampler (zero overhead when stopped)."""
-    def __init__(self, history_len: int = 36):
-        self._history_len = max(12, int(history_len))
+    """Ultra-light Windows FPS & telemetry sampler (zero overhead when stopped).
+    - Primary FPS source: Windows ETW (unlimited real game FPS above monitor Hz, DX9-12/OpenGL/Vulkan).
+    - Fallback FPS source: DXGI 1.2 Desktop Duplication (zero-Admin fallback when ETW isn't unlocked).
+    - GPU/CPU/RAM polling is automatically skipped when show_stats=False for minimal CPU overhead.
+    """
+    def __init__(self, collect_stats: bool = True):
+        self._collect_stats = bool(collect_stats)
         self._prev_cpu = None
         self._gpu_pdh = _Win32GpuPdhReader()
+        self._etw = _Win32EtwFpsCounter()
         self._dxgi = _Win32DxgiFpsCounter()
-        self.fps_history = []
-        self.ft_history = []
+        self._mode = "idle"
 
-    def set_hud_context(self, target_hmon: int = 0, hud_rect_abs: tuple = None):
+    def set_collect_stats(self, enable: bool):
+        val = bool(enable)
+        if val != self._collect_stats:
+            self._collect_stats = val
+            if not val:
+                self._gpu_pdh.close()
+                self._prev_cpu = None
+            elif self._mode != "idle" and sys.platform == "win32":
+                self._prev_cpu = _read_win32_system_times()
+                self._gpu_pdh.open()
+
+    def set_hud_context(self, target_hmon: int = 0, hud_rect_abs: tuple = None, preferred_pids: tuple = ()):
+        self._etw.set_preferred_pids(preferred_pids)
         self._dxgi.set_context(target_hmon=target_hmon, hud_rect_abs=hud_rect_abs)
 
     def reset(self):
-        self._prev_cpu = _read_win32_system_times()
-        self.fps_history.clear()
-        self.ft_history.clear()
+        self.stop()
+        if self._collect_stats:
+            self._prev_cpu = _read_win32_system_times()
         if sys.platform == "win32":
-            self._gpu_pdh.close()
-            self._gpu_pdh.open()
-            self._dxgi.start()
+            if self._collect_stats:
+                self._gpu_pdh.open()
+            if self._etw.start():
+                self._mode = "etw"
+            else:
+                self._dxgi.start()
+                self._mode = "dxgi"
+        else:
+            self._mode = "noop"
 
     def stop(self):
+        self._etw.stop()
         self._dxgi.stop()
         self._gpu_pdh.close()
         self._prev_cpu = None
+        self._mode = "idle"
 
     def sample(self) -> dict:
-        # 1) CPU %
-        cur_cpu = _read_win32_system_times()
-        cpu_pct = compute_cpu_usage_pct(self._prev_cpu, cur_cpu) if (self._prev_cpu and cur_cpu) else 0.0
-        self._prev_cpu = cur_cpu
+        cpu_pct = 0.0
+        gpu_pct = None
+        used_gb = 0.0
+        tot_gb = 0.0
+        ram_pct = 0
 
-        # 2) RAM GB & %
-        mem = get_windows_memory_status()
-        if mem.get("ok") and mem.get("total_bytes", 0) > 0:
-            tot_gb = mem["total_bytes"] / (1024.0 ** 3)
-            used_gb = max(0.0, (mem["total_bytes"] - mem["avail_bytes"]) / (1024.0 ** 3))
-            ram_pct = int(mem.get("used_pct", 0))
+        if self._collect_stats:
+            cur_cpu = _read_win32_system_times()
+            cpu_pct = compute_cpu_usage_pct(self._prev_cpu, cur_cpu) if (self._prev_cpu and cur_cpu) else 0.0
+            self._prev_cpu = cur_cpu
+
+            mem = get_windows_memory_status()
+            if mem.get("ok") and mem.get("total_bytes", 0) > 0:
+                tot_gb = mem["total_bytes"] / (1024.0 ** 3)
+                used_gb = max(0.0, (mem["total_bytes"] - mem["avail_bytes"]) / (1024.0 ** 3))
+                ram_pct = int(mem.get("used_pct", 0))
+
+            gpu_pct = self._gpu_pdh.read_pct() if sys.platform == "win32" else None
+
+        if self._mode == "etw" and self._etw.active:
+            dm = self._etw.get_metrics()
+        elif self._mode == "dxgi":
+            dm = self._dxgi.get_metrics()
         else:
-            tot_gb, used_gb, ram_pct = 0.0, 0.0, 0
+            dm = {"fps": 0.0, "frametime_ms": 0.0, "active": False, "source": self._mode}
 
-        # 3) GPU % (Task Manager multi-engine max)
-        gpu_pct = self._gpu_pdh.read_pct() if sys.platform == "win32" else None
-
-        # 4) True DXGI 1.2 Presented Frame Rate & Frametime (ms)
-        dm = self._dxgi.get_metrics()
-        fps_val = float(dm.get("fps", 0.0))
-        ft_val = float(dm.get("frametime_ms", 0.0))
         active = bool(dm.get("active", False))
+        fps_val = float(dm.get("fps", 0.0)) if active else 0.0
+        ft_val = float(dm.get("frametime_ms", 0.0)) if active else 0.0
 
-        if active and fps_val > 0.1:
-            self.fps_history.append(fps_val)
-            if len(self.fps_history) > self._history_len:
-                self.fps_history = self.fps_history[-self._history_len:]
-            self.ft_history.append(min(100.0, ft_val))
-            if len(self.ft_history) > self._history_len:
-                self.ft_history = self.ft_history[-self._history_len:]
-
-        metrics = compute_fps_metrics(self.fps_history) if active else {"fps": 0.0, "low_1pct": 0.0, "frametime_ms": 0.0}
         return {
-            "fps": fps_val if active else 0.0,
-            "low_1pct": metrics["low_1pct"] if active else 0.0,
-            "frametime_ms": ft_val if active else 0.0,
+            "fps": fps_val,
+            "frametime_ms": ft_val,
             "fps_active": active,
+            "fps_source": dm.get("source", self._mode),
             "cpu_pct": round(cpu_pct, 0),
             "gpu_pct": round(gpu_pct, 0) if gpu_pct is not None else None,
             "ram_used_gb": round(used_gb, 1),
             "ram_total_gb": round(tot_gb, 1),
             "ram_pct": ram_pct,
-            "ft_history": list(self.ft_history),
         }
 
 
@@ -6713,7 +7282,7 @@ if HAS_PYSIDE6:
             Qt.TransformationMode.SmoothTransformation,
         )
         res = to_grayscale(scaled) if is_missing else scaled
-        if len(_TILE_COVER_CACHE) >= 128:
+        if len(_TILE_COVER_CACHE) >= 24:
             _TILE_COVER_CACHE.pop(next(iter(_TILE_COVER_CACHE)))
         _TILE_COVER_CACHE[key] = res
         return res
@@ -6771,21 +7340,24 @@ if HAS_PYSIDE6:
 
         if raw_pm is None:
             if cache_key is not None:
-                if len(_TILE_ICON_CACHE) >= 128:
+                if len(_TILE_ICON_CACHE) >= 96:
                     _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
                 _TILE_ICON_CACHE[cache_key] = (None, None)
             return None, None
-        # Keep crisp native resolution up to 256px (never blurry-upscale smaller icons)
-        if raw_pm.width() > 256 or raw_pm.height() > 256:
-            ic_large = raw_pm.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        # Keep crisp 128px max resolution (plenty for 82px tiles @ 150% DPI, 4x less RAM than 256px)
+        if raw_pm.width() > 128 or raw_pm.height() > 128:
+            ic_large = raw_pm.scaled(128, 128, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         else:
             ic_large = raw_pm
-        if raw_pm.width() > 64 or raw_pm.height() > 64:
-            ic_badge = raw_pm.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        if has_cover:
+            ic_badge = (
+                raw_pm.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                if (raw_pm.width() > 48 or raw_pm.height() > 48) else raw_pm
+            )
         else:
-            ic_badge = raw_pm
+            ic_badge = None
         pair = (ic_large, ic_badge)
-        if len(_TILE_ICON_CACHE) >= 128:
+        if len(_TILE_ICON_CACHE) >= 96:
             _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
         _TILE_ICON_CACHE[cache_key] = pair
         return pair
@@ -7203,29 +7775,31 @@ if HAS_PYSIDE6:
             pass
 
         def _get_cached_bg(self, w: int, h: int) -> QPixmap:
-            key = (w, h, self.bg_color, self.glow_color, self.backdrop_translucent)
+            bw = max(1, w // 2)
+            bh = max(1, h // 2)
+            key = (bw, bh, self.bg_color, self.glow_color, self.backdrop_translucent)
             if self._bg_cache_key == key and self._bg_cache_pm is not None:
                 return self._bg_cache_pm
 
-            pm = QPixmap(max(1, w), max(1, h))
+            pm = QPixmap(bw, bh)
             pm.fill(Qt.GlobalColor.transparent)
             bp = QPainter(pm)
 
             bg_c = QColor(self.bg_color)
             if self.backdrop_translucent:
                 bg_c.setAlpha(212)
-            bp.fillRect(0, 0, w, h, bg_c)
+            bp.fillRect(0, 0, bw, bh, bg_c)
 
             gc = QColor(self.glow_color)
-            g1 = QRadialGradient(QPointF(w * 0.35, h * 0.16), max(w, h) * 0.58)
+            g1 = QRadialGradient(QPointF(bw * 0.35, bh * 0.16), max(bw, bh) * 0.58)
             g1.setColorAt(0.0, QColor(gc.red(), gc.green(), gc.blue(), 46))
             g1.setColorAt(1.0, QColor(0, 0, 0, 0))
-            bp.fillRect(0, 0, w, h, QBrush(g1))
+            bp.fillRect(0, 0, bw, bh, QBrush(g1))
 
-            g2 = QRadialGradient(QPointF(w * 0.86, h * 0.86), max(w, h) * 0.48)
+            g2 = QRadialGradient(QPointF(bw * 0.86, bh * 0.86), max(bw, bh) * 0.48)
             g2.setColorAt(0.0, QColor(20, 184, 166, 20))
             g2.setColorAt(1.0, QColor(0, 0, 0, 0))
-            bp.fillRect(0, 0, w, h, QBrush(g2))
+            bp.fillRect(0, 0, bw, bh, QBrush(g2))
             bp.end()
 
             self._bg_cache_key = key
@@ -7237,7 +7811,8 @@ if HAS_PYSIDE6:
             if w <= 0 or h <= 0:
                 return
             p = QPainter(self)
-            p.drawPixmap(0, 0, self._get_cached_bg(w, h))
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            p.drawPixmap(QRect(0, 0, w, h), self._get_cached_bg(w, h))
 
     class FlowLayout(QLayout):
         def __init__(self, parent=None, margin=0, h_spacing=18, v_spacing=18):
@@ -8061,8 +8636,11 @@ if HAS_PYSIDE6:
                 is_missing=is_missing,
             )
             self._initials = "".join(word[0] for word in self.game["name"].split()[:2]).upper() or "G"
-            self._font_initials = QFont("Segoe UI", 30, QFont.Weight.Bold)
-            self._font_pill = QFont("Segoe UI", 8, QFont.Weight.Bold)
+            if not hasattr(FullCoverTile, "_SHARED_FONT_INITIALS"):
+                FullCoverTile._SHARED_FONT_INITIALS = QFont("Segoe UI", 30, QFont.Weight.Bold)
+                FullCoverTile._SHARED_FONT_PILL = QFont("Segoe UI", 8, QFont.Weight.Bold)
+            self._font_initials = FullCoverTile._SHARED_FONT_INITIALS
+            self._font_pill = FullCoverTile._SHARED_FONT_PILL
 
             self._build_overlay_controls()
 
@@ -8098,8 +8676,6 @@ if HAS_PYSIDE6:
             if hasattr(self, "_hover_btns"):
                 for b in self._hover_btns:
                     b.setFixedSize(btn_sz, btn_sz)
-            if hasattr(self, "play_bar"):
-                self.play_bar.setFixedHeight(26 if compact else 30)
             if hasattr(self, "title_w"):
                 new_max = max(96, tw - (side_m * 2 + 4))
                 if self.title_w.max_px != new_max:
@@ -8206,29 +8782,12 @@ if HAS_PYSIDE6:
                 self.meta_lbl.hide()
             lay.addWidget(self.meta_lbl)
 
-            self.play_bar = RippleButton(
-                "Remove Missing" if self.is_missing else ("● PLAYING" if self.is_running else "▶  PLAY")
-            )
-            self.play_bar.setFixedHeight(32)
-            self.play_bar.setCursor(Qt.CursorShape.PointingHandCursor)
-            if self.is_missing:
-                self.play_bar.setStyleSheet(
-                    "QPushButton { background: #ea580c; color: #fff; border: none; border-radius: 8px; font-size: 12px; font-weight: 800; }"
-                )
-            else:
-                self.play_bar.setStyleSheet(
-                    f"QPushButton {{ background: {'#166534' if self.is_running else self.theme['btn']}; color: {'#ffffff' if self.is_running else '#0e0b16'}; border: none; border-radius: 8px; font-size: 12.5px; font-weight: 800; }}"
-                    f"QPushButton:hover {{ background: {self.theme['accent']}; color: #ffffff; }}"
-                )
-            self.play_bar.setVisible(self.is_running or self.is_missing)
-            lay.addWidget(self.play_bar)
             self._apply_responsive_chrome(self.width())
 
         def enterEvent(self, event):
             self._hovered = True
             for b in self._hover_btns:
                 b.show()
-            self.play_bar.show()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().enterEvent(event)
@@ -8239,8 +8798,6 @@ if HAS_PYSIDE6:
                 fav = bool(self.game.get("favorite"))
                 for b in self._hover_btns:
                     b.setVisible(fav if b is self.btn_fav else False)
-                if not self.is_running and not self.is_missing:
-                    self.play_bar.hide()
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 self.update()
 
@@ -8250,8 +8807,6 @@ if HAS_PYSIDE6:
                 fav = bool(self.game.get("favorite"))
                 for b in self._hover_btns:
                     b.setVisible(fav if b is self.btn_fav else False)
-                if not self.is_running and not self.is_missing:
-                    self.play_bar.hide()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().leaveEvent(event)
@@ -9438,12 +9993,23 @@ if HAS_PYSIDE6:
 
 
 
+    def _make_smooth_hud_font(px_size: int, weight) -> QFont:
+        f = QFont("Segoe UI Variable Display")
+        f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "Arial"])
+        f.setPixelSize(int(px_size))
+        f.setWeight(weight)
+        f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
+        f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        return f
+
     class FpsHudOverlay(QWidget):
-        """Sleek, minimal MSI Afterburner-style click-through, always-on-top performance HUD.
-        - Simpler 2-row compact layout (or 1-row ultra-minimal FPS-only pill)
-        - Follows the active foreground game monitor & re-asserts HWND_TOPMOST cleanly
-        - Uses 0% CPU and holds 0 DXGI/PDH handles when hidden
+        """Ultra-clean, click-through, always-on-top performance HUD (no graph).
+        - Smooth anti-aliased Segoe UI typography on translucent dark glass
+        - Supports unlimited game FPS (via Windows ETW, with automatic DXGI fallback)
+        - Skips repaints when displayed values haven't changed (near-0% CPU/GPU)
         """
+        preview_ended = Signal()
+
         def __init__(self, parent=None):
             super().__init__(parent)
             self.setWindowFlags(
@@ -9456,22 +10022,24 @@ if HAS_PYSIDE6:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
-            self._monitor = LivePerfMonitor(history_len=36)
+            self._monitor = LivePerfMonitor(collect_stats=True)
             self._stats = {}
+            self._tracked_pids = ()
             self._preview_mode = False
             self._manual_pinned = False
             self._corner = "top_left"
             self._color_hex = "#ff8c00"
-            self._show_graph = False
             self._show_stats = True
             self._clickthrough_applied = False
             self._last_fg_hwnd = 0
             self._last_hmon = 0
             self._tick_count = 0
+            self._last_render_sig = None
 
-            self._font_big = QFont("Consolas", 14, QFont.Weight.ExtraBold)
-            self._font_ms = QFont("Consolas", 10, QFont.Weight.Bold)
-            self._font_row = QFont("Consolas", 9, QFont.Weight.Bold)
+            self._font_fps = _make_smooth_hud_font(18, QFont.Weight.DemiBold)
+            self._font_unit = _make_smooth_hud_font(11, QFont.Weight.DemiBold)
+            self._font_ms = _make_smooth_hud_font(12, QFont.Weight.Medium)
+            self._font_row = _make_smooth_hud_font(11, QFont.Weight.Medium)
 
             self._timer = QTimer(self)
             self._timer.setTimerType(Qt.TimerType.CoarseTimer)
@@ -9485,24 +10053,28 @@ if HAS_PYSIDE6:
 
             self._recalc_size()
 
-        def configure(self, corner: str, color_hex: str, show_graph: bool, show_stats: bool):
+        def configure(self, corner: str, color_hex: str, show_stats: bool = True, **_ignored):
             self._corner = corner if corner in FPS_OVERLAY_CORNERS else "top_left"
             self._color_hex = color_hex or "#ff8c00"
-            self._show_graph = bool(show_graph)
             self._show_stats = bool(show_stats)
+            self._monitor.set_collect_stats(self._show_stats)
+            self._last_render_sig = None
             self._recalc_size()
             if self.isVisible():
                 self._reposition(force=True)
                 self.update()
 
-        def _recalc_size(self):
-            w = 210 if self._show_stats else 146
-            h = 34
-            if self._show_stats:
-                h += 20
-            if self._show_graph:
-                h += 28
-            self.setFixedSize(w, h)
+        def set_tracked_pids(self, pids):
+            self._tracked_pids = tuple(int(p) for p in (pids or ()) if p and int(p) > 0)
+
+        def _recalc_size(self, fps_val: float = 0.0):
+            extra_w = 14 if fps_val >= 1000.0 else 0
+            w = (224 + extra_w) if self._show_stats else (152 + extra_w)
+            h = 54 if self._show_stats else 34
+            if self.width() != w or self.height() != h:
+                self.setFixedSize(w, h)
+                if self.isVisible():
+                    self._reposition(force=True)
 
         def _apply_win32_overlay_flags(self, force_topmost: bool = False):
             if sys.platform != "win32":
@@ -9548,12 +10120,11 @@ if HAS_PYSIDE6:
                 pass
 
         def _reposition(self, force: bool = False):
-            fg_hwnd, hmon, mon_rect = _get_win32_foreground_monitor_info()
+            fg_hwnd, fg_pid, hmon, mon_rect = _get_win32_foreground_info()
             moved_monitor = bool(hmon and hmon != self._last_hmon)
             if hmon:
                 self._last_hmon = hmon
 
-            # Resolve the active game's monitor (fallback to primaryScreen)
             scr = None
             if mon_rect is not None:
                 cx = mon_rect[0] + mon_rect[2] // 2
@@ -9570,31 +10141,35 @@ if HAS_PYSIDE6:
                 )
                 self.move(x, y)
 
-            # Pass physical pixel HUD bounding box + active HMONITOR to DXGI self-repaint filter
             try:
                 dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else 1.0
             except Exception:
                 dpr = 1.0
             gx, gy = int(round(self.x() * dpr)), int(round(self.y() * dpr))
             gw, gh = int(round(self.width() * dpr)), int(round(self.height() * dpr))
-            self._monitor.set_hud_context(target_hmon=hmon, hud_rect_abs=(gx, gy, gx + gw, gy + gh))
+            pref_pids = self._tracked_pids + ((fg_pid,) if fg_pid else ())
+            self._monitor.set_hud_context(target_hmon=hmon, hud_rect_abs=(gx, gy, gx + gw, gy + gh), preferred_pids=pref_pids)
 
             if fg_hwnd and fg_hwnd != self._last_fg_hwnd:
                 self._last_fg_hwnd = fg_hwnd
                 self._apply_win32_overlay_flags(force_topmost=True)
 
-        def start_tracking(self, game_name: str = "", session_start: float = 0.0, manual: bool = False):
+        def start_tracking(self, game_name: str = "", session_start: float = 0.0, manual: bool = False, tracked_pids=()):
             self._preview_timer.stop()
             self._preview_mode = False
             if manual:
                 self._manual_pinned = True
+            if tracked_pids:
+                self.set_tracked_pids(tracked_pids)
             self._recalc_size()
             self._reposition(force=True)
             if not self._timer.isActive():
+                self._monitor.set_collect_stats(self._show_stats)
                 self._monitor.reset()
                 self._reposition(force=True)
                 self._stats = self._monitor.sample()
                 self._timer.start()
+            self._last_render_sig = None
             self.show()
             self._apply_win32_overlay_flags(force_topmost=True)
             self.raise_()
@@ -9605,10 +10180,12 @@ if HAS_PYSIDE6:
             self._recalc_size()
             self._reposition(force=True)
             if not self._timer.isActive():
+                self._monitor.set_collect_stats(self._show_stats)
                 self._monitor.reset()
                 self._reposition(force=True)
                 self._stats = self._monitor.sample()
                 self._timer.start()
+            self._last_render_sig = None
             self.show()
             self._apply_win32_overlay_flags(force_topmost=True)
             self.raise_()
@@ -9620,15 +10197,35 @@ if HAS_PYSIDE6:
                 self._preview_mode = False
                 if not self._manual_pinned:
                     self.stop_tracking()
+                self.preview_ended.emit()
 
         def stop_tracking(self):
             self._preview_timer.stop()
             self._preview_mode = False
             self._manual_pinned = False
+            self._tracked_pids = ()
+            self._last_render_sig = None
             if self._timer.isActive():
                 self._timer.stop()
             self._monitor.stop()
             self.hide()
+
+        def _format_display_parts(self, st: dict) -> tuple:
+            fps_active = bool(st.get("fps_active", False))
+            fps = float(st.get("fps", 0.0))
+            ft = float(st.get("frametime_ms", 0.0))
+            fps_num = f"{int(round(fps))}" if (fps_active and fps >= 1.0) else "--"
+            ft_txt = f"{ft:.1f} ms" if (fps_active and ft > 0.0) else "-- ms"
+            if self._show_stats:
+                cpu = st.get("cpu_pct", 0.0)
+                gpu = st.get("gpu_pct")
+                ram_u = st.get("ram_used_gb", 0.0)
+                gpu_txt = f"{int(round(gpu))}%" if gpu is not None else "--"
+                ram_txt = f"{ram_u:.1f}G" if ram_u > 0 else "--"
+                stats_txt = f"GPU {gpu_txt}  •  CPU {int(round(cpu))}%  •  RAM {ram_txt}"
+            else:
+                stats_txt = ""
+            return fps_num, ft_txt, stats_txt
 
         def _tick(self):
             if not self.isVisible():
@@ -9640,79 +10237,52 @@ if HAS_PYSIDE6:
             if self._tick_count % 2 == 0:
                 self._apply_win32_overlay_flags(force_topmost=True)
             self._stats = self._monitor.sample()
-            self.update()
+            self._recalc_size(float(self._stats.get("fps", 0.0)))
+            sig = self._format_display_parts(self._stats) + (self._color_hex, self.width())
+            if sig != self._last_render_sig:
+                self._last_render_sig = sig
+                self.update()
 
         def paintEvent(self, event):
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
             w, h = float(self.width()), float(self.height())
             rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
             col = QColor(self._color_hex)
 
-            # Clean translucent dark pill
-            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 120), 1.1))
-            p.setBrush(QColor(8, 9, 15, 204))
-            p.drawRoundedRect(rect, 9, 9)
+            # Smooth translucent dark glass pill
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 115), 1.1))
+            p.setBrush(QColor(10, 11, 18, 212))
+            p.drawRoundedRect(rect, 10, 10)
 
-            # Slim left accent stripe
+            # Slim left accent indicator
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
-            p.drawRoundedRect(QRectF(5.0, 7.0, 3.0, h - 14.0), 1.5, 1.5)
+            p.drawRoundedRect(QRectF(5.5, 8.0, 3.0, h - 16.0), 1.5, 1.5)
 
-            fps_active = bool(self._stats.get("fps_active", False))
-            fps = float(self._stats.get("fps", 0.0))
-            ft = float(self._stats.get("frametime_ms", 0.0))
-            cpu = self._stats.get("cpu_pct", 0.0)
-            gpu = self._stats.get("gpu_pct")
-            ram_u = self._stats.get("ram_used_gb", 0.0)
+            fps_num, ft_txt, stats_txt = self._format_display_parts(self._stats)
 
-            # Row 1: Crisp FPS + Frametime (ms)
-            p.setFont(self._font_big)
+            # Row 1: Smooth FPS number + subtle 'FPS' label + right-aligned frametime
+            p.setFont(self._font_fps)
             p.setPen(col)
-            fps_txt = f"{int(round(fps)):>3d} FPS" if (fps_active and fps >= 1.0) else " -- FPS"
-            p.drawText(QRectF(13, 6, 94, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fps_txt)
+            num_w = float(p.fontMetrics().horizontalAdvance(fps_num))
+            p.drawText(QRectF(14, 5, num_w + 4, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fps_num)
+
+            p.setFont(self._font_unit)
+            p.setPen(QColor(col.red(), col.green(), col.blue(), 205))
+            p.drawText(QRectF(14 + num_w + 5, 8, 32, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "FPS")
 
             p.setFont(self._font_ms)
             p.setPen(QColor("#e2e8f0"))
-            ft_txt = f"{ft:4.1f} ms" if (fps_active and ft > 0.0) else "-- ms"
-            p.drawText(QRectF(100, 7, w - 110, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, ft_txt)
+            p.drawText(QRectF(14, 7, w - 24, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, ft_txt)
 
-            y_cur = 31.0
-            if self._show_stats:
+            # Row 2 (optional): Clean compact GPU • CPU • RAM telemetry
+            if self._show_stats and stats_txt:
                 p.setFont(self._font_row)
-                gpu_txt = f"{int(round(gpu))}%" if gpu is not None else "--"
-                ram_txt = f"{ram_u:.1f}G" if ram_u > 0 else "--"
                 p.setPen(QColor("#cbd5e1"))
-                p.drawText(
-                    QRectF(13, y_cur, w - 22, 17),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    f"GPU {gpu_txt:<4s} CPU {int(round(cpu)):<3d}% RAM {ram_txt}",
-                )
-                y_cur += 20.0
-
-            if self._show_graph:
-                gx, gy, gw, gh = 13.0, y_cur + 1.0, w - 22.0, 22.0
-                p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
-                p.setBrush(QColor(15, 17, 28, 170))
-                p.drawRoundedRect(QRectF(gx, gy, gw, gh), 4, 4)
-
-                hist = self._stats.get("ft_history") or []
-                if len(hist) >= 2:
-                    max_ms = max(33.3, max(hist) * 1.15)
-                    path = QPainterPath()
-                    n = len(hist)
-                    for i, v in enumerate(hist):
-                        px = gx + 2.0 + (gw - 4.0) * (i / float(max(1, n - 1)))
-                        norm = max(0.0, min(1.0, float(v) / max_ms))
-                        py = gy + gh - 2.0 - norm * (gh - 4.0)
-                        if i == 0:
-                            path.moveTo(px, py)
-                        else:
-                            path.lineTo(px, py)
-                    p.setPen(QPen(col, 1.5))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawPath(path)
+                p.drawText(QRectF(14, 30, w - 24, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, stats_txt)
 
 
     class ThemedDialog(QDialog):
@@ -9947,7 +10517,7 @@ if HAS_PYSIDE6:
             self._art_render_timer.setSingleShot(True)
             self._art_render_timer.timeout.connect(self._flush_art_updates)
             self._art_dirty_save = False
-            self._art_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gb_art")
+            self._art_pool = None
             self._power_lock = threading.Lock()
             self._cached_gpus = None
             self._status_clear_timer = QTimer(self)
@@ -10116,6 +10686,12 @@ if HAS_PYSIDE6:
                 QPixmapCache.clear()
             except Exception:
                 pass
+            if getattr(self, "_art_pool", None) is not None and not self._fetching_covers:
+                try:
+                    self._art_pool.shutdown(wait=False, cancel_futures=False)
+                except Exception:
+                    pass
+                self._art_pool = None
             gc.collect()
             trim_windows_working_set()
 
@@ -10152,6 +10728,27 @@ if HAS_PYSIDE6:
                         self._pad_timer.setInterval(pad_ms)
                     if not self._pad_timer.isActive():
                         self._pad_timer.start()
+            if hasattr(self, "_play_timer"):
+                if not self.running_sessions or self._quitting:
+                    if self._play_timer.isActive():
+                        self._play_timer.stop()
+                elif visible:
+                    if self._play_timer.interval() != 1000:
+                        self._play_timer.setInterval(1000)
+                    if not self._play_timer.isActive():
+                        self._play_timer.start()
+                    self._update_now_playing_bar()
+                else:
+                    # Minimized to tray while playing: zero hidden UI repaints & 93%-100% fewer wakeups
+                    brk_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
+                    if brk_hrs <= 0:
+                        if self._play_timer.isActive():
+                            self._play_timer.stop()
+                    else:
+                        if self._play_timer.interval() != 15000:
+                            self._play_timer.setInterval(15000)
+                        if not self._play_timer.isActive():
+                            self._play_timer.start()
 
         def eventFilter(self, obj, event):
             # Fast-path exit when maximized or hidden (only needed for frameless edge resize)
@@ -10426,9 +11023,10 @@ if HAS_PYSIDE6:
                 QApplication.instance().removeEventFilter(self)
             except Exception:
                 pass
-            if hasattr(self, "_art_pool"):
+            if getattr(self, "_art_pool", None) is not None:
                 try:
                     self._art_pool.shutdown(wait=False, cancel_futures=True)
+                    self._art_pool = None
                 except Exception:
                     pass
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
@@ -10517,9 +11115,10 @@ if HAS_PYSIDE6:
                 QApplication.instance().removeEventFilter(self)
             except Exception:
                 pass
-            if hasattr(self, "_art_pool"):
+            if getattr(self, "_art_pool", None) is not None:
                 try:
                     self._art_pool.shutdown(wait=False, cancel_futures=True)
+                    self._art_pool = None
                 except Exception:
                     pass
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
@@ -11864,7 +12463,7 @@ if HAS_PYSIDE6:
 
             b_inst = None
             if asset_name.lower().endswith(".exe") and sys.platform == "win32":
-                b_inst = QPushButton("Download & Install")
+                b_inst = QPushButton("Download & Auto-Install")
                 b_inst.setFixedHeight(36)
                 b_inst.setCursor(Qt.CursorShape.PointingHandCursor)
                 b_inst.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
@@ -11902,8 +12501,8 @@ if HAS_PYSIDE6:
                             dl_bar.setRange(0, 100)
                             dl_bar.setValue(100)
                             dl_lbl.setStyleSheet("color: #4ade80; font-size: 12px; font-weight: 700; background: transparent;")
-                            dl_lbl.setText("Download complete (100%) — Launching installer...")
-                            QTimer.singleShot(450, dlg.accept)
+                            dl_lbl.setText("Download complete (100%) — Installing automatically...")
+                            QTimer.singleShot(250, dlg.accept)
                     except RuntimeError:
                         pass
 
@@ -11973,14 +12572,15 @@ if HAS_PYSIDE6:
             if err:
                 self.notify(f"Update download failed: {err}", "#ea580c")
                 return
-            self.notify("Download complete! Launching installer...", "#22c55e")
+            self.notify("Download complete! Installing update automatically — GamesBai will reopen shortly...", "#22c55e")
             def _launch_installer():
                 try:
-                    os.startfile(saved_path)
+                    if not launch_silent_update_installer(saved_path):
+                        raise RuntimeError("Installer could not be started")
                     self.quit_app()
                 except Exception as exc:
-                    self.notify(f"Could not start installer: {exc}", "#ea580c")
-            QTimer.singleShot(450, _launch_installer)
+                    self.notify(f"Could not start automatic installer: {exc}", "#ea580c")
+            QTimer.singleShot(400, _launch_installer)
 
         def _on_tile_reordered(self, src_gid: str, dst_gid: str):
             if reorder_games_custom(self.data["games"], src_gid, dst_gid):
@@ -12001,6 +12601,8 @@ if HAS_PYSIDE6:
             if self._quitting:
                 return
             try:
+                if self._art_pool is None:
+                    self._art_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gb_art")
                 self._art_pool.submit(fn, *args)
             except RuntimeError:
                 pass
@@ -12319,9 +12921,6 @@ if HAS_PYSIDE6:
                     tile.btn_del.clicked.connect(lambda _, g_id=gid: self.delete_game(g_id))
                     tile.btn_more.clicked.connect(
                         lambda _, g_id=gid, b=tile.btn_more: self._show_card_menu(g_id, b.mapToGlobal(QPoint(0, b.height())))
-                    )
-                    tile.play_bar.clicked.connect(
-                        lambda _, g_id=gid, m=is_miss: self.prompt_missing_game(g_id) if m else self.launch_game(g_id)
                     )
                     flow.addWidget(tile)
                 self.library_lay.addWidget(flow_wrap)
@@ -13439,7 +14038,12 @@ if HAS_PYSIDE6:
             if not self.running_sessions:
                 self._play_timer.stop()
                 return
-            self._update_now_playing_bar()
+            if self.isVisible() and not self.isMinimized():
+                self._update_now_playing_bar()
+            if hasattr(self, "fps_hud") and self.fps_hud.isVisible():
+                pids = tuple(int(s.get("pid", 0)) for s in self.running_sessions.values() if s.get("pid"))
+                if pids:
+                    self.fps_hud.set_tracked_pids(pids)
             interval_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
             now = time.time()
             for sess in self.running_sessions.values():
@@ -14166,7 +14770,6 @@ if HAS_PYSIDE6:
             self.fps_hud.configure(
                 corner=s.get("fps_overlay_corner", "top_left"),
                 color_hex=resolve_fps_overlay_color(s.get("fps_overlay_color", "afterburner"), t["accent"]),
-                show_graph=bool(s.get("fps_overlay_show_graph", False)),
                 show_stats=bool(s.get("fps_overlay_show_stats", True)),
             )
 
@@ -14177,7 +14780,8 @@ if HAS_PYSIDE6:
             enabled = bool(self.data["settings"].get("fps_overlay_enabled", False))
             if enabled and self.running_sessions:
                 first = next(iter(self.running_sessions.values()))
-                self.fps_hud.start_tracking(first.get("name", "Game"), first.get("start", time.time()))
+                pids = tuple(int(v.get("pid", 0)) for v in self.running_sessions.values() if v.get("pid"))
+                self.fps_hud.start_tracking(first.get("name", "Game"), first.get("start", time.time()), tracked_pids=pids)
             elif enabled and getattr(self.fps_hud, "_manual_pinned", False):
                 self.fps_hud.start_tracking(manual=True)
             elif not getattr(self.fps_hud, "_preview_mode", False):
@@ -14480,7 +15084,7 @@ if HAS_PYSIDE6:
             fps_row.addWidget(b_preview_fps)
             fps_row.addWidget(sw_fps_ov)
             lay.addLayout(fps_row)
-            _s_hint("Simple click-through HUD using DXGI Desktop Duplication for real presented FPS, frametime (ms), GPU %, CPU %, and RAM. Anti-cheat safe (zero injection). Works on Borderless Windowed & Windowed games; toggle anytime with Ctrl+Alt+F.")
+            _s_hint("Clean, smooth click-through HUD showing unlimited game FPS, frametime (ms), GPU %, CPU %, and RAM via Windows ETW (anti-cheat safe, zero DLL injection). Toggle anytime with Ctrl+Alt+F.")
 
             fps_pos_row = QHBoxLayout()
             fps_pos_row.setSpacing(10)
@@ -14512,17 +15116,45 @@ if HAS_PYSIDE6:
             lay.addLayout(fps_col_row)
 
             fps_opt_row = QHBoxLayout()
-            fps_opt_row.setSpacing(14)
-            fps_opt_row.addWidget(QLabel("Show frametime graph:"))
-            sw_fps_graph = ToggleSwitch(bool(s.get("fps_overlay_show_graph", False)))
-            sw_fps_graph.accent = t["accent"]
-            fps_opt_row.addWidget(sw_fps_graph)
+            fps_opt_row.setSpacing(10)
+            fps_opt_row.addWidget(QLabel("Show GPU / CPU / RAM stats:"))
             fps_opt_row.addStretch()
-            fps_opt_row.addWidget(QLabel("Show GPU/CPU/RAM:"))
             sw_fps_stats = ToggleSwitch(bool(s.get("fps_overlay_show_stats", True)))
             sw_fps_stats.accent = t["accent"]
             fps_opt_row.addWidget(sw_fps_stats)
             lay.addLayout(fps_opt_row)
+
+            if sys.platform == "win32":
+                etw_ok = is_win32_etw_permitted()
+                etw_row = QHBoxLayout()
+                etw_row.setSpacing(10)
+                etw_lbl = QLabel(
+                    "Unlimited FPS engine (ETW):  <b style='color:#4ade80;'>Active (No Hz Cap)</b>"
+                    if etw_ok
+                    else "Unlimited FPS engine (ETW):  <b style='color:#fbbf24;'>Monitor-Hz Fallback</b>"
+                )
+                etw_row.addWidget(etw_lbl)
+                etw_row.addStretch()
+                if not etw_ok:
+                    b_unlock_etw = QPushButton("Unlock Unlimited FPS")
+                    b_unlock_etw.setFixedHeight(28)
+                    b_unlock_etw.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_unlock_etw.setToolTip("Adds your Windows account to Performance Log Users (like Xbox Game Bar) so FPS goes above monitor refresh rate without Admin")
+                    b_unlock_etw.setStyleSheet(sec_btn_ss)
+                    def _do_unlock_etw():
+                        ok_u, msg_u = unlock_unlimited_fps_perf_group()
+                        self.notify(msg_u, "#22c55e" if ok_u else "#fb923c")
+                    b_unlock_etw.clicked.connect(_do_unlock_etw)
+                    etw_row.addWidget(b_unlock_etw)
+                lay.addLayout(etw_row)
+
+            def _on_preview_auto_end():
+                try:
+                    b_preview_fps.setText("Preview HUD")
+                except RuntimeError:
+                    pass
+
+            self.fps_hud.preview_ended.connect(_on_preview_auto_end)
 
             def _preview_fps_hud():
                 if self.fps_hud.isVisible() and getattr(self.fps_hud, "_preview_mode", False):
@@ -14532,7 +15164,6 @@ if HAS_PYSIDE6:
                 self.fps_hud.configure(
                     corner=str(cb_fps_corner.currentData() or "top_left"),
                     color_hex=resolve_fps_overlay_color(str(cb_fps_color.currentData() or "afterburner"), t["accent"]),
-                    show_graph=bool(sw_fps_graph._checked),
                     show_stats=bool(sw_fps_stats._checked),
                 )
                 self.fps_hud.start_preview(duration_ms=7000)
@@ -14832,6 +15463,10 @@ if HAS_PYSIDE6:
                     self.update_check_done.disconnect(_on_settings_upd_done)
                 except Exception:
                     pass
+                try:
+                    self.fps_hud.preview_ended.disconnect(_on_preview_auto_end)
+                except Exception:
+                    pass
                 if hasattr(self, "fps_hud") and getattr(self.fps_hud, "_preview_mode", False):
                     self.fps_hud.stop_tracking()
             dlg.finished.connect(_disconnect_upd)
@@ -14886,7 +15521,6 @@ if HAS_PYSIDE6:
                 s["fps_overlay_enabled"] = bool(sw_fps_ov._checked)
                 s["fps_overlay_corner"] = str(cb_fps_corner.currentData() or "top_left")
                 s["fps_overlay_color"] = str(cb_fps_color.currentData() or "afterburner")
-                s["fps_overlay_show_graph"] = bool(sw_fps_graph._checked)
                 s["fps_overlay_show_stats"] = bool(sw_fps_stats._checked)
                 if hasattr(self, "sw_fps_hud"):
                     self.sw_fps_hud.setChecked(s["fps_overlay_enabled"])
@@ -15546,7 +16180,7 @@ if HAS_PYSIDE6:
             sections = [
                 (
                     "In-Game FPS Overlay (MSI Afterburner Style)",
-                    "Toggle the click-through, always-on-top FPS HUD from the sidebar, system tray, Settings, or mid-game with Ctrl+Alt+F. Shows live FPS, frametime (ms), 1% low, frametime sparkline graph, GPU %, CPU %, RAM, and session timer without injecting DLLs (100% anti-cheat safe)."
+                    "Toggle the smooth, click-through FPS HUD from the sidebar, system tray, Settings, or mid-game with Ctrl+Alt+F. Measures unlimited real game FPS & frametime (ms) via Windows ETW (plus optional GPU %, CPU %, RAM) without injecting DLLs (100% anti-cheat safe)."
                 ),
                 (
                     "Smart Launcher-Game Auto-Tracker",
@@ -15704,7 +16338,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v6.1.0 GamesBai Launcher test suite (60 groups)...")
+    print("Running v6.2.0 GamesBai Launcher test suite (67 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -16672,13 +17306,16 @@ def run_self_tests() -> int:
         assert norm_fps["settings"]["fps_overlay_enabled"] is False
         assert norm_fps["settings"]["fps_overlay_corner"] == "top_left"
         assert norm_fps["settings"]["fps_overlay_color"] == "afterburner"
-        assert norm_fps["settings"]["fps_overlay_show_graph"] is False
+        assert norm_fps["settings"]["fps_overlay_show_stats"] is True
 
-        # 55. LivePerfMonitor cross-platform safe sampling & lifecycle
-        pm_test = LivePerfMonitor(history_len=16)
+        # 55. LivePerfMonitor cross-platform safe sampling & lifecycle (no graph allocations)
+        pm_test = LivePerfMonitor(collect_stats=True)
         pm_test.reset()
         smp = pm_test.sample()
-        assert "fps" in smp and "frametime_ms" in smp and "low_1pct" in smp and "ft_history" in smp
+        assert "fps" in smp and "frametime_ms" in smp and "fps_active" in smp and "ft_history" not in smp
+        pm_test.set_collect_stats(False)
+        smp_min = pm_test.sample()
+        assert smp_min["gpu_pct"] is None and smp_min["cpu_pct"] == 0.0
         pm_test.stop()
 
     if winreg is not None:
@@ -16723,13 +17360,63 @@ def run_self_tests() -> int:
         assert aggregate_gpu_engine_utilization([]) == 0.0
 
         # 60. LivePerfMonitor returns fps_active=False cleanly when no game frames presented (never fake 2 FPS)
-        pm2 = LivePerfMonitor(history_len=24)
+        pm2 = LivePerfMonitor(collect_stats=False)
         pm2.reset()
         smp2 = pm2.sample()
         assert smp2["fps_active"] is False and smp2["fps"] == 0.0
         pm2.stop()
 
-    print("ALL 60 v6.1.0 AUTOMATED TEST GROUPS PASSED!")
+        # 61. Exact 64-bit Windows SDK ETW struct sizes
+        assert ctypes.sizeof(_WNODE_HEADER) == 48
+        assert ctypes.sizeof(_EVENT_TRACE_PROPERTIES) == 120
+        assert ctypes.sizeof(_EVENT_DESCRIPTOR) == 16
+        assert ctypes.sizeof(_EVENT_HEADER) == 80
+        assert ctypes.sizeof(_EVENT_RECORD) == 112
+        assert ctypes.sizeof(_TRACE_LOGFILE_HEADER) == 280
+        assert ctypes.sizeof(_EVENT_TRACE_LOGFILEW) == 448
+
+        # 62. Unlimited FPS math (no 100 Hz or 999 FPS artificial cap)
+        ev_360 = [(10.0 + i / 360.0, 1) for i in range(360)]
+        r_360 = compute_windowed_fps_and_frametime(ev_360, now_ts=10.0 + 359 / 360.0)
+        assert r_360["active"] is True and 358.0 <= r_360["fps"] <= 362.0
+        ev_1500 = [(20.0 + i / 1500.0, 1) for i in range(1500)]
+        r_1500 = compute_windowed_fps_and_frametime(ev_1500, now_ts=20.0 + 1499 / 1500.0)
+        assert r_1500["active"] is True and 1490.0 <= r_1500["fps"] <= 1510.0 and 0.6 <= r_1500["frametime_ms"] <= 0.8
+
+        # 63. ETW per-PID deduplication (prefers DXGI/D3D9 over DxgKrnl; never double-counts)
+        buckets = {
+            500: {"api": deque([10.0, 10.004, 10.008, 10.012]), "krnl": deque([10.0, 10.002, 10.004, 10.006, 10.008, 10.010])},
+            600: {"api": deque(), "krnl": deque([10.0, 10.005, 10.010, 10.015, 10.020])},
+        }
+        p_sel, ev_sel = select_etw_present_events(buckets, preferred_pids=(500,), ignore_pids={999}, now_ts=10.02)
+        assert p_sel == 500 and len(ev_sel) == 4  # Uses DXGI/D3D9 (4), NOT DxgKrnl (6)
+        p_gl, ev_gl = select_etw_present_events(buckets, preferred_pids=(600,), ignore_pids={999}, now_ts=10.02)
+        assert p_gl == 600 and len(ev_gl) == 5    # OpenGL/Vulkan PID uses DxgKrnl cleanly
+
+        # 64. ETW fallback to highest-FPS active child/rendering PID while ignoring self & DWM
+        p_auto, ev_auto = select_etw_present_events(buckets, preferred_pids=(1234,), ignore_pids={500}, now_ts=10.02)
+        assert p_auto == 600 and len(ev_auto) == 5
+
+        # 65. ETW GUID keys are distinct & valid
+        gk_dxgi = _WIN32_GUID.from_uuid(_ETW_GUID_DXGI).key_tuple()
+        gk_d3d9 = _WIN32_GUID.from_uuid(_ETW_GUID_D3D9).key_tuple()
+        gk_krnl = _WIN32_GUID.from_uuid(_ETW_GUID_DXGKRNL).key_tuple()
+        assert len({gk_dxgi, gk_d3d9, gk_krnl}) == 3
+
+
+        # 66. Zero-click silent update installer command builder
+        s_cmd = build_silent_update_installer_cmd(r"C:\Temp\GamesBaiLauncher_Setup.exe")
+        assert len(s_cmd) == 7 and s_cmd[0].lower().endswith("gamesbailauncher_setup.exe")
+        for req_flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"):
+            assert req_flag in s_cmd
+        assert build_silent_update_installer_cmd("GamesBaiLauncher_Portable.zip") == []
+        assert build_silent_update_installer_cmd("") == []
+
+        # 67. launch_silent_update_installer safely rejects missing files
+        assert launch_silent_update_installer("") is False
+        assert launch_silent_update_installer(str(Path(tmp) / "missing_setup.exe")) is False
+
+    print("ALL 67 v6.2.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
@@ -16754,7 +17441,7 @@ def main():
 
     ensure_data_dirs()
     app = QApplication(sys.argv)
-    QPixmapCache.setCacheLimit(16384)  # Cap Qt internal raster cache to 16 MB
+    QPixmapCache.setCacheLimit(8192)  # Cap Qt internal raster cache to 8 MB for ultra-low RAM
     app.setWindowIcon(app_brand_icon())
     app.setQuitOnLastWindowClosed(False)
 
@@ -16762,8 +17449,6 @@ def main():
         sys.exit(0)
 
     preview_data = load_data()
-    if getattr(sys, "frozen", False) and preview_data["settings"].get("force_high_gpu", True):
-        set_gpu_preference(sys.executable, True)
     pal = resolve_theme_palette(preview_data["settings"])
     app.setFont(QFont(preview_data["settings"].get("ui_font", "Segoe UI"), 10))
 

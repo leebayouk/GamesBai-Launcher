@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v6.1.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v6.2.0-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-60%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-67%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v610) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v620) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,13 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v6.1.0
+## 🆕 What's New in v6.2.0
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| 🚀 **Unlimited ETW FPS & Smooth Graph-Free HUD** | Upgraded to Windows ETW Present tracking (DX9–12, OpenGL, Vulkan) with no 100 Hz cap + 1-click **Unlock Unlimited FPS** in Settings, removed the graph, and switched to smooth anti-aliased Segoe UI typography. |
+| 🔄 **Zero-Click Automatic Update Installer** | Clicking **Download & Auto-Install** installs updates silently (`/VERYSILENT`) with zero wizard clicks and automatically reopens GamesBai Launcher right after installing. |
+| 🪶 **Minimal Click-to-Play Tiles & Deep RAM Optimization** | Removed the hover `▶ PLAY` bar on tiles for a cleaner stationary layout, kept the launcher off the discrete dGPU, cut pixmap/icon/backdrop RAM usage, and made the artwork thread pool & hidden timers ultra-light. |
 | ⚡ **Instant Post-Game Launcher Return (< 0.4s)** | Eliminated the 7.7s post-exit wrapper delay for normal games, tuned exit checks to `0.35s`, preserved icon caches across gameplay, and restored the window before UI refresh with clean Win32 foreground focus. |
 | 📊 **Accurate DXGI 1.2 FPS & Cleaner HUD** | Upgraded the anti-cheat-safe HUD to zero-copy DXGI 1.2 Desktop Duplication (filtering out self-HUD repaints), Task-Manager multi-engine GPU % with auto-refresh, multi-monitor `HWND_TOPMOST` pinning, global `Ctrl+Alt+F` toggle on any game, and a cleaner minimal layout. |
 | 📊 **MSI Afterburner-Style In-Game FPS Overlay** | Click-through, always-on-top HUD (`Ctrl+Alt+F`, Sidebar, Tray, Settings) displaying live FPS, Frame Time (ms), 1% Low, frametime sparkline graph, GPU 3D %, CPU %, RAM, and session timer — 100% anti-cheat safe with zero game injection. |
@@ -120,7 +123,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **60 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **67 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -130,7 +133,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v6.1.0 && git push origin v6.1.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **60 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v6.2.0 && git push origin v6.2.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **67 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

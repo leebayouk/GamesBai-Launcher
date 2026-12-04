@@ -1,7 +1,7 @@
 [Setup]
 AppId={{A7F3C9B2-4E1D-4A89-9C3E-8B2F1D5E6A01}
 AppName=GamesBai Launcher
-AppVersion=6.1.0
+AppVersion=6.2.0
 AppPublisher=GamesBai Launcher
 DefaultDirName={autopf}\GamesBai Launcher
 DefaultGroupName=GamesBai Launcher
@@ -36,3 +36,4 @@ Name: "{autodesktop}\GamesBai Launcher"; Filename: "{app}\GamesBaiLauncher.exe";
 
 [Run]
 Filename: "{app}\GamesBaiLauncher.exe"; Description: "Launch GamesBai Launcher"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\GamesBaiLauncher.exe"; Flags: nowait skipifnotsilent
