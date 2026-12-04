@@ -38,7 +38,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.7.1"
+APP_VERSION = "5.8.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -164,6 +164,77 @@ XINPUT_GAMEPAD_Y = 0x8000
 
 TILE_FONTS = ["Default", "Impact", "Arial Black", "Consolas", "Trebuchet MS", "Georgia"]
 
+VALORANT_LAUNCH_ARGS = "--launch-product=valorant --launch-patchline=live"
+VALORANT_WATCH_EXE = "VALORANT-Win64-Shipping.exe"
+RIOT_CLIENT_EXE_NAME = "riotclientservices.exe"
+RIOT_PRODUCT_WATCH_MAP = {
+    "valorant": ("VALORANT", "VALORANT-Win64-Shipping.exe"),
+    "league_of_legends": ("League of Legends", "LeagueClientUx.exe"),
+    "bacon": ("Legends of Runeterra", "LoR.exe"),
+    "lion": ("2XKO", "Lion-Win64-Shipping.exe"),
+}
+SYSTEM_ICON_DLLS = frozenset({
+    "shell32.dll", "imageres.dll", "ddores.dll", "url.dll",
+    "moricons.dll", "pifmgr.dll", "explorer.exe", "mmc.exe",
+    "ieframe.dll", "comctl32.dll",
+})
+NON_GAME_DESKTOP_NAMES = frozenset({
+    "google chrome", "chrome", "microsoft edge", "edge", "firefox", "mozilla firefox",
+    "brave", "opera", "opera gx", "vivaldi", "arc", "discord", "spotify", "telegram",
+    "whatsapp", "slack", "zoom", "microsoft teams", "teams", "skype", "obs studio", "obs",
+    "vlc", "vlc media player", "visual studio code", "vs code", "visual studio",
+    "pycharm", "intellij", "notepad++", "notepad", "sublime text", "word", "excel",
+    "powerpoint", "outlook", "onenote", "libreoffice", "acrobat", "adobe acrobat",
+    "photoshop", "adobe photoshop", "premiere pro", "after effects", "illustrator",
+    "blender", "gimp", "audacity", "7-zip", "winrar", "putty", "winscp", "filezilla",
+    "git bash", "github desktop", "docker desktop", "powershell", "windows terminal",
+    "command prompt", "task manager", "control panel", "this pc", "recycle bin",
+    "steam", "epic games launcher", "riot client", "battle.net", "ea", "ea app",
+    "ubisoft connect", "gog galaxy", "playnite", "xbox", "nvidia app", "geforce experience",
+    "amd software", "msi afterburner", "rtss", "hwinfo", "cpu-z", "gpu-z", "ccleaner",
+    "malwarebytes", "anydesk", "teamviewer", "parsec", "voicemeeter", "razer synapse",
+    "logitech g hub", "icue", "armoury crate", "gamesbai launcher", "gamesbailauncher",
+    "mygamelauncher", "onedrive", "dropbox", "google drive", "qbittorrent", "utorrent",
+    "winamp", "itunes", "handbrake", "rufus", "everything", "sharex", "snipping tool",
+})
+NON_GAME_DESKTOP_EXES = frozenset({
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+    "discord.exe", "update.exe", "spotify.exe", "telegram.exe", "slack.exe", "zoom.exe",
+    "teams.exe", "ms-teams.exe", "obs64.exe", "obs32.exe", "vlc.exe", "code.exe",
+    "devenv.exe", "notepad++.exe", "notepad.exe", "winword.exe", "excel.exe",
+    "powerpnt.exe", "outlook.exe", "acrord32.exe", "acrobat.exe", "photoshop.exe",
+    "blender.exe", "7zfm.exe", "winrar.exe", "putty.exe", "cmd.exe", "powershell.exe",
+    "pwsh.exe", "wt.exe", "explorer.exe", "steam.exe", "epicgameslauncher.exe",
+    "battle.net.exe", "eadesktop.exe", "upc.exe", "galaxyclient.exe", "onedrive.exe",
+    "gamesbailauncher.exe", "msiafterburner.exe", "cpuz.exe", "gpuz.exe", "anydesk.exe",
+    "teamviewer.exe", "qbittorrent.exe", "sharex.exe", "nvidia app.exe", "nvcontainer.exe",
+})
+GAME_PATH_HINTS = (
+    "/steamapps/common/", "/riot games/", "/epic games/", "/gog games/",
+    "/gog galaxy/games/", "/ubisoft game launcher/games/", "/ea games/",
+    "/origin games/", "/xboxgames/", "/windowsapps/", "/hoyoverse/",
+    "/mihoyo/", "/wuthering waves/", "/games/", "/binaries/win64/",
+    "/binaries/win32/", "/itch/apps/", "/minecraft", "/roblox",
+)
+GAME_ENGINE_MARKERS = frozenset({
+    "unityplayer.dll", "gameassembly.dll", "steam_api.dll", "steam_api64.dll",
+    "steam_appid.txt", "eossdk-win64-shipping.dll", "eossdk-win32-shipping.dll",
+    "fmod.dll", "fmod64.dll", "fmodstudio.dll", "sdl2.dll", "bink2w64.dll",
+    "binkw64.dll", "nvngx_dlss.dll", "openal32.dll", "xinput1_3.dll",
+    "oo2core_8_win64.dll", "oo2core_9_win64.dll", "physx3_x64.dll",
+    "amd_ags_x64.dll", "libgodot.dll", "nw.dll",
+})
+GAME_URL_PREFIXES = (
+    "steam://rungameid/",
+    "com.epicgames.launcher://apps/",
+    "uplay://launch/",
+    "battlenet://",
+    "origin://launchgame/",
+    "origin2://game/launch",
+    "xbox://",
+    "roblox-player:",
+)
+
 IGNORE_EXE_KEYWORDS = (
     "unins", "setup", "redist", "vcredist", "dxsetup", "crash",
     "helper", "updater", "report", "prereq", "benchmark", "config",
@@ -215,6 +286,7 @@ SVG_ICONS = {
     "aspect_landscape": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/></svg>',
     "aspect_portrait": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2.5" width="13" height="19" rx="2.5"/></svg>',
     "aspect_square": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>',
+    "desktop": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><line x1="8" y1="20.5" x2="16" y2="20.5"/><line x1="12" y1="16.5" x2="12" y2="20.5"/></svg>',
     "storage": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="{c}"/><line x1="12" y1="17" x2="17" y2="17"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
 }
@@ -640,6 +712,8 @@ def default_data() -> dict:
             "hide_on_play": True,
             "break_reminder_hours": 2,
             "sort_index": 0,
+            "auto_scan_desktop": True,
+            "dismissed_desktop_keys": [],
             "game_folders": [],
             "window": {
                 "x": None,
@@ -700,6 +774,8 @@ def make_game_record(
         "exe_path": os.path.normpath(exe_path) if exe_path else "",
         "install_dir": os.path.normpath(install_dir) if install_dir else "",
         "launch_args": "",
+        "launch_uri": "",
+        "riot_product": "",
         "watch_exe": "",
         "pre_launch_cmd": "",
         "post_exit_cmd": "",
@@ -759,6 +835,8 @@ def normalize_data_schema(raw: dict) -> dict:
         data["settings"]["tile_aspect"] = "landscape"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
+    if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
+        data["settings"]["dismissed_desktop_keys"] = []
 
     for idx, g in enumerate(data["games"]):
         g.setdefault("hidden", False)
@@ -768,6 +846,8 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("sgdb_id", None)
         g.setdefault("install_dir", "")
         g.setdefault("launch_args", "")
+        g.setdefault("launch_uri", "")
+        g.setdefault("riot_product", "")
         g.setdefault("watch_exe", "")
         g.setdefault("pre_launch_cmd", "")
         g.setdefault("post_exit_cmd", "")
@@ -873,24 +953,66 @@ def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file:
         return False
 
 
-def is_duplicate_game(games: list, exe_path: str = "", steam_appid=None) -> bool:
+def _is_multi_game_client_exe(exe_path: str) -> bool:
+    base = os.path.basename(str(exe_path or "").replace("\\", "/")).lower()
+    return base in (RIOT_CLIENT_EXE_NAME, "riotclientux.exe", "epicgameslauncher.exe", "steam.exe")
+
+
+def is_duplicate_game(
+    games: list,
+    exe_path: str = "",
+    steam_appid=None,
+    launch_args: str = "",
+    launch_uri: str = "",
+    riot_product: str = "",
+) -> bool:
     exe_key = norm_path_key(exe_path) if exe_path else ""
     sid = str(steam_appid).strip() if steam_appid else ""
+    uri_key = (launch_uri or "").strip().lower()
+    rp_key = (riot_product or "").strip().lower()
+    args_key = " ".join((launch_args or "").strip().lower().split())
+    is_multi = _is_multi_game_client_exe(exe_path)
+    is_val_cand = (rp_key == "valorant") or is_valorant_exe(exe_path, launch_args)
+
     for g in games:
         if sid and str(g.get("steam_appid") or "").strip() == sid:
             return True
-        if exe_key and g.get("exe_path") and norm_path_key(g["exe_path"]) == exe_key:
+        if uri_key and (g.get("launch_uri") or "").strip().lower() == uri_key:
             return True
+        g_rp = (g.get("riot_product") or "").strip().lower()
+        if rp_key and g_rp == rp_key:
+            return True
+        if is_val_cand and (g_rp == "valorant" or is_valorant_exe(g.get("exe_path", ""), g.get("launch_args", ""))):
+            return True
+        if exe_key and g.get("exe_path") and norm_path_key(g["exe_path"]) == exe_key:
+            if is_multi:
+                g_args = " ".join((g.get("launch_args") or "").strip().lower().split())
+                if args_key == g_args:
+                    return True
+            else:
+                return True
         for v in (g.get("variants") or []):
             if sid and str(v.get("steam_appid") or "").strip() == sid:
                 return True
             if exe_key and v.get("exe_path") and norm_path_key(v["exe_path"]) == exe_key:
-                return True
+                if is_multi:
+                    v_args = " ".join((v.get("launch_args") or "").strip().lower().split())
+                    if args_key == v_args:
+                        return True
+                else:
+                    return True
     return False
 
 
 def add_game_if_unique(data: dict, candidate: dict) -> bool:
-    if is_duplicate_game(data["games"], candidate.get("exe_path", ""), candidate.get("steam_appid")):
+    if is_duplicate_game(
+        data["games"],
+        candidate.get("exe_path", ""),
+        candidate.get("steam_appid"),
+        launch_args=candidate.get("launch_args", ""),
+        launch_uri=candidate.get("launch_uri", ""),
+        riot_product=candidate.get("riot_product", ""),
+    ):
         return False
     max_ord = max((int(g.get("custom_order", i)) for i, g in enumerate(data["games"])), default=-1)
     candidate["custom_order"] = max_ord + 1
@@ -994,6 +1116,9 @@ def parse_steam_acf(acf_text: str):
 
 def is_game_missing(game: dict, steam_libs: list = None) -> bool:
     exe = (game.get("exe_path") or "").strip()
+    uri = (game.get("launch_uri") or "").strip()
+    if uri and not exe:
+        return False
     if game.get("source") == "steam":
         install_dir = (game.get("install_dir") or "").strip()
         if exe and not os.path.isfile(exe):
@@ -1251,7 +1376,7 @@ def download_image_bytes(url: str, timeout: int = 12) -> tuple:
     return raw, ext
 
 
-def build_launch_plan(game: dict, running_ids: set) -> dict:
+def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = "") -> dict:
     if not game:
         return {"action": "error", "reason": "Game not found"}
     if game["id"] in running_ids:
@@ -1273,10 +1398,35 @@ def build_launch_plan(game: dict, running_ids: set) -> dict:
             "cpu_priority": cpu_prio,
             "cpu_affinity": cpu_aff,
         }
+    uri = (game.get("launch_uri") or "").strip()
+    if uri and not game.get("exe_path"):
+        return {
+            "action": "uri",
+            "uri": uri,
+            "exe_path": "",
+            "watch_exe": watch_exe,
+            "run_as_admin": False,
+            "cpu_priority": cpu_prio,
+            "cpu_affinity": cpu_aff,
+        }
+
+    # Special VALORANT / Riot Client auto-redirection (works even for pre-existing VALORANT.exe entries)
+    exe_p = game.get("exe_path", "")
+    args_s = (game.get("launch_args") or "").strip()
+    if is_valorant_exe(exe_p, args_s) or (game.get("riot_product") or "").strip().lower() == "valorant":
+        base_low = os.path.basename(exe_p.replace("\\", "/")).lower()
+        riot_exe = riot_client_override or (exe_p if base_low == RIOT_CLIENT_EXE_NAME else find_riot_client_exe(exe_p))
+        if riot_exe:
+            exe_p = riot_exe
+            if "--launch-product=valorant" not in args_s.lower():
+                args_s = f"{VALORANT_LAUNCH_ARGS} {args_s}".strip()
+        if not watch_exe:
+            watch_exe = VALORANT_WATCH_EXE
+
     return {
         "action": "local",
-        "exe_path": game["exe_path"],
-        "args": (game.get("launch_args") or "").strip(),
+        "exe_path": exe_p,
+        "args": args_s,
         "watch_exe": watch_exe,
         "run_as_admin": bool(game.get("run_as_admin", False)),
         "cpu_priority": cpu_prio,
@@ -2901,6 +3051,872 @@ def get_gpu_preference(exe_path: str) -> bool:
     return get_app_graphics_prefs(exe_path)["high_perf_gpu"]
 
 
+
+# =============================================================================
+# v5.8.0 Smart Game Engines:
+#   1. VALORANT / Riot Client Auto-Launcher
+#   2. Auto Icon Detector (Shortcuts, Steam Cache, Local .ico/.png, Shipping .exe)
+#   3. Desktop Game Auto-Detector (User + Public Desktop .lnk / .url / .exe)
+# =============================================================================
+
+def is_valorant_exe(exe_path: str, launch_args: str = "") -> bool:
+    """Detect VALORANT executables or Riot Client shortcuts configured to launch VALORANT."""
+    base = os.path.basename(str(exe_path or "").replace("\\", "/")).lower()
+    if base in ("valorant.exe", "valorant-win64-shipping.exe"):
+        return True
+    if base == RIOT_CLIENT_EXE_NAME and "--launch-product=valorant" in (launch_args or "").lower():
+        return True
+    return False
+
+
+def detect_riot_product_from_args(launch_args: str) -> str:
+    m = re.search(r"--launch-product=([a-zA-Z0-9_\-]+)", launch_args or "", flags=re.I)
+    return m.group(1).strip().lower() if m else ""
+
+
+def parse_riot_client_installs_json(raw_text: str) -> list:
+    """Extract ordered candidate paths to RiotClientServices.exe from RiotClientInstalls.json."""
+    out = []
+    seen = set()
+    try:
+        parsed = json.loads(raw_text or "{}")
+    except Exception:
+        return out
+    if not isinstance(parsed, dict):
+        return out
+
+    def _add(val):
+        if not val or not isinstance(val, str):
+            return
+        p = os.path.normpath(val.strip().strip('"'))
+        k = norm_path_key(p)
+        if k and k not in seen:
+            seen.add(k)
+            out.append(p)
+
+    for key in ("rc_live", "rc_default", "rc_beta"):
+        _add(parsed.get(key))
+    assoc = parsed.get("associated_client")
+    if isinstance(assoc, dict):
+        for _k, v in assoc.items():
+            _add(v)
+    return out
+
+
+def find_riot_client_exe(hint_exe_path: str = "", programdata_dir: Path = None, extra_search_roots: list = None) -> str:
+    """Locate RiotClientServices.exe via RiotClientInstalls.json, parent Riot Games folder, Registry, or common drives."""
+    candidates = []
+    seen = set()
+
+    def _push(p):
+        if not p:
+            return
+        s = os.path.normpath(str(p))
+        k = norm_path_key(s)
+        if k and k not in seen:
+            seen.add(k)
+            candidates.append(s)
+
+    # 1) Official %PROGRAMDATA%\Riot Games\RiotClientInstalls.json
+    pdir = Path(programdata_dir) if programdata_dir is not None else Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+    rc_json = pdir / "Riot Games" / "RiotClientInstalls.json"
+    if rc_json.is_file():
+        try:
+            for p in parse_riot_client_installs_json(rc_json.read_text(encoding="utf-8", errors="ignore")):
+                _push(p)
+        except OSError:
+            pass
+
+    # 2) Relative to hint_exe_path (walk up parents looking for sibling "Riot Client\RiotClientServices.exe")
+    if hint_exe_path:
+        try:
+            cur = Path(hint_exe_path).resolve().parent
+            for _ in range(6):
+                _push(cur / "RiotClientServices.exe")
+                _push(cur / "Riot Client" / "RiotClientServices.exe")
+                _push(cur / "Riot Games" / "Riot Client" / "RiotClientServices.exe")
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+        except Exception:
+            pass
+
+    # 3) Explicit extra roots (e.g. unit tests or custom install roots)
+    for root in (extra_search_roots or []):
+        r = Path(root)
+        _push(r / "RiotClientServices.exe")
+        _push(r / "Riot Client" / "RiotClientServices.exe")
+        _push(r / "Riot Games" / "Riot Client" / "RiotClientServices.exe")
+
+    # 4) Windows Registry Uninstall entries for Riot Client
+    if winreg is not None and programdata_dir is None:
+        reg_locs = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Riot Game Riot_Client."),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Riot Client"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Riot Game Riot_Client."),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Riot Game Riot_Client."),
+        )
+        for hive, sub in reg_locs:
+            try:
+                key = winreg.OpenKey(hive, sub, 0, winreg.KEY_READ)
+                for val_name in ("InstallLocation", "UninstallString", "DisplayIcon"):
+                    try:
+                        v, _ = winreg.QueryValueEx(key, val_name)
+                        m = re.search(r'([A-Za-z]:\\[^"]*?RiotClientServices\.exe)', str(v or ""), flags=re.I)
+                        if m:
+                            _push(m.group(1))
+                        elif val_name == "InstallLocation" and v:
+                            _push(Path(str(v).strip().strip('"')) / "RiotClientServices.exe")
+                    except OSError:
+                        pass
+                winreg.CloseKey(key)
+            except OSError:
+                pass
+
+    # 5) Common Windows drives
+    if programdata_dir is None:
+        for drv in ("C:", "D:", "E:", "F:", "G:"):
+            _push(f"{drv}\\Riot Games\\Riot Client\\RiotClientServices.exe")
+            _push(f"{drv}\\Program Files\\Riot Games\\Riot Client\\RiotClientServices.exe")
+            _push(f"{drv}\\Program Files (x86)\\Riot Games\\Riot Client\\RiotClientServices.exe")
+
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def find_valorant_install_dir(hint_exe_path: str = "", programdata_dir: Path = None) -> str:
+    """Resolve VALORANT's live installation directory (e.g. C:\\Riot Games\\VALORANT\\live)."""
+    if hint_exe_path:
+        try:
+            p = Path(hint_exe_path).resolve()
+            low_name = p.name.lower()
+            if low_name == "valorant.exe":
+                return str(p.parent)
+            if low_name == "valorant-win64-shipping.exe":
+                # Typically ...\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe
+                for par in p.parents:
+                    if (par / "VALORANT.exe").is_file() or par.name.lower() == "live":
+                        return str(par)
+                return str(p.parent)
+            if low_name == RIOT_CLIENT_EXE_NAME:
+                sib = p.parent.parent / "VALORANT" / "live"
+                if sib.is_dir():
+                    return str(sib)
+        except Exception:
+            pass
+
+    pdir = Path(programdata_dir) if programdata_dir is not None else Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+    meta_yaml = pdir / "Riot Games" / "Metadata" / "valorant.live" / "valorant.live.product_settings.yaml"
+    if meta_yaml.is_file():
+        try:
+            txt = meta_yaml.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r'product_install_full_path:\s*"?([^"\r\n]+)"?', txt)
+            if m:
+                cand = os.path.normpath(m.group(1).strip())
+                if os.path.isdir(cand):
+                    return cand
+        except OSError:
+            pass
+    return ""
+
+
+def find_valorant_shipping_exe(install_dir: str = "", hint_exe_path: str = "") -> str:
+    """Locate VALORANT-Win64-Shipping.exe for GPU High-Perf rules & crisp icon extraction."""
+    if hint_exe_path and os.path.basename(hint_exe_path.replace("\\", "/")).lower() == "valorant-win64-shipping.exe":
+        if os.path.isfile(hint_exe_path):
+            return os.path.normpath(hint_exe_path)
+    if install_dir and os.path.isdir(install_dir):
+        for rel in (
+            Path("ShooterGame") / "Binaries" / "Win64" / "VALORANT-Win64-Shipping.exe",
+            Path("live") / "ShooterGame" / "Binaries" / "Win64" / "VALORANT-Win64-Shipping.exe",
+        ):
+            cand = Path(install_dir) / rel
+            if cand.is_file():
+                return str(cand)
+    return ""
+
+
+def configure_valorant_record(
+    rec: dict,
+    riot_client_override: str = "",
+    programdata_dir: Path = None,
+    extra_search_roots: list = None,
+) -> bool:
+    """Special VALORANT handler: redirects VALORANT.exe / VALORANT-Win64-Shipping.exe to launch via
+    RiotClientServices.exe --launch-product=valorant --launch-patchline=live while preserving
+    VALORANT's real icon, install directory, and VALORANT-Win64-Shipping.exe playtime tracking.
+    Returns True if the record was recognized and configured as VALORANT.
+    """
+    exe_p = (rec.get("exe_path") or "").strip()
+    args_s = (rec.get("launch_args") or "").strip()
+    if not is_valorant_exe(exe_p, args_s) and (rec.get("riot_product") or "").strip().lower() != "valorant":
+        return False
+
+    orig_exe = exe_p
+    val_dir = find_valorant_install_dir(orig_exe, programdata_dir=programdata_dir)
+    if val_dir:
+        rec["install_dir"] = val_dir
+    ship_exe = find_valorant_shipping_exe(val_dir, orig_exe)
+
+    # Preserve VALORANT's real icon BEFORE switching exe_path to RiotClientServices.exe
+    if not rec.get("icon_path") or not os.path.isfile(rec["icon_path"]):
+        icon_cands = []
+        if val_dir:
+            icon_cands.append(os.path.join(val_dir, "VALORANT.exe"))
+        if ship_exe:
+            icon_cands.append(ship_exe)
+        if orig_exe and os.path.basename(orig_exe.replace("\\", "/")).lower() != RIOT_CLIENT_EXE_NAME and os.path.isfile(orig_exe):
+            icon_cands.append(orig_exe)
+        for ic in icon_cands:
+            if os.path.isfile(ic):
+                rec["icon_path"] = os.path.normpath(ic)
+                break
+
+    # Clean up display name if it came from a raw binary filename
+    low_name = (rec.get("name") or "").strip().lower()
+    if low_name in ("", "valorant", "valorant win64 shipping", "riotclientservices", "riot client services", "live"):
+        rec["name"] = "VALORANT"
+
+    riot_exe = riot_client_override or find_riot_client_exe(
+        orig_exe, programdata_dir=programdata_dir, extra_search_roots=extra_search_roots
+    )
+    if riot_exe:
+        rec["exe_path"] = os.path.normpath(riot_exe)
+        if "--launch-product=valorant" not in args_s.lower():
+            rec["launch_args"] = f"{VALORANT_LAUNCH_ARGS} {args_s}".strip()
+        else:
+            rec["launch_args"] = args_s
+    elif "--launch-product=valorant" not in args_s.lower():
+        rec["launch_args"] = VALORANT_LAUNCH_ARGS
+
+    rec["riot_product"] = "valorant"
+    if not (rec.get("watch_exe") or "").strip():
+        rec["watch_exe"] = VALORANT_WATCH_EXE
+    return True
+
+
+def _clean_shortcut_icon_path(raw_icon: str) -> str:
+    """Strip Windows ',index' suffix from IconLocation strings and filter out generic Windows DLLs."""
+    s = (raw_icon or "").strip().strip('"')
+    if not s:
+        return ""
+    if "," in s:
+        base_part, idx_part = s.rsplit(",", 1)
+        if re.fullmatch(r"\s*-?\d+\s*", idx_part):
+            s = base_part.strip().strip('"')
+    s = os.path.expandvars(s)
+    base_low = os.path.basename(s.replace("\\", "/")).lower()
+    if not base_low or base_low in SYSTEM_ICON_DLLS:
+        return ""
+    if not base_low.endswith((".ico", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".exe")):
+        return ""
+    return os.path.normpath(s) if os.path.isfile(s) else ""
+
+
+def _png_dimensions(path: Path) -> tuple:
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(24)
+        if len(hdr) >= 24 and hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+            w, h = struct.unpack_from(">II", hdr, 16)
+            return int(w), int(h)
+    except OSError:
+        pass
+    return 0, 0
+
+
+def find_local_steam_icon(appid: str, steam_dir: Path = None) -> str:
+    """Check Steam's local cache for a game's icon image."""
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if not sdir or not appid:
+        return ""
+    cache = sdir / "appcache" / "librarycache"
+    for cand in (
+        cache / f"{appid}_icon.jpg",
+        cache / f"{appid}_icon.png",
+        cache / str(appid) / "icon.jpg",
+        cache / str(appid) / "icon.png",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def auto_detect_game_icon(
+    exe_path: str = "",
+    install_dir: str = "",
+    game_name: str = "",
+    shortcut_icon: str = "",
+    steam_appid=None,
+    steam_dir: Path = None,
+) -> str:
+    """Automatically detect the best, sharpest icon for a game when adding it.
+    Priority:
+      1) Explicit shortcut icon (.lnk / .url IconLocation) when pointing to a real icon/game binary
+      2) Local dedicated .ico or square icon .png inside the game's folder (scored by name/resolution)
+      3) Steam local icon cache (for Steam titles without a local .ico)
+      4) Shipping / real game .exe when exe_path is a multi-game wrapper (e.g. RiotClientServices.exe)
+    Returns a file path (.ico, .png, .jpg, or .exe) or '' if the default exe icon should be used directly.
+    """
+    # 1) Shortcut-provided icon (prefer dedicated .ico/.png or real game .exe, skip RiotClientServices wrapper)
+    sc_ic = _clean_shortcut_icon_path(shortcut_icon)
+    if sc_ic:
+        sc_low = os.path.basename(sc_ic.replace("\\", "/")).lower()
+        if sc_low != RIOT_CLIENT_EXE_NAME:
+            return sc_ic
+
+    exe_dir = os.path.dirname(exe_path) if (exe_path and os.path.isfile(exe_path)) else ""
+    exe_stem = Path(exe_path).stem.lower() if exe_path else ""
+    name_tokens = [tok for tok in re.findall(r"[a-z0-9]+", (game_name or "").lower()) if len(tok) >= 3]
+
+    # Collect safe scan roots (game exe dir + install_dir, never drive roots / desktop / OS dirs)
+    scan_roots = []
+    seen_roots = set()
+    for cand_dir in (exe_dir, install_dir):
+        if cand_dir and os.path.isdir(cand_dir) and _is_safe_game_install_dir(cand_dir):
+            rk = norm_path_key(cand_dir)
+            if rk not in seen_roots:
+                seen_roots.add(rk)
+                scan_roots.append(Path(cand_dir))
+
+    bad_words = (
+        "unins", "setup", "redist", "crash", "updater", "helper", "prereq",
+        "splash", "banner", "background", "wallpaper", "cursor", "mouse",
+        "arrow", "loading", "screenshot", "thumb", "eula", "license",
+    )
+    good_icon_words = ("icon", "logo", "appicon", "gameicon", "favicon", "badge")
+
+    best_score = -1
+    best_path = ""
+    scanned_files = 0
+    max_scan_files = 300
+
+    for root_dir in scan_roots:
+        for cur_root, dirs, files in os.walk(root_dir):
+            try:
+                depth = len(Path(cur_root).relative_to(root_dir).parts)
+            except ValueError:
+                depth = 0
+            if depth > 2:
+                dirs[:] = []
+                continue
+            # Prune huge non-icon asset directories for speed
+            dirs[:] = [
+                d for d in dirs
+                if d.lower() not in ("movies", "videos", "audio", "sound", "sounds", "music", "maps", "paks", "content", "saved", "logs", "cache", "locales", "localization")
+            ]
+            for fn in files:
+                scanned_files += 1
+                if scanned_files > max_scan_files:
+                    break
+                low = fn.lower()
+                if not low.endswith((".ico", ".png")):
+                    continue
+                if any(bw in low for bw in bad_words):
+                    continue
+                fp = Path(cur_root) / fn
+                stem = fp.stem.lower()
+                try:
+                    fsize = fp.stat().st_size
+                except OSError:
+                    continue
+                if fsize < 200 or fsize > 8 * 1024 * 1024:
+                    continue
+
+                score = 0
+                if low.endswith(".ico"):
+                    score += 65
+                    try:
+                        _, iw, ih = extract_best_ico_frame(fp.read_bytes())
+                        if max(iw, ih) >= 128:
+                            score += 40
+                        elif max(iw, ih) >= 48:
+                            score += 24
+                        elif max(iw, ih) <= 16:
+                            score -= 20
+                    except OSError:
+                        pass
+                else:
+                    # Only accept .png if it is named like an icon/game logo AND roughly square
+                    if not (any(gw in stem for gw in good_icon_words) or stem == exe_stem or any(tok in stem for tok in name_tokens)):
+                        continue
+                    pw, ph = _png_dimensions(fp)
+                    if pw < 32 or ph < 32 or pw > 1024 or ph > 1024:
+                        continue
+                    aspect = max(pw, ph) / max(1, min(pw, ph))
+                    if aspect > 1.35:
+                        continue
+                    score += 45
+                    if pw >= 128:
+                        score += 25
+
+                if stem == exe_stem and exe_stem:
+                    score += 38
+                if any(tok == stem for tok in name_tokens):
+                    score += 34
+                elif any(tok in stem for tok in name_tokens):
+                    score += 18
+                if any(gw in stem for gw in good_icon_words):
+                    score += 22
+                if depth == 0:
+                    score += 14
+                elif depth == 1:
+                    score += 6
+                if fsize >= 16384:
+                    score += 8
+
+                if score > best_score:
+                    best_score = score
+                    best_path = str(fp)
+            if scanned_files > max_scan_files:
+                break
+
+    if best_path and best_score >= 60:
+        return os.path.normpath(best_path)
+
+    # 3) Steam local icon cache
+    if steam_appid:
+        st_ic = find_local_steam_icon(str(steam_appid), steam_dir=steam_dir)
+        if st_ic:
+            return os.path.normpath(st_ic)
+
+    # 4) Wrapper executable fallback -> pick real game .exe from install_dir
+    if _is_multi_game_client_exe(exe_path) and install_dir and os.path.isdir(install_dir):
+        if is_valorant_exe(exe_path) or "valorant" in (game_name or "").lower():
+            val_exe = os.path.join(install_dir, "VALORANT.exe")
+            if os.path.isfile(val_exe):
+                return os.path.normpath(val_exe)
+            ship = find_valorant_shipping_exe(install_dir)
+            if ship:
+                return os.path.normpath(ship)
+        real_exe = find_main_exe(Path(install_dir), max_depth=3)
+        if real_exe and not _is_multi_game_client_exe(real_exe):
+            return os.path.normpath(real_exe)
+
+    return ""
+
+
+def enrich_new_game_record(
+    rec: dict,
+    shortcut_icon: str = "",
+    steam_dir: Path = None,
+    riot_client_override: str = "",
+    programdata_dir: Path = None,
+) -> dict:
+    """Apply special game integrations (VALORANT -> Riot Client) and auto-detect the sharpest icon."""
+    is_val = configure_valorant_record(
+        rec,
+        riot_client_override=riot_client_override,
+        programdata_dir=programdata_dir,
+    )
+    if not (rec.get("icon_path") and os.path.isfile(rec["icon_path"])):
+        detected_icon = auto_detect_game_icon(
+            exe_path=rec.get("exe_path", ""),
+            install_dir=rec.get("install_dir", ""),
+            game_name=rec.get("name", ""),
+            shortcut_icon=shortcut_icon,
+            steam_appid=rec.get("steam_appid"),
+            steam_dir=steam_dir,
+        )
+        if detected_icon:
+            rec["icon_path"] = detected_icon
+    elif is_val and shortcut_icon:
+        # If a dedicated .ico came from the VALORANT desktop shortcut, prefer it over an exe fallback
+        sc_ic = _clean_shortcut_icon_path(shortcut_icon)
+        if sc_ic and sc_ic.lower().endswith((".ico", ".png")):
+            rec["icon_path"] = sc_ic
+    return rec
+
+
+def get_user_desktop_dirs() -> list:
+    """Return existing User Desktop (including OneDrive-redirected Desktop) and Public Desktop directories."""
+    dirs = []
+    seen = set()
+
+    def _add(p):
+        if not p:
+            return
+        expanded = os.path.expandvars(str(p).strip().strip('"'))
+        if expanded and os.path.isdir(expanded):
+            k = norm_path_key(expanded)
+            if k not in seen:
+                seen.add(k)
+                dirs.append(Path(expanded))
+
+    if winreg is not None:
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                0,
+                winreg.KEY_READ,
+            )
+            val, _ = winreg.QueryValueEx(key, "Desktop")
+            winreg.CloseKey(key)
+            _add(val)
+        except Exception:
+            pass
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                0,
+                winreg.KEY_READ,
+            )
+            val, _ = winreg.QueryValueEx(key, "Common Desktop")
+            winreg.CloseKey(key)
+            _add(val)
+        except Exception:
+            pass
+
+    _add(Path.home() / "Desktop")
+    pub = os.environ.get("PUBLIC", "")
+    if pub:
+        _add(Path(pub) / "Desktop")
+    elif sys.platform == "win32":
+        _add(r"C:\Users\Public\Desktop")
+    return dirs
+
+
+def parse_windows_url_shortcut(url_text: str) -> dict:
+    """Parse a Windows .url Internet Shortcut file into {'url', 'icon', 'steam_appid'}."""
+    out = {"url": "", "icon": "", "steam_appid": None}
+    for line in (url_text or "").splitlines():
+        s = line.strip()
+        if not s or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kl = k.strip().lower()
+        val = v.strip().strip('"')
+        if kl == "url" and not out["url"]:
+            out["url"] = val
+        elif kl == "iconfile" and not out["icon"]:
+            out["icon"] = val
+    m = re.match(r"^steam://rungameid/(\d+)", out["url"], flags=re.I)
+    if m:
+        out["steam_appid"] = m.group(1)
+    return out
+
+
+def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
+    """Resolve TargetPath, Arguments, WorkingDirectory & IconLocation for many .lnk files in one PowerShell call."""
+    if sys.platform != "win32" or not lnk_paths:
+        return {}
+    clean_paths = [str(p) for p in lnk_paths if p and str(p).lower().endswith(".lnk") and os.path.isfile(str(p))]
+    if not clean_paths:
+        return {}
+    try:
+        items_ps = ",".join("'" + p.replace("'", "''") + "'" for p in clean_paths)
+        ps_script = (
+            "$sh = New-Object -ComObject WScript.Shell; "
+            f"$paths = @({items_ps}); "
+            "$out = @(); "
+            "foreach ($p in $paths) { try { $s = $sh.CreateShortcut($p); "
+            "$out += [PSCustomObject]@{ lnk=$p; target=$s.TargetPath; args=$s.Arguments; cwd=$s.WorkingDirectory; icon=$s.IconLocation } "
+            "} catch {} }; "
+            "$out | ConvertTo-Json -Compress"
+        )
+        raw = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=10,
+        ).strip()
+        if not raw:
+            return {}
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        result = {}
+        for row in parsed:
+            lnk = str(row.get("lnk") or "")
+            if lnk:
+                result[norm_path_key(lnk)] = {
+                    "target": str(row.get("target") or "").strip(),
+                    "args": str(row.get("args") or "").strip(),
+                    "cwd": str(row.get("cwd") or "").strip(),
+                    "icon": str(row.get("icon") or "").strip(),
+                }
+        return result
+    except Exception:
+        return {}
+
+
+def resolve_windows_lnk_info(lnk_path: str) -> dict:
+    """Resolve a single Windows .lnk file into {'target', 'args', 'cwd', 'icon'}."""
+    res = resolve_windows_lnk_batch([lnk_path])
+    return res.get(norm_path_key(lnk_path), {"target": "", "args": "", "cwd": "", "icon": ""})
+
+
+def _dir_has_game_engine_marker(folder_path: str) -> bool:
+    if not folder_path or not os.path.isdir(folder_path) or not _is_safe_game_install_dir(folder_path):
+        return False
+    try:
+        entries = list(os.scandir(folder_path))
+    except OSError:
+        return False
+    for ent in entries:
+        low = ent.name.lower()
+        if ent.is_file(follow_symlinks=False):
+            if low in GAME_ENGINE_MARKERS or low.startswith(("steam_api", "eossdk-", "oo2core_", "fmod")):
+                return True
+        elif ent.is_dir(follow_symlinks=False):
+            if low.endswith("_data") or low in ("engine", "shootergame"):
+                return True
+    return False
+
+
+def classify_desktop_entry_as_game(
+    name: str,
+    exe_path: str = "",
+    launch_args: str = "",
+    launch_uri: str = "",
+    cwd: str = "",
+) -> tuple:
+    """Decide if a Desktop shortcut/exe is a game. Returns (is_game: bool, platform_tag: str)."""
+    low_name = re.sub(r"\s+", " ", (name or "").strip().lower())
+    low_uri = (launch_uri or "").strip().lower()
+    low_exe = os.path.basename((exe_path or "").replace("\\", "/")).lower()
+    low_args = (launch_args or "").strip().lower()
+
+    if low_name in NON_GAME_DESKTOP_NAMES:
+        return False, ""
+    if any(k in low_name for k in ("uninstall", "installer", "setup", "readme", "manual")):
+        return False, ""
+
+    # 1) URL protocol shortcuts (Steam, Epic, Ubisoft, Battle.net, EA, Roblox)
+    if low_uri:
+        if low_uri.startswith("steam://rungameid/"):
+            return True, "Steam"
+        if low_uri.startswith("com.epicgames.launcher://apps/"):
+            return True, "Epic Games"
+        if low_uri.startswith("uplay://launch/"):
+            return True, "Ubisoft"
+        if low_uri.startswith("battlenet://"):
+            return True, "Battle.net"
+        if low_uri.startswith(("origin://launchgame/", "origin2://game/launch")):
+            return True, "EA"
+        if low_uri.startswith("roblox-player:"):
+            return True, "Roblox"
+        if low_uri.startswith("xbox://"):
+            return True, "Xbox"
+        return False, ""
+
+    # 2) Riot Client product shortcuts (VALORANT, League of Legends, etc.)
+    if low_exe == RIOT_CLIENT_EXE_NAME:
+        prod = detect_riot_product_from_args(low_args)
+        if prod:
+            return True, "Riot Games"
+        return False, ""
+
+    # 3) Direct VALORANT binaries
+    if low_exe in ("valorant.exe", "valorant-win64-shipping.exe"):
+        return True, "Riot Games"
+
+    # 4) Exclude known non-game executables & installers
+    if not low_exe or low_exe in NON_GAME_DESKTOP_EXES or is_ignored_exe(low_exe):
+        return False, ""
+
+    norm_full = norm_path_key(exe_path)
+    if any(norm_full.startswith(sys_p) for sys_p in ("c:/windows/", "c:/program files/microsoft office/", "c:/program files (x86)/microsoft office/")):
+        return False, ""
+
+    # 5) Known game library path hints
+    if any(hint in norm_full for hint in GAME_PATH_HINTS):
+        if "/steamapps/common/" in norm_full:
+            return True, "Steam"
+        if "/riot games/" in norm_full:
+            return True, "Riot Games"
+        if "/epic games/" in norm_full:
+            return True, "Epic Games"
+        if "/gog " in norm_full:
+            return True, "GOG"
+        if "/ubisoft" in norm_full:
+            return True, "Ubisoft"
+        if "/ea games/" in norm_full or "/origin games/" in norm_full:
+            return True, "EA"
+        if "/xboxgames/" in norm_full:
+            return True, "Xbox"
+        return True, "Desktop"
+
+    # 6) Inspect target folder (and parent) for game-engine DLLs/folders
+    target_dir = os.path.dirname(exe_path) if exe_path else cwd
+    if target_dir and _dir_has_game_engine_marker(target_dir):
+        return True, "Desktop"
+    if target_dir:
+        parent_dir = os.path.dirname(target_dir)
+        if parent_dir and _dir_has_game_engine_marker(parent_dir):
+            return True, "Desktop"
+
+    return False, ""
+
+
+def make_desktop_game_key(rec: dict) -> str:
+    """Stable identifier for tracking dismissed Desktop auto-detected games."""
+    if rec.get("steam_appid"):
+        return f"steam:{rec['steam_appid']}"
+    if rec.get("riot_product"):
+        return f"riot:{rec['riot_product'].lower()}"
+    if rec.get("launch_uri"):
+        return f"uri:{rec['launch_uri'].strip().lower()}"
+    if rec.get("exe_path"):
+        return f"exe:{norm_path_key(rec['exe_path'])}"
+    return f"name:{normalize_title_for_merge(rec.get('name', ''))}"
+
+
+def scan_desktop_for_games(
+    desktop_dirs: list = None,
+    lnk_resolver=None,
+    steam_dir: Path = None,
+    riot_client_override: str = "",
+    programdata_dir: Path = None,
+) -> list:
+    """Scan User & Public Desktop folders for game shortcuts (.lnk, .url) and executables (.exe).
+    Returns a deduplicated list of ready-to-add game record dicts (with '_platform_tag' metadata).
+    """
+    dirs = [Path(d) for d in desktop_dirs] if desktop_dirs is not None else get_user_desktop_dirs()
+    lnk_files = []
+    url_files = []
+    exe_files = []
+
+    for d in dirs:
+        if not d.exists() or not d.is_dir():
+            continue
+        try:
+            for ent in sorted(d.iterdir(), key=lambda p: p.name.lower()):
+                if not ent.is_file():
+                    continue
+                suf = ent.suffix.lower()
+                if suf == ".lnk":
+                    lnk_files.append(ent)
+                elif suf == ".url":
+                    url_files.append(ent)
+                elif suf == ".exe" and not is_ignored_exe(ent.name):
+                    exe_files.append(ent)
+        except OSError:
+            continue
+
+    resolver = lnk_resolver if callable(lnk_resolver) else resolve_windows_lnk_batch
+    lnk_info_map = resolver([str(p) for p in lnk_files]) if lnk_files else {}
+
+    steam_libs = parse_steam_libraries(steam_dir) if steam_dir is not None else get_steam_libraries()
+    eff_steam_dir = steam_dir if steam_dir is not None else get_steam_path()
+
+    detected = []
+
+    def _try_append(rec: dict, platform_tag: str):
+        if is_duplicate_game(
+            detected,
+            rec.get("exe_path", ""),
+            rec.get("steam_appid"),
+            launch_args=rec.get("launch_args", ""),
+            launch_uri=rec.get("launch_uri", ""),
+            riot_product=rec.get("riot_product", ""),
+        ):
+            return
+        rec["_platform_tag"] = platform_tag
+        detected.append(rec)
+
+    # 1) .url shortcuts (Steam / Epic / Ubisoft / etc.)
+    for uf in url_files:
+        try:
+            parsed = parse_windows_url_shortcut(uf.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+        uri = parsed.get("url", "")
+        sc_icon = parsed.get("icon", "")
+        appid = parsed.get("steam_appid")
+        ok, plat = classify_desktop_entry_as_game(uf.stem, launch_uri=uri)
+        if not ok:
+            continue
+        if appid:
+            install_dir = ""
+            exe_path = ""
+            title = uf.stem
+            for lib in steam_libs:
+                acf = lib / "steamapps" / f"appmanifest_{appid}.acf"
+                if acf.is_file():
+                    try:
+                        p_acf = parse_steam_acf(acf.read_text(encoding="utf-8", errors="ignore"))
+                        if p_acf:
+                            _, title, idir_name = p_acf
+                            if idir_name:
+                                ip = lib / "steamapps" / "common" / idir_name
+                                if ip.is_dir():
+                                    install_dir = str(ip)
+                                    exe_path = find_main_exe(ip)
+                    except OSError:
+                        pass
+                    break
+            rec = make_game_record(
+                name=title,
+                exe_path=exe_path,
+                source="steam",
+                steam_appid=appid,
+                install_dir=install_dir,
+                cover_path=find_local_steam_cover(appid, steam_dir=eff_steam_dir),
+            )
+            enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=eff_steam_dir)
+            _try_append(rec, plat or "Steam")
+        else:
+            rec = make_game_record(name=uf.stem, exe_path="", source="desktop")
+            rec["launch_uri"] = uri
+            enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=eff_steam_dir)
+            _try_append(rec, plat or "Desktop")
+
+    # 2) .lnk shortcuts
+    for lf in lnk_files:
+        info = lnk_info_map.get(norm_path_key(str(lf)))
+        if not info:
+            continue
+        target = info.get("target", "")
+        args = info.get("args", "")
+        cwd = info.get("cwd", "")
+        sc_icon = info.get("icon", "")
+        if not target or not os.path.isfile(target) or not target.lower().endswith(".exe"):
+            continue
+        ok, plat = classify_desktop_entry_as_game(lf.stem, exe_path=target, launch_args=args, cwd=cwd)
+        if not ok:
+            continue
+        idir = cwd if (cwd and os.path.isdir(cwd)) else os.path.dirname(target)
+        rec = make_game_record(name=lf.stem, exe_path=target, source="desktop", install_dir=idir)
+        if args:
+            rec["launch_args"] = args
+        prod = detect_riot_product_from_args(args)
+        if prod in RIOT_PRODUCT_WATCH_MAP:
+            nice_name, w_exe = RIOT_PRODUCT_WATCH_MAP[prod]
+            rec["riot_product"] = prod
+            rec["watch_exe"] = w_exe
+            if rec["name"].lower() in ("riot client", "riotclientservices"):
+                rec["name"] = nice_name
+        enrich_new_game_record(
+            rec,
+            shortcut_icon=sc_icon,
+            steam_dir=eff_steam_dir,
+            riot_client_override=riot_client_override,
+            programdata_dir=programdata_dir,
+        )
+        _try_append(rec, plat or "Desktop")
+
+    # 3) Direct .exe files placed on Desktop
+    for ef in exe_files:
+        ok, plat = classify_desktop_entry_as_game(ef.stem, exe_path=str(ef))
+        if not ok:
+            continue
+        rec = make_game_record(name=pretty_name_from_exe(str(ef)), exe_path=str(ef), source="desktop", install_dir=str(ef.parent))
+        enrich_new_game_record(
+            rec,
+            steam_dir=eff_steam_dir,
+            riot_client_override=riot_client_override,
+            programdata_dir=programdata_dir,
+        )
+        _try_append(rec, plat or "Desktop")
+
+    return detected
+
+
 # =============================================================================
 # v5.7.0 Performance & Gaming Experience Engines:
 #   1. Pre-Launch Standby RAM Cleaner (Win32 NtSetSystemInformation)
@@ -4391,6 +5407,7 @@ try:
     from PySide6.QtSvg import QSvgRenderer
     from PySide6.QtWidgets import (
         QApplication,
+        QCheckBox,
         QColorDialog,
         QComboBox,
         QDialog,
@@ -6918,6 +7935,7 @@ if HAS_PYSIDE6:
             actions = [
                 ("Change Cover", lambda: (self._win.change_local_artwork(self._gid, "cover"), self.refresh_content())),
                 ("Change Icon", lambda: (self._win.change_local_artwork(self._gid, "icon"), self.refresh_content())),
+                ("Auto-Detect Icon", lambda: (self._win.auto_detect_icon_for_game(self._gid), self.refresh_content())),
                 ("Open Folder", self._open_folder),
                 ("Remove Game", self._remove_current),
             ]
@@ -7211,7 +8229,12 @@ if HAS_PYSIDE6:
 
         def _open_folder(self):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
-            if g and g.get("exe_path") and os.path.isfile(g["exe_path"]):
+            if not g:
+                return
+            idir = (g.get("install_dir") or "").strip()
+            if idir and os.path.isdir(idir):
+                open_path_in_os(idir)
+            elif g.get("exe_path") and os.path.isfile(g["exe_path"]):
                 open_path_in_os(os.path.dirname(g["exe_path"]))
 
         def _layout_panel(self):
@@ -7255,6 +8278,7 @@ if HAS_PYSIDE6:
         cache_clean_done = Signal(dict)
         ram_clean_done = Signal(dict)
         storage_scan_done = Signal(dict)
+        desktop_scan_done = Signal(list, bool)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -7351,6 +8375,8 @@ if HAS_PYSIDE6:
             self.booster_done.connect(lambda msg: self.notify(msg, "#22c55e") if msg else None)
             self.steam_switch_done.connect(self._on_steam_switch_done)
             self.ram_clean_done.connect(self._on_ram_clean_done)
+            self.desktop_scan_done.connect(self._on_desktop_scan_done)
+            self._scanning_desktop = False
 
             self._build_ui()
             self._setup_shortcuts()
@@ -7397,6 +8423,13 @@ if HAS_PYSIDE6:
             self._update_check_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
             if self._integrations and self.data["settings"].get("auto_check_updates", True):
                 self._update_check_timer.start(3500)
+
+            self._desktop_scan_timer = QTimer(self)
+            self._desktop_scan_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._desktop_scan_timer.setSingleShot(True)
+            self._desktop_scan_timer.timeout.connect(lambda: self._start_desktop_scan(auto_mode=True))
+            if self._integrations and self.data["settings"].get("auto_scan_desktop", True):
+                self._desktop_scan_timer.start(2200)
 
         # ---- Activity, Parallax & Keyboard/Controller Navigation ----
 
@@ -7748,6 +8781,7 @@ if HAS_PYSIDE6:
                 getattr(self, "_art_render_timer", None),
                 getattr(self, "_status_clear_timer", None),
                 getattr(self, "_update_check_timer", None),
+                getattr(self, "_desktop_scan_timer", None),
                 getattr(getattr(self, "sidebar_rail", None), "_timer", None),
                 getattr(getattr(self, "toast_overlay", None), "_timer", None),
                 getattr(getattr(self, "inspector", None), "_timer", None),
@@ -8085,7 +9119,7 @@ if HAS_PYSIDE6:
                 return False
             for u in event.mimeData().urls():
                 p = u.toLocalFile()
-                if p and (os.path.isdir(p) or p.lower().endswith((".exe", ".lnk"))):
+                if p and (os.path.isdir(p) or p.lower().endswith((".exe", ".lnk", ".url"))):
                     return True
             return False
 
@@ -8114,29 +9148,72 @@ if HAS_PYSIDE6:
             added, skipped = 0, 0
             force_gpu = self.data["settings"].get("force_high_gpu", True)
 
+            steam_root = get_steam_path()
             for url in event.mimeData().urls():
                 local = url.toLocalFile()
                 if not local:
                     continue
+                sc_icon = ""
+                sc_args = ""
+                sc_name = ""
+                sc_cwd = ""
+                if local.lower().endswith(".url") and os.path.isfile(local):
+                    try:
+                        parsed_u = parse_windows_url_shortcut(Path(local).read_text(encoding="utf-8", errors="ignore"))
+                    except OSError:
+                        continue
+                    uri = parsed_u.get("url", "")
+                    appid = parsed_u.get("steam_appid")
+                    if appid:
+                        rec = make_game_record(
+                            Path(local).stem, "", "steam", steam_appid=appid,
+                            cover_path=find_local_steam_cover(appid, steam_dir=steam_root),
+                        )
+                        enrich_new_game_record(rec, shortcut_icon=parsed_u.get("icon", ""), steam_dir=steam_root)
+                    elif uri:
+                        rec = make_game_record(Path(local).stem, "", "local")
+                        rec["launch_uri"] = uri
+                        enrich_new_game_record(rec, shortcut_icon=parsed_u.get("icon", ""), steam_dir=steam_root)
+                    else:
+                        continue
+                    if add_game_if_unique(self.data, rec):
+                        added += 1
+                    else:
+                        skipped += 1
+                    continue
                 if local.lower().endswith(".lnk") and os.path.isfile(local):
-                    local = resolve_windows_lnk(local)
+                    lnk_info = resolve_windows_lnk_info(local)
+                    sc_name = Path(local).stem
+                    sc_args = lnk_info.get("args", "")
+                    sc_icon = lnk_info.get("icon", "")
+                    sc_cwd = lnk_info.get("cwd", "")
+                    local = lnk_info.get("target", "") or resolve_windows_lnk(local)
                     if not local:
                         continue
                 p = Path(local)
                 if p.is_file() and p.suffix.lower() == ".exe":
-                    rec = make_game_record(pretty_name_from_exe(str(p)), str(p), "local", install_dir=str(p.parent))
+                    rec = make_game_record(
+                        sc_name or pretty_name_from_exe(str(p)),
+                        str(p),
+                        "local",
+                        install_dir=(sc_cwd if (sc_cwd and os.path.isdir(sc_cwd)) else str(p.parent)),
+                    )
+                    if sc_args:
+                        rec["launch_args"] = sc_args
+                    enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=steam_root)
                     if add_game_if_unique(self.data, rec):
                         if force_gpu:
-                            set_gpu_preference(str(p), True)
+                            self._apply_high_gpu_for_game(rec)
                         added += 1
                     else:
                         skipped += 1
                 elif p.is_dir():
                     for gname, gexe, gdir in scan_folder_for_games(p):
                         rec = make_game_record(gname, gexe, "folder", install_dir=gdir)
+                        enrich_new_game_record(rec, steam_dir=steam_root)
                         if add_game_if_unique(self.data, rec):
                             if force_gpu:
-                                set_gpu_preference(gexe, True)
+                                self._apply_high_gpu_for_game(rec)
                             added += 1
                         else:
                             skipped += 1
@@ -8231,6 +9308,7 @@ if HAS_PYSIDE6:
                 ("steam", "Steam games", self.import_steam),
                 ("user", "Steam account", self.show_steam_account_switcher),
                 ("folder", "Game folders", self.manage_folders_dialog),
+                ("desktop", "Scan desktop", self.show_desktop_scan_dialog),
                 ("storage", "Storage analyzer", self.show_storage_analyzer_dialog),
                 ("chart", "Play time", self.show_playtime),
                 ("dice", "Surprise me", self.surprise_me),
@@ -8950,6 +10028,12 @@ if HAS_PYSIDE6:
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid in self.selected_ids:
                 self.inspector._gid = ""
                 self.inspector.close_drawer()
+            dismissed = self.data["settings"].setdefault("dismissed_desktop_keys", [])
+            for g in self.data["games"]:
+                if g["id"] in self.selected_ids:
+                    dkey = make_desktop_game_key(g)
+                    if dkey and dkey not in dismissed:
+                        dismissed.append(dkey)
             removed = len(self.selected_ids)
             self.data["games"] = [g for g in self.data["games"] if g["id"] not in self.selected_ids]
             self.selected_ids.clear()
@@ -9768,6 +10852,10 @@ if HAS_PYSIDE6:
             a_icon.triggered.connect(lambda: self.change_local_artwork(gid, "icon"))
             menu.addAction(a_icon)
 
+            a_auto_ic = QAction("Auto-detect icon", self)
+            a_auto_ic.triggered.connect(lambda: self.auto_detect_icon_for_game(gid))
+            menu.addAction(a_auto_ic)
+
             a_cov = QAction("Change cover...", self)
             a_cov.triggered.connect(lambda: self.change_local_artwork(gid, "cover"))
             menu.addAction(a_cov)
@@ -9838,8 +10926,8 @@ if HAS_PYSIDE6:
                     center_g = src_w.mapToGlobal(src_w.rect().center())
                     self.canvas.emit_burst(center_g, game.get("custom_color") or self._cur_theme()["btn"])
 
-            if self.data["settings"].get("force_high_gpu", True) and game.get("exe_path"):
-                set_gpu_preference(game["exe_path"], True)
+            if self.data["settings"].get("force_high_gpu", True):
+                self._apply_high_gpu_for_game(game)
 
             is_first_session = not self.running_sessions
             if is_first_session:
@@ -9903,6 +10991,30 @@ if HAS_PYSIDE6:
                 threading.Thread(
                     target=self._watch_steam_game,
                     args=(gid, gname, exe_name, plan["cpu_priority"], plan["cpu_affinity"]),
+                    daemon=True,
+                ).start()
+                return
+
+            if plan["action"] == "uri":
+                try:
+                    with clean_win32_dll_search_dir():
+                        open_path_in_os(plan["uri"])
+                except Exception as exc:
+                    self.running_sessions.pop(gid, None)
+                    if not self.running_sessions:
+                        self._play_timer.stop()
+                        self._restore_power_profile_async()
+                        self._restore_boosted_apps(async_mode=True)
+                    self._sync_discord_rpc_async()
+                    self._update_now_playing_bar()
+                    self.render_games()
+                    self.status_lbl.setText(f"Could not launch game URI: {exc}")
+                    return
+                if hide_on_play and watch_exe and self.tray:
+                    self.minimize_to_tray()
+                threading.Thread(
+                    target=self._watch_steam_game,
+                    args=(gid, gname, watch_exe, plan["cpu_priority"], plan["cpu_affinity"]),
                     daemon=True,
                 ).start()
                 return
@@ -10385,22 +11497,318 @@ if HAS_PYSIDE6:
 
         # ---- Adding, Folders, Steam, Tile Edits, Artwork ----
 
-        def add_game(self):
-            exe_path, _ = QFileDialog.getOpenFileName(
-                self, "Select Game Executable", "", "Executable Files (*.exe);;All Files (*.*)"
-            )
-            if not exe_path:
+        def _apply_high_gpu_for_game(self, game: dict):
+            if not game:
                 return
-            rec = make_game_record(pretty_name_from_exe(exe_path), exe_path, "local", install_dir=os.path.dirname(exe_path))
+            exe = (game.get("exe_path") or "").strip()
+            if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
+                set_gpu_preference(exe, True)
+            if (game.get("riot_product") or "").lower() == "valorant" or is_valorant_exe(exe, game.get("launch_args", "")):
+                ship = find_valorant_shipping_exe(game.get("install_dir", ""), exe)
+                if ship:
+                    set_gpu_preference(ship, True)
+
+        def add_game(self):
+            chosen_path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Select Game Executable or Shortcut",
+                "",
+                "Games & Shortcuts (*.exe *.lnk *.url);;Executable Files (*.exe);;All Files (*.*)",
+            )
+            if not chosen_path:
+                return
+            steam_root = get_steam_path()
+            sc_icon = ""
+            sc_args = ""
+            sc_name = ""
+            sc_cwd = ""
+            low_p = chosen_path.lower()
+            if low_p.endswith(".url") and os.path.isfile(chosen_path):
+                try:
+                    pu = parse_windows_url_shortcut(Path(chosen_path).read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    return
+                if pu.get("steam_appid"):
+                    rec = make_game_record(
+                        Path(chosen_path).stem, "", "steam", steam_appid=pu["steam_appid"],
+                        cover_path=find_local_steam_cover(pu["steam_appid"], steam_dir=steam_root),
+                    )
+                elif pu.get("url"):
+                    rec = make_game_record(Path(chosen_path).stem, "", "local")
+                    rec["launch_uri"] = pu["url"]
+                else:
+                    self.notify("Shortcut does not contain a valid launch URL", "#ea580c")
+                    return
+                enrich_new_game_record(rec, shortcut_icon=pu.get("icon", ""), steam_dir=steam_root)
+            else:
+                exe_path = chosen_path
+                if low_p.endswith(".lnk") and os.path.isfile(chosen_path):
+                    info = resolve_windows_lnk_info(chosen_path)
+                    sc_name = Path(chosen_path).stem
+                    sc_args = info.get("args", "")
+                    sc_icon = info.get("icon", "")
+                    sc_cwd = info.get("cwd", "")
+                    exe_path = info.get("target", "") or resolve_windows_lnk(chosen_path)
+                    if not exe_path:
+                        self.notify("Could not resolve shortcut target .exe", "#ea580c")
+                        return
+                idir = sc_cwd if (sc_cwd and os.path.isdir(sc_cwd)) else os.path.dirname(exe_path)
+                rec = make_game_record(sc_name or pretty_name_from_exe(exe_path), exe_path, "local", install_dir=idir)
+                if sc_args:
+                    rec["launch_args"] = sc_args
+                enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=steam_root)
+
+            is_val_redirected = (
+                rec.get("riot_product") == "valorant"
+                and os.path.basename((rec.get("exe_path") or "").replace("\\", "/")).lower() == RIOT_CLIENT_EXE_NAME
+            )
             if not add_game_if_unique(self.data, rec):
                 self.status_lbl.setText("Skipped duplicate: game is already in your library")
                 return
+            dkey = make_desktop_game_key(rec)
+            dismissed = self.data["settings"].get("dismissed_desktop_keys", [])
+            if dkey in dismissed:
+                dismissed.remove(dkey)
             if self.data["settings"].get("force_high_gpu", True):
-                set_gpu_preference(exe_path, True)
+                self._apply_high_gpu_for_game(rec)
             save_data(self.data, self.reg_path)
-            self.refresh_ui(f"Added {rec['name']}")
-            self.notify(f"Added {rec['name']}")
+            if is_val_redirected:
+                msg = "Added VALORANT (configured to launch via Riot Client)"
+            elif rec.get("riot_product") == "valorant":
+                msg = "Added VALORANT (install Riot Client so it can launch)"
+            else:
+                msg = f"Added {rec['name']}"
+            self.refresh_ui(msg)
+            self.notify(msg)
             self._queue_missing_covers()
+
+        def auto_detect_icon_for_game(self, gid: str):
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            found = auto_detect_game_icon(
+                exe_path=game.get("exe_path", ""),
+                install_dir=game.get("install_dir", ""),
+                game_name=game.get("name", ""),
+                steam_appid=game.get("steam_appid"),
+                steam_dir=get_steam_path(),
+            )
+            if found:
+                game["icon_path"] = found
+                _TILE_ICON_CACHE.clear()
+                save_data(self.data, self.reg_path)
+                self.render_games()
+                self.notify(f"Auto-detected icon for {game['name']}: {os.path.basename(found)}", "#22c55e")
+            else:
+                self.notify(f"Using embedded executable icon for {game['name']}", "#9ea0b8")
+
+        def _start_desktop_scan(self, auto_mode: bool = False):
+            if self._scanning_desktop or self._quitting:
+                return
+            self._scanning_desktop = True
+            if not auto_mode:
+                self.set_status("Scanning Desktop for games...")
+
+            def _worker():
+                try:
+                    found = scan_desktop_for_games()
+                except Exception:
+                    found = []
+                self.desktop_scan_done.emit(found, bool(auto_mode))
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_desktop_scan_done(self, found: list, auto_mode: bool):
+            self._scanning_desktop = False
+            if self._quitting:
+                return
+            if not auto_mode:
+                self._show_desktop_scan_results_dialog(found)
+                return
+
+            # Quiet startup auto-add: skip duplicates and user-dismissed Desktop shortcuts
+            dismissed = set(self.data["settings"].get("dismissed_desktop_keys", []))
+            force_gpu = bool(self.data["settings"].get("force_high_gpu", True))
+            added_names = []
+            for raw_rec in found:
+                rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                if make_desktop_game_key(rec) in dismissed:
+                    continue
+                if add_game_if_unique(self.data, rec):
+                    if force_gpu:
+                        self._apply_high_gpu_for_game(rec)
+                    added_names.append(rec["name"])
+            if added_names:
+                save_data(self.data, self.reg_path)
+                preview = ", ".join(added_names[:3]) + ("..." if len(added_names) > 3 else "")
+                msg = f"Desktop auto-detect added {len(added_names)} game(s): {preview}"
+                self.refresh_ui(msg)
+                self.notify(msg, "#22c55e")
+                self._queue_missing_covers()
+
+        def show_desktop_scan_dialog(self):
+            self.sfx.play("click")
+            self._start_desktop_scan(auto_mode=False)
+
+        def _show_desktop_scan_results_dialog(self, found: list):
+            t = self._cur_theme()
+            dlg = self._dark_dialog("Desktop Game Auto-Detector", 580)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(600)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            desk_dirs = get_user_desktop_dirs()
+            desk_txt = "  •  ".join(str(d) for d in desk_dirs) if desk_dirs else "Desktop"
+            hdr = QLabel(
+                f"Automatically detects game shortcuts (.lnk, .url) and executables on your Desktop, "
+                f"extracts crisp icons, and configures VALORANT to launch through Riot Client.<br>"
+                f"<span style='color:#8b8ca6; font-size:11.5px;'>Scanned: {html.escape(desk_txt)}</span>"
+            )
+            hdr.setWordWrap(True)
+            lay.addWidget(hdr)
+
+            new_items = []
+            already_cnt = 0
+            for raw_rec in found:
+                is_dup = is_duplicate_game(
+                    self.data["games"],
+                    raw_rec.get("exe_path", ""),
+                    raw_rec.get("steam_appid"),
+                    launch_args=raw_rec.get("launch_args", ""),
+                    launch_uri=raw_rec.get("launch_uri", ""),
+                    riot_product=raw_rec.get("riot_product", ""),
+                )
+                if is_dup:
+                    already_cnt += 1
+                else:
+                    new_items.append(raw_rec)
+
+            checks = []
+            if not new_items:
+                empty_msg = (
+                    f"All {already_cnt} game(s) found on your Desktop are already in your library."
+                    if already_cnt > 0
+                    else "No new games were detected on your Desktop."
+                )
+                empty_lbl = QLabel(empty_msg)
+                empty_lbl.setWordWrap(True)
+                empty_lbl.setStyleSheet("color: #9ea0b8; padding: 16px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
+                lay.addWidget(empty_lbl)
+            else:
+                info_lbl = QLabel(
+                    f"Found <b>{len(new_items)}</b> new game(s) on your Desktop"
+                    + (f" ({already_cnt} already in library)." if already_cnt else ".")
+                )
+                lay.addWidget(info_lbl)
+
+                sc = QScrollArea()
+                sc.setWidgetResizable(True)
+                sc.setMinimumHeight(200)
+                sc.setMaximumHeight(340)
+                style_transparent_scroll_area(sc, t["accent"], t["btn"])
+                body = QWidget()
+                body.setStyleSheet("background: transparent;")
+                bl = QVBoxLayout(body)
+                bl.setContentsMargins(0, 0, 6, 0)
+                bl.setSpacing(6)
+
+                for raw_rec in new_items:
+                    card = QFrame()
+                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 9, 12, 9)
+                    cl.setSpacing(10)
+
+                    cb = QCheckBox()
+                    cb.setChecked(True)
+                    cb.setCursor(Qt.CursorShape.PointingHandCursor)
+                    cl.addWidget(cb)
+
+                    ic_lbl = QLabel()
+                    ic_lbl.setFixedSize(32, 32)
+                    ic_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    ic_lbl.setStyleSheet("background: #171626; border-radius: 7px; border: none;")
+                    ic_pm, _ = get_cached_tile_icon(
+                        raw_rec.get("icon_path", ""), raw_rec.get("exe_path", ""), has_cover=False, is_missing=False
+                    )
+                    if ic_pm is not None and not ic_pm.isNull():
+                        ic_lbl.setPixmap(ic_pm.scaled(26, 26, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                    else:
+                        ic_lbl.setPixmap(svg_pixmap("gamepad", t["btn"], 20, 14))
+                    cl.addWidget(ic_lbl)
+
+                    plat_tag = raw_rec.get("_platform_tag", "Desktop")
+                    sub_target = raw_rec.get("exe_path") or raw_rec.get("launch_uri") or ""
+                    if raw_rec.get("riot_product") == "valorant":
+                        sub_txt = "Riot Client auto-launch • Tracks VALORANT-Win64-Shipping.exe"
+                    else:
+                        sub_txt = f"{plat_tag}  •  {os.path.basename(sub_target) if sub_target else 'Shortcut'}"
+                    txt_lbl = QLabel(
+                        f"<b style='color:#ffffff;'>{html.escape(raw_rec['name'])}</b><br>"
+                        f"<span style='color:#9ea0b8; font-size:11px;'>{html.escape(sub_txt)}</span>"
+                    )
+                    txt_lbl.setWordWrap(True)
+                    txt_lbl.setStyleSheet("border: none; background: transparent;")
+                    cl.addWidget(txt_lbl, 1)
+                    bl.addWidget(card)
+                    checks.append((cb, raw_rec))
+
+                bl.addStretch()
+                sc.setWidget(body)
+                lay.addWidget(sc, 1)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addStretch()
+            if checks:
+                b_add = QPushButton(f"Add Selected ({len(checks)})")
+                b_add.setFixedHeight(36)
+                b_add.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_add.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+
+                def _sync_btn_label():
+                    sel_n = sum(1 for c, _ in checks if c.isChecked())
+                    b_add.setText(f"Add Selected ({sel_n})")
+                    b_add.setEnabled(sel_n > 0)
+
+                for c, _ in checks:
+                    c.stateChanged.connect(lambda _st: _sync_btn_label())
+
+                def _do_add():
+                    force_gpu = bool(self.data["settings"].get("force_high_gpu", True))
+                    dismissed = self.data["settings"].setdefault("dismissed_desktop_keys", [])
+                    added_n = 0
+                    for c, raw_rec in checks:
+                        if not c.isChecked():
+                            continue
+                        rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                        dkey = make_desktop_game_key(rec)
+                        if dkey in dismissed:
+                            dismissed.remove(dkey)
+                        if add_game_if_unique(self.data, rec):
+                            if force_gpu:
+                                self._apply_high_gpu_for_game(rec)
+                            added_n += 1
+                    save_data(self.data, self.reg_path)
+                    dlg.accept()
+                    if added_n > 0:
+                        self.refresh_ui(f"Added {added_n} game(s) from Desktop")
+                        self.notify(f"Added {added_n} game(s) from Desktop", "#22c55e")
+                        self._queue_missing_covers()
+
+                b_add.clicked.connect(_do_add)
+                row.addWidget(b_add)
+
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(36)
+            b_close.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.accept)
+            row.addWidget(b_close)
+            lay.addLayout(row)
+            dlg.exec()
 
         def manage_folders_dialog(self):
             t = self._cur_theme()
@@ -10473,9 +11881,10 @@ if HAS_PYSIDE6:
                 for f in folders:
                     for gname, gexe, gdir in scan_folder_for_games(Path(f)):
                         rec = make_game_record(gname, gexe, "folder", install_dir=gdir)
+                        enrich_new_game_record(rec)
                         if add_game_if_unique(self.data, rec):
                             if force_gpu:
-                                set_gpu_preference(gexe, True)
+                                self._apply_high_gpu_for_game(rec)
                             added += 1
                         else:
                             skipped += 1
@@ -10525,9 +11934,10 @@ if HAS_PYSIDE6:
                         install_dir=str(install_path) if install_path else "",
                         cover_path=find_local_steam_cover(appid, steam_dir=steam_root),
                     )
+                    enrich_new_game_record(rec, steam_dir=steam_root)
                     if add_game_if_unique(self.data, rec):
                         if exe_path and force_gpu:
-                            set_gpu_preference(exe_path, True)
+                            self._apply_high_gpu_for_game(rec)
                         added += 1
                     else:
                         skipped += 1
@@ -10750,6 +12160,12 @@ if HAS_PYSIDE6:
             if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
                 self.inspector._gid = ""
                 self.inspector.close_drawer()
+            removed_g = next((g for g in self.data["games"] if g["id"] == gid), None)
+            if removed_g is not None:
+                dkey = make_desktop_game_key(removed_g)
+                dismissed = self.data["settings"].setdefault("dismissed_desktop_keys", [])
+                if dkey and dkey not in dismissed:
+                    dismissed.append(dkey)
             self.data["games"] = [g for g in self.data["games"] if g["id"] != gid]
             self.selected_ids.discard(gid)
             save_data(self.data, self.reg_path)
@@ -11191,6 +12607,30 @@ if HAS_PYSIDE6:
             sgdb_opt_row.addWidget(b_fetch_now)
             lay.addLayout(sgdb_opt_row)
 
+            # Divider: Desktop Game Auto-Detector
+            div_desk = QFrame()
+            div_desk.setFixedHeight(1)
+            div_desk.setStyleSheet("background: #24233a;")
+            lay.addWidget(div_desk)
+
+            desk_hdr = QLabel("<b>Desktop Game Auto-Detector</b>")
+            desk_hdr.setStyleSheet("color: #ffffff; font-size: 13px;")
+            lay.addWidget(desk_hdr)
+
+            desk_row = QHBoxLayout()
+            desk_row.addWidget(QLabel("Auto-detect & add games from Desktop on startup:"))
+            sw_auto_desktop = ToggleSwitch(bool(s.get("auto_scan_desktop", True)))
+            sw_auto_desktop.accent = t["accent"]
+            desk_row.addWidget(sw_auto_desktop)
+            desk_row.addStretch()
+            b_scan_desk_s = QPushButton("Scan Now")
+            b_scan_desk_s.setFixedHeight(30)
+            b_scan_desk_s.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_scan_desk_s.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-weight: 600; }")
+            b_scan_desk_s.clicked.connect(lambda: (dlg.accept(), self.show_desktop_scan_dialog()))
+            desk_row.addWidget(b_scan_desk_s)
+            lay.addLayout(desk_row)
+
             # Divider: Built-In GitHub Auto-Updater
             div3 = QFrame()
             div3.setFixedHeight(1)
@@ -11315,6 +12755,7 @@ if HAS_PYSIDE6:
                 self._sync_discord_rpc_async()
                 s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
                 s["global_post_exit_cmd"] = ed_global_post.text().strip()
+                s["auto_scan_desktop"] = bool(sw_auto_desktop._checked)
                 s["auto_check_updates"] = bool(sw_auto_upd._checked)
                 s["steamgriddb_api_key"] = ed_sgdb.text().strip()
                 s["sgdb_auto_art"] = bool(sw_sgdb_auto._checked)
@@ -12027,7 +13468,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.7.1 GamesBai Launcher test suite (43 groups)...")
+    print("Running v5.8.0 GamesBai Launcher test suite (46 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -12782,7 +14223,125 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 43 v5.7.1 AUTOMATED TEST GROUPS PASSED!")
+
+        # 44. Special VALORANT / Riot Client auto-launcher & runtime redirection
+        riot_pd = tmp / "ProgramData"
+        (riot_pd / "Riot Games").mkdir(parents=True)
+        riot_client_dir = tmp / "Riot Games" / "Riot Client"
+        riot_client_dir.mkdir(parents=True)
+        riot_exe = riot_client_dir / "RiotClientServices.exe"
+        riot_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (riot_pd / "Riot Games" / "RiotClientInstalls.json").write_text(
+            json.dumps({"rc_live": str(riot_exe), "rc_default": str(riot_exe)}),
+            encoding="utf-8",
+        )
+        val_live = tmp / "Riot Games" / "VALORANT" / "live"
+        val_bin = val_live / "ShooterGame" / "Binaries" / "Win64"
+        val_bin.mkdir(parents=True)
+        val_exe = val_live / "VALORANT.exe"
+        val_exe.write_bytes(b"MZ" + b"\x00" * 128)
+        val_ship = val_bin / "VALORANT-Win64-Shipping.exe"
+        val_ship.write_bytes(b"MZ" + b"\x00" * 256)
+
+        assert is_valorant_exe(str(val_exe)) is True
+        assert is_valorant_exe(str(val_ship)) is True
+        assert is_valorant_exe(str(riot_exe), VALORANT_LAUNCH_ARGS) is True
+        assert is_valorant_exe(str(riot_exe), "--launch-product=league_of_legends") is False
+        assert norm_path_key(find_riot_client_exe(str(val_exe), programdata_dir=riot_pd)) == norm_path_key(str(riot_exe))
+
+        val_rec = make_game_record("Valorant", str(val_exe), "local", install_dir=str(val_live))
+        assert configure_valorant_record(val_rec, programdata_dir=riot_pd) is True
+        assert val_rec["name"] == "VALORANT"
+        assert norm_path_key(val_rec["exe_path"]) == norm_path_key(str(riot_exe))
+        assert "--launch-product=valorant" in val_rec["launch_args"]
+        assert "--launch-patchline=live" in val_rec["launch_args"]
+        assert val_rec["watch_exe"] == VALORANT_WATCH_EXE
+        assert val_rec["riot_product"] == "valorant"
+        assert norm_path_key(val_rec["icon_path"]) == norm_path_key(str(val_exe))
+        assert norm_path_key(val_rec["install_dir"]) == norm_path_key(str(val_live))
+
+        # Pre-existing legacy VALORANT.exe entry still auto-redirects inside build_launch_plan()
+        legacy_val = make_game_record("Valorant", str(val_exe), "local")
+        lp_val = build_launch_plan(legacy_val, set(), riot_client_override=str(riot_exe))
+        assert lp_val["action"] == "local"
+        assert norm_path_key(lp_val["exe_path"]) == norm_path_key(str(riot_exe))
+        assert "--launch-product=valorant" in lp_val["args"]
+        assert lp_val["watch_exe"] == VALORANT_WATCH_EXE
+
+        # Riot Client multi-game duplicate handling: LoL + VALORANT coexist, duplicate VALORANT blocked
+        lol_rec = make_game_record("League of Legends", str(riot_exe), "local")
+        lol_rec["launch_args"] = "--launch-product=league_of_legends --launch-patchline=live"
+        lol_rec["riot_product"] = "league_of_legends"
+        assert is_duplicate_game([val_rec], str(riot_exe), launch_args=lol_rec["launch_args"], riot_product="league_of_legends") is False
+        assert is_duplicate_game([val_rec], str(val_exe)) is True
+
+        # 45. Auto Icon Detector (local .ico scoring, bad-name filtering, wrapper fallback & shortcut icons)
+        ic_game_dir = tmp / "Games" / "CyberRunner"
+        ic_game_dir.mkdir(parents=True)
+        ic_exe = ic_game_dir / "CyberRunner.exe"
+        ic_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (ic_game_dir / "uninstall.ico").write_bytes(b"\x00\x00\x01\x00" + b"\x00" * 512)
+        good_ico = ic_game_dir / "CyberRunner.ico"
+        png_256_hdr = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 256, 256) + b"\x08\x06\x00\x00\x00" + b"\x00" * 256
+        good_ico.write_bytes(
+            struct.pack("<HHH", 0, 1, 1)
+            + struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, len(png_256_hdr), 22)
+            + png_256_hdr
+        )
+        det_ic = auto_detect_game_icon(str(ic_exe), str(ic_game_dir), "CyberRunner")
+        assert norm_path_key(det_ic) == norm_path_key(str(good_ico)), f"Expected {good_ico}, got {det_ic}"
+        assert _clean_shortcut_icon_path(r"C:\Windows\System32\shell32.dll,3") == ""
+        assert norm_path_key(_clean_shortcut_icon_path(f"{good_ico},0")) == norm_path_key(str(good_ico))
+
+        # 46. Desktop Game Auto-Detector (.url, .lnk, .exe, non-game filtering & Valorant shortcut)
+        fake_desk = tmp / "FakeDesktop"
+        fake_desk.mkdir()
+        # Non-game browser shortcut (must be ignored)
+        chrome_exe = tmp / "Apps" / "chrome.exe"
+        chrome_exe.parent.mkdir(parents=True)
+        chrome_exe.write_bytes(b"MZ" + b"\x00" * 32)
+        chrome_lnk = fake_desk / "Google Chrome.lnk"
+        chrome_lnk.write_bytes(b"LNK")
+        # VALORANT desktop shortcut pointing to RiotClientServices.exe
+        val_lnk = fake_desk / "VALORANT.lnk"
+        val_lnk.write_bytes(b"LNK")
+        # Standalone Unity game shortcut
+        unity_dir = tmp / "MyIndie" / "StarBlaster"
+        unity_dir.mkdir(parents=True)
+        unity_exe = unity_dir / "StarBlaster.exe"
+        unity_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (unity_dir / "UnityPlayer.dll").write_bytes(b"MZ" + b"\x00" * 32)
+        unity_lnk = fake_desk / "StarBlaster.lnk"
+        unity_lnk.write_bytes(b"LNK")
+        # Steam .url desktop shortcut
+        st_url = fake_desk / "Hades.url"
+        st_url.write_text("[InternetShortcut]\nURL=steam://rungameid/1145360\n", encoding="utf-8")
+        # Non-game website .url (must be ignored)
+        web_url = fake_desk / "YouTube.url"
+        web_url.write_text("[InternetShortcut]\nURL=https://youtube.com\n", encoding="utf-8")
+
+        def _fake_lnk_resolver(paths):
+            return {
+                norm_path_key(str(chrome_lnk)): {"target": str(chrome_exe), "args": "", "cwd": str(chrome_exe.parent), "icon": ""},
+                norm_path_key(str(val_lnk)): {"target": str(riot_exe), "args": VALORANT_LAUNCH_ARGS, "cwd": str(riot_client_dir), "icon": f"{val_exe},0"},
+                norm_path_key(str(unity_lnk)): {"target": str(unity_exe), "args": "", "cwd": str(unity_dir), "icon": ""},
+            }
+
+        desk_found = scan_desktop_for_games(
+            desktop_dirs=[fake_desk],
+            lnk_resolver=_fake_lnk_resolver,
+            steam_dir=steam_root,
+            riot_client_override=str(riot_exe),
+            programdata_dir=riot_pd,
+        )
+        desk_names = {g["name"] for g in desk_found}
+        assert "Google Chrome" not in desk_names and "YouTube" not in desk_names
+        assert {"VALORANT", "StarBlaster", "Hades"}.issubset(desk_names), f"Unexpected desktop scan: {desk_names}"
+        val_desk = next(g for g in desk_found if g["name"] == "VALORANT")
+        assert val_desk["watch_exe"] == VALORANT_WATCH_EXE
+        assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe))
+
+    print("ALL 46 v5.8.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
