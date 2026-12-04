@@ -1,0 +1,200 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v5.3.2)'
+        required: true
+        default: 'v5.3.2'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Ensure icon.ico exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "icon.ico")) {
+            python -m pip install Pillow
+            python generate_icon.py
+          }
+
+      - name: Run automated self-test suite (22 groups)
+        shell: pwsh
+        run: python launcher.py --self-test
+
+      - name: Build optimized standalone app with PyInstaller
+        shell: pwsh
+        run: |
+          $args = @(
+            '-m', 'PyInstaller',
+            '--noconsole', '--onedir', '--clean', '--noconfirm',
+            '--optimize', '2',
+            '--icon=icon.ico', '--add-data', 'icon.ico;.',
+            '--hidden-import', 'PySide6.QtCore',
+            '--hidden-import', 'PySide6.QtGui',
+            '--hidden-import', 'PySide6.QtWidgets',
+            '--hidden-import', 'PySide6.QtSvg',
+            '--hidden-import', 'PySide6.QtNetwork',
+            '--exclude-module', 'PySide6.QtWebEngineCore',
+            '--exclude-module', 'PySide6.QtWebEngineWidgets',
+            '--exclude-module', 'PySide6.QtWebEngineQuick',
+            '--exclude-module', 'PySide6.QtWebChannel',
+            '--exclude-module', 'PySide6.QtQml',
+            '--exclude-module', 'PySide6.QtQuick',
+            '--exclude-module', 'PySide6.QtQuickWidgets',
+            '--exclude-module', 'PySide6.QtQuick3D',
+            '--exclude-module', 'PySide6.QtQuickControls2',
+            '--exclude-module', 'PySide6.QtMultimedia',
+            '--exclude-module', 'PySide6.QtMultimediaWidgets',
+            '--exclude-module', 'PySide6.Qt3DCore',
+            '--exclude-module', 'PySide6.Qt3DRender',
+            '--exclude-module', 'PySide6.Qt3DInput',
+            '--exclude-module', 'PySide6.Qt3DLogic',
+            '--exclude-module', 'PySide6.Qt3DExtras',
+            '--exclude-module', 'PySide6.Qt3DAnimation',
+            '--exclude-module', 'PySide6.QtCharts',
+            '--exclude-module', 'PySide6.QtDataVisualization',
+            '--exclude-module', 'PySide6.QtGraphs',
+            '--exclude-module', 'PySide6.QtPdf',
+            '--exclude-module', 'PySide6.QtPdfWidgets',
+            '--exclude-module', 'PySide6.QtPrintSupport',
+            '--exclude-module', 'PySide6.QtSql',
+            '--exclude-module', 'PySide6.QtTest',
+            '--exclude-module', 'PySide6.QtBluetooth',
+            '--exclude-module', 'PySide6.QtNfc',
+            '--exclude-module', 'PySide6.QtPositioning',
+            '--exclude-module', 'PySide6.QtLocation',
+            '--exclude-module', 'PySide6.QtSensors',
+            '--exclude-module', 'PySide6.QtSerialPort',
+            '--exclude-module', 'PySide6.QtRemoteObjects',
+            '--exclude-module', 'PySide6.QtScxml',
+            '--exclude-module', 'PySide6.QtStateMachine',
+            '--exclude-module', 'PySide6.QtTextToSpeech',
+            '--exclude-module', 'PySide6.QtWebSockets',
+            '--exclude-module', 'PySide6.QtXml',
+            '--exclude-module', 'PySide6.QtDesigner',
+            '--exclude-module', 'PySide6.QtHelp',
+            '--exclude-module', 'PySide6.QtUiTools',
+            '--exclude-module', 'PySide6.QtDBus',
+            '--exclude-module', 'PySide6.QtConcurrent',
+            '--exclude-module', 'PySide6.QtAxContainer',
+            '--exclude-module', 'PIL',
+            '--exclude-module', 'tkinter',
+            '--exclude-module', '_tkinter',
+            '--exclude-module', 'unittest',
+            '--exclude-module', 'pydoc',
+            '--exclude-module', 'doctest',
+            '--exclude-module', 'pdb',
+            '--exclude-module', 'bdb',
+            '--exclude-module', 'sqlite3',
+            '--exclude-module', 'xmlrpc',
+            '--exclude-module', 'ftplib',
+            '--exclude-module', 'imaplib',
+            '--exclude-module', 'poplib',
+            '--exclude-module', 'smtplib',
+            '--exclude-module', 'turtle',
+            '--exclude-module', 'turtledemo',
+            '--exclude-module', 'lib2to3',
+            '--exclude-module', 'setuptools',
+            '--exclude-module', 'pip',
+            '--exclude-module', 'ensurepip',
+            '--exclude-module', 'venv',
+            '--exclude-module', 'pytest',
+            '--exclude-module', 'numpy',
+            '--exclude-module', 'scipy',
+            '--exclude-module', 'matplotlib',
+            '--exclude-module', 'pandas',
+            '--exclude-module', 'PyQt5',
+            '--exclude-module', 'PyQt6',
+            '--exclude-module', 'wx',
+            '--name', 'GamesBaiLauncher',
+            'launcher.py'
+          )
+          & python @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Trim unused Qt6 translations, software OpenGL, and plugins
+        shell: pwsh
+        run: |
+          $qtDir = "dist\GamesBaiLauncher\_internal\PySide6"
+          foreach ($dir in @("translations", "qml")) {
+            $p = Join-Path $qtDir $dir
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+          }
+          $dllPatterns = @(
+            "opengl32sw.dll", "d3dcompiler_47.dll",
+            "Qt6Quick*.dll", "Qt6Qml*.dll", "Qt6Pdf*.dll", "Qt6Multimedia*.dll",
+            "Qt6Web*.dll", "Qt6Designer*.dll", "Qt6Sql*.dll", "Qt63D*.dll",
+            "Qt6Charts*.dll", "Qt6VirtualKeyboard*.dll", "Qt6ShaderTools*.dll",
+            "Qt6TextToSpeech*.dll", "Qt6Positioning*.dll", "Qt6Sensors*.dll",
+            "Qt6Bluetooth*.dll", "Qt6RemoteObjects*.dll", "Qt6WebSockets*.dll",
+            "Qt6PrintSupport*.dll", "Qt6Xml*.dll", "Qt6DataVisualization*.dll",
+            "Qt6Graphs*.dll", "Qt6Help*.dll"
+          )
+          foreach ($pat in $dllPatterns) {
+            Get-ChildItem -Path $qtDir -Filter $pat -ErrorAction SilentlyContinue | Remove-Item -Force
+          }
+          $unusedPlugins = @(
+            "sqldrivers", "texttospeech", "multimedia", "position", "sensors",
+            "sceneparsers", "renderers", "qmltooling", "generic", "platforminputcontexts",
+            "designer", "geoservices", "canbus", "assetimporters", "geometryloaders",
+            "networkinformation", "tls", "printsupport", "webview"
+          )
+          foreach ($plug in $unusedPlugins) {
+            $pp = Join-Path $qtDir "plugins\$plug"
+            if (Test-Path $pp) { Remove-Item $pp -Recurse -Force }
+          }
+          $mb = (Get-ChildItem -Recurse "dist\GamesBaiLauncher" | Measure-Object -Property Length -Sum).Sum / 1MB
+          Write-Host ("Optimized dist\GamesBaiLauncher size: {0:N1} MB" -f $mb)
+
+      - name: Create Portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path "dist\GamesBaiLauncher\*" -DestinationPath "GamesBaiLauncher_Portable.zip" -Force
+
+      - name: Build Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "C:\ProgramData\chocolatey\bin\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc installer.iss
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          gh release create $tag `
+            "Output\GamesBaiLauncher_Setup.exe#GamesBaiLauncher_Setup.exe (Windows Installer)" `
+            "GamesBaiLauncher_Portable.zip#GamesBaiLauncher_Portable.zip (Portable Edition)" `
+            --title "GamesBai Launcher $tag" `
+            --generate-notes
