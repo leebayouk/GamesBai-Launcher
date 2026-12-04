@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import ctypes
 import datetime
 import gc
@@ -37,7 +38,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.7.0"
+APP_VERSION = "5.7.1"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -215,7 +216,6 @@ SVG_ICONS = {
     "aspect_portrait": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2.5" width="13" height="19" rx="2.5"/></svg>',
     "aspect_square": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>',
     "storage": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="{c}"/><line x1="12" y1="17" x2="17" y2="17"/></svg>',
-    "big_picture": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="17" x2="12" y2="20"/><circle cx="15" cy="10.5" r="1.1" fill="{c}"/><line x1="7.5" y1="10.5" x2="10.5" y2="10.5"/><line x1="9" y1="9" x2="9" y2="12"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
 }
 
@@ -1604,6 +1604,7 @@ def _unquote_win_token(tok: str) -> str:
 
 
 _LAUNCHER_POLLUTED_ENV_VARS = frozenset({
+    "_MEIPASS",
     "_MEIPASS2",
     "PYINSTALLER_RESET_ENVIRONMENT",
     "PYTHONHOME",
@@ -1652,7 +1653,10 @@ def build_clean_game_env(
         ku = k.upper()
         if ku == "VIRTUAL_ENV":
             venv_dir = str(v or "")
-        if ku in _LAUNCHER_POLLUTED_ENV_VARS:
+        if (
+            ku in _LAUNCHER_POLLUTED_ENV_VARS
+            or ku.startswith(("_PYI", "PYINSTALLER_", "PYSIDE", "SHIBOKEN"))
+        ):
             continue
         if ku == "PATH":
             if path_key is None:
@@ -1704,6 +1708,52 @@ def build_clean_game_env(
     return env
 
 
+_WIN32_DLL_DIR_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def clean_win32_dll_search_dir():
+    r"""Temporarily clear PyInstaller's SetDllDirectoryW(_internal) before spawning child processes.
+    On Windows, SetDllDirectoryW is inherited by CreateProcess/subprocess.Popen and searched BEFORE
+    C:\Windows\System32, causing modded games like Geometry Dash + Geode to load PyInstaller's
+    bundled older msvcp140.dll/vcruntime140.dll instead of the user's up-to-date System32 runtime.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+    with _WIN32_DLL_DIR_LOCK:
+        prev_dir = None
+        cleared = False
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetDllDirectoryW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p]
+            k32.GetDllDirectoryW.restype = ctypes.c_uint32
+            k32.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
+            k32.SetDllDirectoryW.restype = ctypes.c_int
+
+            buf_len = int(k32.GetDllDirectoryW(0, None) or 0)
+            if buf_len > 1:
+                buf = ctypes.create_unicode_buffer(buf_len + 1)
+                if k32.GetDllDirectoryW(buf_len + 1, buf):
+                    prev_dir = buf.value or None
+            if prev_dir is None and getattr(sys, "frozen", False):
+                mp = getattr(sys, "_MEIPASS", None)
+                if mp:
+                    prev_dir = str(mp)
+            if k32.SetDllDirectoryW(None):
+                cleared = True
+        except Exception:
+            cleared = False
+        try:
+            yield
+        finally:
+            if cleared and prev_dir:
+                try:
+                    ctypes.windll.kernel32.SetDllDirectoryW(prev_dir)
+                except Exception:
+                    pass
+
+
 def prepare_action_argv(cmd_str: str, platform_name: str = None) -> tuple:
     """Build (argv, cwd, is_script) for pre-launch / post-exit actions, handling .bat, .cmd, and .ps1."""
     cleaned = (cmd_str or "").strip()
@@ -1744,7 +1794,8 @@ def run_action_command(cmd_str: str, wait: bool = False, timeout: int = 12) -> b
         return False
     try:
         cflags = subprocess.CREATE_NO_WINDOW if (sys.platform == "win32" and is_script) else 0
-        proc = subprocess.Popen(argv, cwd=cwd, env=build_clean_game_env(), creationflags=cflags)
+        with clean_win32_dll_search_dir():
+            proc = subprocess.Popen(argv, cwd=cwd, env=build_clean_game_env(), creationflags=cflags)
         if wait or is_script:
             try:
                 proc.wait(timeout=max(1, int(timeout)))
@@ -1830,7 +1881,8 @@ def boost_restore_apps(saved_apps: list) -> int:
         if pname and is_process_running_by_name(pname):
             continue
         try:
-            subprocess.Popen([epath], cwd=os.path.dirname(epath), env=build_clean_game_env())
+            with clean_win32_dll_search_dir():
+                subprocess.Popen([epath], cwd=os.path.dirname(epath), env=build_clean_game_env())
             restored += 1
         except Exception:
             continue
@@ -1878,12 +1930,13 @@ def close_storefront_clients(client_names: list, steam_dir: Path = None, grace_w
             steam_exe = (sdir / "steam.exe") if sdir else None
             if steam_exe and steam_exe.is_file():
                 try:
-                    subprocess.Popen(
-                        [str(steam_exe), "-shutdown"],
-                        cwd=str(sdir),
-                        env=build_clean_game_env(),
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
+                    with clean_win32_dll_search_dir():
+                        subprocess.Popen(
+                            [str(steam_exe), "-shutdown"],
+                            cwd=str(sdir),
+                            env=build_clean_game_env(),
+                            creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
                     deadline = time.time() + max(1.0, float(grace_wait_sec))
                     while time.time() < deadline and is_process_running_by_name("steam.exe"):
                         time.sleep(0.25)
@@ -2261,7 +2314,8 @@ def switch_steam_account(account_name: str, steam_dir: Path = None, relaunch: bo
 
     if relaunch:
         try:
-            subprocess.Popen([str(sdir / "steam.exe")], cwd=str(sdir), env=build_clean_game_env())
+            with clean_win32_dll_search_dir():
+                subprocess.Popen([str(sdir / "steam.exe")], cwd=str(sdir), env=build_clean_game_env())
         except Exception as exc:
             return False, f"Account updated, but failed to restart Steam: {exc}"
 
@@ -2770,7 +2824,8 @@ def get_app_graphics_prefs(exe_path: str) -> dict:
         winreg.CloseKey(key)
         toks = parse_gpu_pref_tokens(str(val))
         out["high_perf_gpu"] = (toks.get("GpuPreference") == "2")
-        out["auto_hdr"] = (toks.get("AutoHDREnable") == "1")
+        hdr_v = toks.get("AutoHDREnable")
+        out["auto_hdr"] = bool(hdr_v is not None and hdr_v.strip() not in ("", "0"))
         out["windowed_opt"] = (toks.get("SwapEffectUpgradeEnable") == "1")
     except Exception:
         pass
@@ -2799,6 +2854,9 @@ def set_app_graphics_pref(exe_path: str, pref_key: str, enable: bool) -> bool:
         toks = parse_gpu_pref_tokens(str(existing))
         if enable:
             toks[reg_tok] = on_val
+            # Windows 11 Auto HDR requires Optimizations for Windowed Games
+            if pref_key == "auto_hdr":
+                toks["SwapEffectUpgradeEnable"] = "1"
         else:
             toks.pop(reg_tok, None)
         wkey = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_SET_VALUE)
@@ -3018,6 +3076,11 @@ def build_discord_activity_payload(
     }
 
 
+def discord_ipc_pipe_path(index: int = 0) -> str:
+    r"""Return the exact Windows named pipe path (\\.\pipe\discord-ipc-N) for Discord local IPC."""
+    return "\\\\.\\pipe\\discord-ipc-" + str(int(index))
+
+
 class DiscordRPCClient:
     """Pure-Python, zero-dependency Discord local IPC Rich Presence client (Windows named pipes).
     Zero background threads and zero open handles when disabled or idle.
@@ -3068,7 +3131,7 @@ class DiscordRPCClient:
             return True
         self._close_unlocked()
         for idx in range(10):
-            pipe_path = rf"\.\pipe\discord-ipc-{idx}"
+            pipe_path = discord_ipc_pipe_path(idx)
             try:
                 fh = open(pipe_path, "r+b", buffering=0)
             except OSError:
@@ -3373,7 +3436,9 @@ def launch_elevated_and_wait(
     sei.lpDirectory = os.path.dirname(exe_path)
     sei.nShow = 1
 
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+    with clean_win32_dll_search_dir():
+        ok_exec = bool(ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)))
+    if not ok_exec:
         return False
     if sei.hProcess:
         k32 = ctypes.windll.kernel32
@@ -5136,10 +5201,22 @@ if HAS_PYSIDE6:
             p.drawLine(cx, cy + 2, cx + 4, cy - 2)
 
     class BrandLogo(QWidget):
-        def __init__(self, parent=None):
+        clicked = Signal()
+
+        def __init__(self, size: int = 40, clickable: bool = False, parent=None):
             super().__init__(parent)
-            self.setFixedSize(40, 40)
+            self.setFixedSize(int(size), int(size))
             self.accent = "#a855f7"
+            self._clickable = bool(clickable)
+            if self._clickable:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def mouseReleaseEvent(self, event):
+            if self._clickable and event.button() == Qt.MouseButton.LeftButton:
+                self.clicked.emit()
+                event.accept()
+                return
+            super().mouseReleaseEvent(event)
 
         def paintEvent(self, event):
             p = QPainter(self)
@@ -6138,29 +6215,25 @@ if HAS_PYSIDE6:
                     grad.setColorAt(1.0, QColor(self.theme["card"]))
                 p.fillRect(rect, QBrush(grad))
 
-                # Compute exact vertical safe-zone between top chrome and centered game title
-                top_safe = rect.y() + 26.0
-                title_top = float(self.title_w.y()) if (hasattr(self, "title_w") and self.title_w.y() > 0) else (rect.bottom() - 48.0)
-                bot_safe = max(top_safe + 36.0, title_top - 6.0)
-                avail_h = bot_safe - top_safe
-                ic_cx = rect.x() + rect.width() * 0.5
-                ic_cy = top_safe + avail_h * 0.5
-
                 if self.icon_large is not None:
+                    ic_cx = rect.x() + rect.width() * 0.5
+                    ic_cy = rect.y() + rect.height() * 0.37
                     ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
-                    # Cap icon cleanly inside safe zone so it never overlaps title or top status pill
-                    pad_est = 5.0
-                    max_by_box = max(30.0, avail_h - pad_est * 2.0)
-                    max_by_tile = min(80.0, min(rect.width(), rect.height()) * 0.37)
-                    max_ic = min(max_by_box, max_by_tile)
+                    max_ic = max(48.0, min(82.0, min(rect.width(), rect.height()) * 0.36))
                     ratio = min(max_ic / ipw, max_ic / iph)
                     if max(ipw, iph) <= 32.0:
                         # Avoid blurring genuinely low-res legacy icons beyond 2x
                         ratio = min(ratio, 2.0)
                     dw, dh = ipw * ratio, iph * ratio
                     # Compact pedestal box hugging the icon with slim balanced padding
-                    pad = max(3.5, min(6.0, max(dw, dh) * 0.08))
+                    pad = max(4.0, min(6.0, max(dw, dh) * 0.075))
                     ped_w, ped_h = dw + pad * 2.0, dh + pad * 2.0
+                    # Keep classic upper-center default position; only nudge slightly up if hover/playing title would collide
+                    title_top = float(self.title_w.y()) if (hasattr(self, "title_w") and self.title_w.y() > 0) else rect.bottom()
+                    max_cy = title_top - 4.0 - ped_h * 0.5
+                    min_cy = rect.y() + 14.0 + ped_h * 0.5
+                    if ic_cy > max_cy:
+                        ic_cy = max(min_cy, max_cy)
                     ped_rect = QRectF(ic_cx - ped_w * 0.5, ic_cy - ped_h * 0.5, ped_w, ped_h)
                     ped_r = min(ped_w, ped_h) * 0.16
                     p.setPen(QPen(QColor(255, 255, 255, 64), 1.1))
@@ -6179,7 +6252,7 @@ if HAS_PYSIDE6:
                 else:
                     p.setFont(self._font_initials)
                     p.setPen(QColor(255, 255, 255, 130))
-                    p.drawText(QRectF(rect.x(), top_safe, rect.width(), avail_h), Qt.AlignmentFlag.AlignCenter, self._initials)
+                    p.drawText(QRectF(rect.x(), rect.y() + 14, rect.width(), rect.height() * 0.55), Qt.AlignmentFlag.AlignCenter, self._initials)
 
             # 2) Subtle glass tint
             glass_alpha = int(10 + (self.glass_blur / 100.0) * 40)
@@ -6396,6 +6469,7 @@ if HAS_PYSIDE6:
             self.icon_name = icon_name
             self.use_rail = use_rail
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.setFixedHeight(34)
 
             lay = QHBoxLayout(self)
@@ -6431,13 +6505,13 @@ if HAS_PYSIDE6:
             left_b = "none" if self.use_rail else (f"3px solid {accent}" if active else "3px solid transparent")
             if active:
                 self.setStyleSheet(
-                    f"QPushButton {{ background: {soft_bg}; border: none; border-left: {left_b}; border-radius: 9px; }}"
+                    f"QPushButton {{ background: {soft_bg}; border: none; border-left: {left_b}; border-radius: 9px; outline: none; }}"
                 )
                 self.txt_lbl.setStyleSheet("color: #ffffff; font-size: 13.5px; font-weight: 600; background: transparent; border: none;")
                 self.cnt_lbl.setStyleSheet(f"color: {accent}; font-size: 12px; font-weight: 600; background: transparent; border: none;")
             else:
                 self.setStyleSheet(
-                    f"QPushButton {{ background: transparent; border: none; border-left: {left_b}; border-radius: 9px; }}"
+                    f"QPushButton {{ background: transparent; border: none; border-left: {left_b}; border-radius: 9px; outline: none; }}"
                     "QPushButton:hover { background: rgba(255, 255, 255, 10); }"
                 )
                 self.txt_lbl.setStyleSheet("color: #b4b6cc; font-size: 13.5px; background: transparent; border: none;")
@@ -7121,6 +7195,8 @@ if HAS_PYSIDE6:
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
             if g and g.get("exe_path"):
                 set_app_graphics_pref(g["exe_path"], "auto_hdr", val)
+                if val:
+                    self._sw_wopt.setChecked(True)
                 self._win.notify(f"Win11 Auto HDR {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_wopt_toggled(self, val: bool):
@@ -7159,492 +7235,6 @@ if HAS_PYSIDE6:
             if self._progress > 0.01:
                 p = QPainter(self)
                 p.fillRect(self.rect(), QColor(5, 5, 12, int(135 * self._progress)))
-
-    # =========================================================================
-    # Fullscreen Controller ("Big Picture") Mode (Zero Idle CPU When Closed)
-    # =========================================================================
-
-    class BigPictureCard(QFrame):
-        clicked = Signal(int)
-        double_clicked = Signal(int)
-
-        def __init__(self, idx: int, game: dict, theme: dict, is_running: bool, is_missing: bool, parent=None):
-            super().__init__(parent)
-            self.idx = idx
-            self.game = game
-            self.theme = theme
-            self.is_running = is_running
-            self.is_missing = is_missing
-            self.focused = False
-            self.setFixedSize(258, 212)
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.icon_large, _ = get_cached_tile_icon(
-                game.get("icon_path", ""), game.get("exe_path", ""), has_cover=False, is_missing=is_missing
-            )
-            self._initials = "".join(w[0] for w in game["name"].split()[:2]).upper() or "G"
-            self._font_title = QFont("Segoe UI", 12, QFont.Weight.ExtraBold)
-            self._font_meta = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
-            self._font_init = QFont("Segoe UI", 28, QFont.Weight.Bold)
-
-        def set_focused(self, val: bool):
-            b = bool(val)
-            if self.focused != b:
-                self.focused = b
-                self.update()
-
-        def mousePressEvent(self, event):
-            if event.button() == Qt.MouseButton.LeftButton:
-                self.clicked.emit(self.idx)
-                event.accept()
-                return
-            super().mousePressEvent(event)
-
-        def mouseDoubleClickEvent(self, event):
-            if event.button() == Qt.MouseButton.LeftButton:
-                self.double_clicked.emit(self.idx)
-                event.accept()
-                return
-            super().mouseDoubleClickEvent(event)
-
-        def paintEvent(self, event):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-
-            w, h = float(self.width()), float(self.height())
-            inset = 4.0 if self.focused else 9.0
-            rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
-            clip = QPainterPath()
-            clip.addRoundedRect(rect, 16, 16)
-            p.setClipPath(clip)
-
-            accent = (self.game.get("custom_color") or "").strip() or self.theme["accent"]
-            grad = QLinearGradient(0, 0, w, h)
-            if self.is_missing:
-                grad.setColorAt(0.0, QColor("#2a2a30"))
-                grad.setColorAt(1.0, QColor("#17171d"))
-            else:
-                c1 = QColor(accent)
-                c1.setAlpha(135 if self.focused else 85)
-                grad.setColorAt(0.0, c1)
-                grad.setColorAt(1.0, QColor(self.theme["card"]))
-            p.fillRect(rect, QBrush(grad))
-
-            # Centered icon pedestal in upper safe zone
-            ic_cx = rect.x() + rect.width() * 0.5
-            ic_cy = rect.y() + rect.height() * 0.39
-            if self.icon_large is not None:
-                ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
-                ratio = min(74.0 / ipw, 74.0 / iph)
-                if max(ipw, iph) <= 32.0:
-                    ratio = min(ratio, 2.0)
-                dw, dh = ipw * ratio, iph * ratio
-                pad = 6.0
-                ped = QRectF(ic_cx - (dw + pad * 2.0) * 0.5, ic_cy - (dh + pad * 2.0) * 0.5, dw + pad * 2.0, dh + pad * 2.0)
-                p.setPen(QPen(QColor(255, 255, 255, 80 if self.focused else 48), 1.2))
-                p.setBrush(QColor(12, 12, 22, 185))
-                p.drawRoundedRect(ped, 12, 12)
-                p.drawPixmap(QRectF(ic_cx - dw * 0.5, ic_cy - dh * 0.5, dw, dh), self.icon_large, QRectF(0.0, 0.0, ipw, iph))
-            else:
-                p.setFont(self._font_init)
-                p.setPen(QColor(255, 255, 255, 145))
-                p.drawText(QRectF(rect.x(), rect.y() + 18, rect.width(), rect.height() * 0.48), Qt.AlignmentFlag.AlignCenter, self._initials)
-
-            dark = QLinearGradient(0, h * 0.44, 0, h)
-            dark.setColorAt(0.0, QColor(8, 8, 15, 0))
-            dark.setColorAt(0.60, QColor(8, 8, 15, 200))
-            dark.setColorAt(1.0, QColor(8, 8, 15, 248))
-            p.fillRect(rect, QBrush(dark))
-
-            # Status / Favorite badges
-            if self.is_running:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(22, 101, 52, 240))
-                p.drawRoundedRect(QRectF(rect.x() + 12, rect.y() + 12, 80, 22), 11, 11)
-                p.setPen(QColor("#bbf7d0"))
-                p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-                p.drawText(QRectF(rect.x() + 12, rect.y() + 12, 80, 22), Qt.AlignmentFlag.AlignCenter, "● PLAYING")
-            elif self.game.get("favorite"):
-                p.drawPixmap(int(rect.right() - 28), int(rect.y() + 12), svg_pixmap("star_fill", "#facc15", 16, 16))
-
-            # Centered title + playtime / size
-            p.setFont(self._font_title)
-            fm = p.fontMetrics()
-            title_el = fm.elidedText(self.game["name"], Qt.TextElideMode.ElideRight, int(rect.width() - 22))
-            p.setPen(QColor("#ffffff"))
-            p.drawText(QRectF(rect.x() + 11, rect.bottom() - 50, rect.width() - 22, 24), Qt.AlignmentFlag.AlignCenter, title_el)
-
-            parts = []
-            if int(self.game.get("playtime_sec", 0)) >= 60:
-                parts.append(fmt_playtime(self.game["playtime_sec"]))
-            if int(self.game.get("install_size_bytes") or 0) > 0:
-                parts.append(fmt_bytes(self.game["install_size_bytes"]))
-            if not parts:
-                parts.append(self.game.get("source", "local").capitalize())
-            p.setFont(self._font_meta)
-            p.setPen(QColor("#cbd5e1"))
-            p.drawText(QRectF(rect.x() + 11, rect.bottom() - 26, rect.width() - 22, 18), Qt.AlignmentFlag.AlignCenter, "  •  ".join(parts))
-
-            p.setClipping(False)
-            if self.focused:
-                glow_col = QColor(self.theme["btn"])
-                glow_col.setAlpha(95)
-                p.setPen(QPen(glow_col, 6.0))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), 17, 17)
-                p.setPen(QPen(QColor("#ffffff"), 2.4))
-                p.drawRoundedRect(rect, 16, 16)
-            else:
-                p.setPen(QPen(QColor(255, 255, 255, 38), 1.1))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRoundedRect(rect, 16, 16)
-
-    class BigPictureOverlay(QDialog):
-        """Fullscreen controller-first console interface (LB/RB categories, oversized focus rings, battery indicator)."""
-        _CATEGORIES = (("all", "All Games"), ("favorites", "Favorites"), ("recent", "Recently Played"), ("forgotten", "Forgotten"))
-
-        def __init__(self, main_win, parent=None):
-            super().__init__(parent)
-            self._win = main_win
-            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-            self.setModal(True)
-            self._cat_idx = 0
-            self._focus_idx = 0
-            self._games = []
-            self._cards = []
-            self._cat_btns = []
-            self._last_batt_check = 0.0
-
-            t = self._win._cur_theme()
-            self.setStyleSheet(f"QDialog {{ background: {t['bg']}; color: #f3f4f6; }}")
-
-            lay = QVBoxLayout(self)
-            lay.setContentsMargins(36, 26, 36, 22)
-            lay.setSpacing(16)
-
-            # Top Console Bar
-            top = QHBoxLayout()
-            top.setSpacing(14)
-            logo = BrandLogo()
-            logo.accent = t["accent"]
-            top.addWidget(logo)
-
-            bp_badge = QLabel("BIG PICTURE")
-            bp_badge.setStyleSheet(
-                f"background: {t['accent']}; color: #ffffff; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; padding: 4px 12px; border-radius: 10px;"
-            )
-            top.addWidget(bp_badge)
-            top.addSpacing(12)
-
-            for i, (_key, label) in enumerate(self._CATEGORIES):
-                b = QPushButton(label)
-                b.setFixedHeight(36)
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.clicked.connect(lambda _, ci=i: self._select_category(ci))
-                self._cat_btns.append(b)
-                top.addWidget(b)
-
-            top.addStretch()
-
-            self._batt_lbl = QLabel("🎮  Keyboard / Mouse")
-            self._batt_lbl.setStyleSheet(
-                "background: #141422; color: #cbd5e1; border: 1px solid #2b2944; border-radius: 10px; padding: 6px 12px; font-size: 12px; font-weight: 700;"
-            )
-            top.addWidget(self._batt_lbl)
-
-            self._clk_lbl = QLabel("")
-            self._clk_lbl.setStyleSheet("color: #e2e8f0; font-size: 14px; font-weight: 700; padding: 0 8px;")
-            top.addWidget(self._clk_lbl)
-
-            b_exit = QPushButton("Exit  (Esc / B)")
-            b_exit.setFixedHeight(36)
-            b_exit.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_exit.setStyleSheet(
-                "QPushButton { background: #1e1d30; color: #f3f4f6; border: 1px solid #353352; border-radius: 10px; padding: 0 16px; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background: #dc2626; border-color: #ef4444; }"
-            )
-            b_exit.clicked.connect(self.reject)
-            top.addWidget(b_exit)
-            lay.addLayout(top)
-
-            # Focused Game Spotlight Bar
-            self._spot = QFrame()
-            self._spot.setFixedHeight(86)
-            self._spot.setStyleSheet(
-                f"QFrame {{ background: rgba(20, 19, 34, 230); border: 1px solid {t['accent']}; border-radius: 16px; }}"
-            )
-            sp_lay = QHBoxLayout(self._spot)
-            sp_lay.setContentsMargins(22, 12, 22, 12)
-            sp_lay.setSpacing(14)
-
-            sp_txt = QVBoxLayout()
-            sp_txt.setSpacing(3)
-            self._spot_title = QLabel("No games in this category")
-            self._spot_title.setStyleSheet("color: #ffffff; font-size: 20px; font-weight: 800; border: none; background: transparent;")
-            self._spot_meta = QLabel("")
-            self._spot_meta.setStyleSheet("color: #9ea0b8; font-size: 12.5px; border: none; background: transparent;")
-            sp_txt.addWidget(self._spot_title)
-            sp_txt.addWidget(self._spot_meta)
-            sp_lay.addLayout(sp_txt, 1)
-
-            self._btn_play = QPushButton("▶  PLAY NOW  (A)")
-            self._btn_play.setFixedHeight(44)
-            self._btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._btn_play.setStyleSheet(
-                f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 11px; padding: 0 22px; font-size: 14px; font-weight: 800; }}"
-                f"QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}"
-            )
-            self._btn_play.clicked.connect(self._launch_focused)
-
-            self._btn_fav = QPushButton("★  Favorite  (Y)")
-            self._btn_fav.setFixedHeight(44)
-            self._btn_fav.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._btn_fav.setStyleSheet(
-                "QPushButton { background: #232238; color: #f3f4f6; border: 1px solid #383556; border-radius: 11px; padding: 0 16px; font-size: 13px; font-weight: 700; }"
-                "QPushButton:hover { background: #312f4f; }"
-            )
-            self._btn_fav.clicked.connect(self._fav_focused)
-
-            self._btn_insp = QPushButton("ℹ  Inspector  (X)")
-            self._btn_insp.setFixedHeight(44)
-            self._btn_insp.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._btn_insp.setStyleSheet(
-                "QPushButton { background: #232238; color: #f3f4f6; border: 1px solid #383556; border-radius: 11px; padding: 0 16px; font-size: 13px; font-weight: 700; }"
-                "QPushButton:hover { background: #312f4f; }"
-            )
-            self._btn_insp.clicked.connect(self._inspect_focused)
-
-            sp_lay.addWidget(self._btn_play)
-            sp_lay.addWidget(self._btn_fav)
-            sp_lay.addWidget(self._btn_insp)
-            lay.addWidget(self._spot)
-
-            # Scrollable Oversized Card Grid
-            self._scroll = QScrollArea()
-            self._scroll.setWidgetResizable(True)
-            self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            style_transparent_scroll_area(self._scroll, t["accent"], t["btn"])
-            self._grid_wrap = QWidget()
-            self._grid_wrap.setStyleSheet("background: transparent;")
-            self._flow = FlowLayout(self._grid_wrap, margin=6, h_spacing=18, v_spacing=18)
-            self._scroll.setWidget(self._grid_wrap)
-            lay.addWidget(self._scroll, 1)
-
-            # Bottom Console Prompt Legend
-            legend = QLabel(
-                "<b>A / Enter</b>  Play    •    <b>Y / F</b>  Favorite    •    <b>X / I</b>  Inspector    •    "
-                "<b>LB / RB / Tab</b>  Switch Category    •    <b>B / Esc</b>  Exit Big Picture"
-            )
-            legend.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            legend.setStyleSheet("color: #9ea0b8; font-size: 12.5px; padding-top: 4px;")
-            lay.addWidget(legend)
-
-            self._pad_timer = QTimer(self)
-            self._pad_timer.setTimerType(Qt.TimerType.CoarseTimer)
-            self._pad_timer.timeout.connect(self._poll_pad)
-            self._pad_timer.start(40)
-
-            self._clk_timer = QTimer(self)
-            self._clk_timer.setTimerType(Qt.TimerType.CoarseTimer)
-            self._clk_timer.timeout.connect(self._update_header_status)
-            self._clk_timer.start(5000)
-
-            self._update_header_status()
-            self._rebuild_cards()
-
-        def _stop_timers(self):
-            for tm in (self._pad_timer, self._clk_timer):
-                try:
-                    tm.stop()
-                except Exception:
-                    pass
-
-        def closeEvent(self, event):
-            self._stop_timers()
-            super().closeEvent(event)
-
-        def reject(self):
-            self._stop_timers()
-            super().reject()
-
-        def accept(self):
-            self._stop_timers()
-            super().accept()
-
-        def _update_header_status(self):
-            now = datetime.datetime.now()
-            fmt = "%a %#d %b  %H:%M" if sys.platform == "win32" else "%a %-d %b  %H:%M"
-            self._clk_lbl.setText(now.strftime(fmt))
-            if self._win.xbox.connected:
-                bi = self._win.xbox.get_battery_info()
-                self._batt_lbl.setText(f"🎮  Xbox • {bi['label']}")
-            else:
-                self._batt_lbl.setText("🎮  Keyboard / Controller Ready")
-
-        def _update_category_pills(self):
-            t = self._win._cur_theme()
-            for i, b in enumerate(self._cat_btns):
-                if i == self._cat_idx:
-                    b.setStyleSheet(
-                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; padding: 0 16px; font-size: 13px; font-weight: 800; }}"
-                    )
-                else:
-                    b.setStyleSheet(
-                        "QPushButton { background: #141422; color: #b4b6cc; border: 1px solid #26253b; border-radius: 10px; padding: 0 14px; font-size: 13px; font-weight: 600; }"
-                        "QPushButton:hover { background: #1f1e33; color: #ffffff; }"
-                    )
-
-        def _select_category(self, idx: int):
-            self._cat_idx = idx % len(self._CATEGORIES)
-            self._focus_idx = 0
-            self._win.sfx.play("nav")
-            self._rebuild_cards()
-
-        def _rebuild_cards(self):
-            self._update_category_pills()
-            while self._flow.count():
-                it = self._flow.takeAt(0)
-                if it.widget() is not None:
-                    it.widget().hide()
-                    it.widget().deleteLater()
-            self._cards.clear()
-
-            cat_key = self._CATEGORIES[self._cat_idx][0]
-            all_games = self._win.data.get("games", [])
-            self._games = filter_and_sort_games(all_games, cat_key, "", self._win.sort_combo.currentIndex())
-            t = self._win._cur_theme()
-            for i, g in enumerate(self._games):
-                card = BigPictureCard(
-                    i, g, t,
-                    is_running=(g["id"] in self._win.running_sessions),
-                    is_missing=is_game_missing(g),
-                )
-                card.clicked.connect(self._set_focus)
-                card.double_clicked.connect(lambda idx_: (self._set_focus(idx_), self._launch_focused()))
-                self._cards.append(card)
-                self._flow.addWidget(card)
-            if self._games:
-                self._focus_idx = max(0, min(self._focus_idx, len(self._games) - 1))
-                self._set_focus(self._focus_idx, play_sfx=False)
-            else:
-                self._sync_spotlight()
-
-        def _set_focus(self, idx: int, play_sfx: bool = True):
-            if not self._cards:
-                return
-            self._focus_idx = idx % len(self._cards)
-            for i, c in enumerate(self._cards):
-                c.set_focused(i == self._focus_idx)
-            self._scroll.ensureWidgetVisible(self._cards[self._focus_idx], 48, 48)
-            if play_sfx:
-                self._win.sfx.play("nav")
-            self._sync_spotlight()
-
-        def _sync_spotlight(self):
-            if not self._games or not (0 <= self._focus_idx < len(self._games)):
-                self._spot_title.setText("No games in this category")
-                self._spot_meta.setText("Press LB / RB or Tab to switch category")
-                self._btn_play.setEnabled(False)
-                self._btn_fav.setEnabled(False)
-                self._btn_insp.setEnabled(False)
-                return
-            g = self._games[self._focus_idx]
-            self._spot_title.setText(g["name"])
-            bits = [g.get("source", "local").capitalize(), fmt_playtime(g.get("playtime_sec", 0)), fmt_last_played(g.get("last_played"))]
-            if int(g.get("install_size_bytes") or 0) > 0:
-                bits.append(fmt_bytes(g["install_size_bytes"]))
-            self._spot_meta.setText("  •  ".join(bits))
-            self._btn_play.setEnabled(True)
-            self._btn_fav.setEnabled(True)
-            self._btn_insp.setEnabled(True)
-            self._btn_play.setText("●  PLAYING" if g["id"] in self._win.running_sessions else "▶  PLAY NOW  (A)")
-            self._btn_fav.setText("★  Unfavorite  (Y)" if g.get("favorite") else "★  Favorite  (Y)")
-
-        def _cols_per_row(self) -> int:
-            vw = max(280, self._scroll.viewport().width())
-            return max(1, (vw + 18) // (258 + 18))
-
-        def _move(self, delta: int):
-            if not self._cards:
-                return
-            self._set_focus((self._focus_idx + delta) % len(self._cards))
-
-        def _launch_focused(self):
-            if not self._games or not (0 <= self._focus_idx < len(self._games)):
-                return
-            gid = self._games[self._focus_idx]["id"]
-            self.accept()
-            self._win.launch_game(gid)
-
-        def _fav_focused(self):
-            if not self._games or not (0 <= self._focus_idx < len(self._games)):
-                return
-            gid = self._games[self._focus_idx]["id"]
-            self._win.toggle_favorite(gid)
-            self._rebuild_cards()
-
-        def _inspect_focused(self):
-            if not self._games or not (0 <= self._focus_idx < len(self._games)):
-                return
-            gid = self._games[self._focus_idx]["id"]
-            self.accept()
-            self._win.open_game_inspector(gid)
-
-        def _poll_pad(self):
-            if not self.isVisible():
-                return
-            act = self._win.xbox.poll_action()
-            now = time.time()
-            if (now - self._last_batt_check) >= 4.0:
-                self._last_batt_check = now
-                self._update_header_status()
-            if not act:
-                return
-            if act == "right":
-                self._move(1)
-            elif act == "left":
-                self._move(-1)
-            elif act == "down":
-                self._move(self._cols_per_row())
-            elif act == "up":
-                self._move(-self._cols_per_row())
-            elif act == "rb":
-                self._select_category(self._cat_idx + 1)
-            elif act == "lb":
-                self._select_category(self._cat_idx - 1)
-            elif act == "launch":
-                self._launch_focused()
-            elif act == "fav":
-                self._fav_focused()
-            elif act == "inspect":
-                self._inspect_focused()
-            elif act in ("back", "start"):
-                self.reject()
-
-        def keyPressEvent(self, event):
-            k = event.key()
-            if k in (Qt.Key.Key_Escape, Qt.Key.Key_F11):
-                self.reject()
-            elif k == Qt.Key.Key_Right:
-                self._move(1)
-            elif k == Qt.Key.Key_Left:
-                self._move(-1)
-            elif k == Qt.Key.Key_Down:
-                self._move(self._cols_per_row())
-            elif k == Qt.Key.Key_Up:
-                self._move(-self._cols_per_row())
-            elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._launch_focused()
-            elif k == Qt.Key.Key_Tab:
-                self._select_category(self._cat_idx + 1)
-            elif k == Qt.Key.Key_Backtab:
-                self._select_category(self._cat_idx - 1)
-            elif k == Qt.Key.Key_F:
-                self._fav_focused()
-            elif k == Qt.Key.Key_I:
-                self._inspect_focused()
-            else:
-                super().keyPressEvent(event)
 
     # =========================================================================
     # Main Window
@@ -7691,7 +7281,6 @@ if HAS_PYSIDE6:
             )
             self.xbox = XboxControllerPoller()
             self.discord_rpc = DiscordRPCClient()
-            self._big_picture_open = False
 
             self.current_filter = "all"
             self.current_view = "grid"
@@ -8029,8 +7618,6 @@ if HAS_PYSIDE6:
                 self.toggle_favorite(self._visible_order_ids[self._focused_idx])
             elif act == "inspect" and 0 <= self._focused_idx < len(self._visible_order_ids):
                 self.open_game_inspector(self._visible_order_ids[self._focused_idx])
-            elif act == "start":
-                self.open_big_picture_mode()
             elif act == "back":
                 self.clear_selection()
 
@@ -8128,7 +7715,17 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sb_nav_body.rect())
                 self._sync_sidebar_rail(animate=False)
+            self._sync_topbar_responsive()
             self._schedule_window_state_save()
+
+        def _sync_topbar_responsive(self):
+            """Keep Search & Filter cleanly spaced without squeezing or clipping on narrow windows."""
+            if not hasattr(self, "topbar") or not hasattr(self, "density_slider"):
+                return
+            tb_w = self.topbar.width()
+            want_slider = (self.current_view == "grid") and (tb_w >= 760)
+            if self.density_slider.isVisible() != want_slider:
+                self.density_slider.setVisible(want_slider)
 
         def _stop_all_timers(self):
             _SMOOTH_CLOCK.clear()
@@ -8478,8 +8075,6 @@ if HAS_PYSIDE6:
             sc.activated.connect(lambda: (self.search_input.setFocus(), self.search_input.selectAll()))
             sc_esc = QShortcut(QKeySequence("Escape"), self)
             sc_esc.activated.connect(self._on_escape_pressed)
-            sc_bp = QShortcut(QKeySequence("F11"), self)
-            sc_bp.activated.connect(self.open_big_picture_mode)
 
         # ---- Drag & Drop (.exe, .lnk, folders) ----
 
@@ -8586,10 +8181,19 @@ if HAS_PYSIDE6:
 
             brand_row = QHBoxLayout()
             brand_row.setSpacing(12)
-            self.brand_logo = BrandLogo()
+            self.brand_logo = BrandLogo(size=40, clickable=True)
+            self.brand_logo.setToolTip(f"About {APP_DISPLAY_NAME} (v{APP_VERSION})")
+            self.brand_logo.clicked.connect(self.show_about_dialog)
             brand_row.addWidget(self.brand_logo)
-            t1 = QLabel(APP_DISPLAY_NAME)
-            t1.setStyleSheet("color: #ffffff; font-size: 15px; font-weight: 700; border: none; background: transparent;")
+            t1 = QPushButton(APP_DISPLAY_NAME)
+            t1.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            t1.setCursor(Qt.CursorShape.PointingHandCursor)
+            t1.setToolTip(f"About {APP_DISPLAY_NAME} & Credits")
+            t1.setStyleSheet(
+                "QPushButton { color: #ffffff; font-size: 15px; font-weight: 700; border: none; background: transparent; text-align: left; padding: 0; outline: none; }"
+                "QPushButton:hover { color: #e9d5ff; }"
+            )
+            t1.clicked.connect(self.show_about_dialog)
             brand_row.addWidget(t1, 0, Qt.AlignmentFlag.AlignVCenter)
             brand_row.addStretch()
             sb_lay.addLayout(brand_row)
@@ -8627,8 +8231,6 @@ if HAS_PYSIDE6:
                 ("steam", "Steam games", self.import_steam),
                 ("user", "Steam account", self.show_steam_account_switcher),
                 ("folder", "Game folders", self.manage_folders_dialog),
-                ("merge", "Merge duplicates", self.show_merge_duplicates_dialog),
-                ("big_picture", "Big Picture mode", self.open_big_picture_mode),
                 ("storage", "Storage analyzer", self.show_storage_analyzer_dialog),
                 ("chart", "Play time", self.show_playtime),
                 ("dice", "Surprise me", self.surprise_me),
@@ -8696,12 +8298,15 @@ if HAS_PYSIDE6:
             tb_lay.setSpacing(8)
 
             search_frame = QFrame()
+            self.search_frame = search_frame
             search_frame.setObjectName("SearchBox")
             search_frame.setFixedHeight(36)
-            search_frame.setMinimumWidth(220)
-            search_frame.setMaximumWidth(400)
+            search_frame.setMinimumWidth(160)
+            search_frame.setMaximumWidth(340)
+            search_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             search_frame.setStyleSheet(
                 "QFrame#SearchBox { background: #141422; border: 1px solid #26253b; border-radius: 10px; }"
+                "QFrame#SearchBox:focus-within { border-color: #4b4775; }"
             )
             sf_lay = QHBoxLayout(search_frame)
             sf_lay.setContentsMargins(12, 0, 8, 0)
@@ -8718,31 +8323,34 @@ if HAS_PYSIDE6:
             self.search_input.textChanged.connect(self._on_search_changed)
             sf_lay.addWidget(s_ic)
             sf_lay.addWidget(self.search_input)
-            tb_lay.addWidget(search_frame, 1)
-
-            tb_lay.addStretch()
+            tb_lay.addWidget(search_frame, 1, Qt.AlignmentFlag.AlignVCenter)
 
             self.sort_combo = ModernComboBox()
+            self.sort_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.sort_combo.addItems(
                 ["Favorites first", "A to Z", "Z to A", "Recently played", "Most played", "Custom order", "Largest on disk"]
             )
-            self.sort_combo.setFixedSize(156, 36)
+            self.sort_combo.setFixedSize(152, 36)
             self.sort_combo.setCursor(Qt.CursorShape.PointingHandCursor)
             self.sort_combo.setStyleSheet("""
-                QComboBox { background: #141422; color: #e5e7eb; border: 1px solid #26253b; border-radius: 10px; padding: 0 28px 0 12px; font-size: 12.5px; }
+                QComboBox { background: #141422; color: #e5e7eb; border: 1px solid #26253b; border-radius: 10px; padding: 0 28px 0 12px; font-size: 12.5px; outline: none; }
                 QComboBox:hover { border-color: #3a385c; }
                 QComboBox::drop-down { border: none; width: 26px; background: transparent; }
                 QComboBox::down-arrow { image: none; }
                 QComboBox QAbstractItemView { background: #171626; color: #e5e7eb; border: 1px solid #2c2a44; selection-background-color: #2c2848; outline: none; padding: 4px; }
             """ + build_scrollbar_qss())
             self.sort_combo.currentIndexChanged.connect(self._on_sort_changed)
-            tb_lay.addWidget(self.sort_combo)
+            tb_lay.addWidget(self.sort_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            # Flexible drag-bar gap cleanly separating Search+Filter (left) from View & Window controls (right)
+            tb_lay.addStretch(1)
 
             # Compact Live Tile Size / Density Slider (also controlled via Ctrl + Mouse Wheel)
             self.density_slider = QSlider(Qt.Orientation.Horizontal)
+            self.density_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.density_slider.setRange(80, 125)
             self.density_slider.setValue(int(self.data["settings"].get("tile_scale", 80)))
-            self.density_slider.setFixedWidth(74)
+            self.density_slider.setFixedWidth(72)
             self.density_slider.setToolTip("Tile size: Compact / Standard / Showcase (or Ctrl + Scroll)")
             self.density_slider.setCursor(Qt.CursorShape.PointingHandCursor)
             self.density_slider.setStyleSheet("""
@@ -8751,25 +8359,24 @@ if HAS_PYSIDE6:
                 QSlider::handle:horizontal:hover { background: #ffffff; }
             """)
             self.density_slider.valueChanged.connect(self._on_tile_scale_changed)
-            tb_lay.addWidget(self.density_slider)
+            tb_lay.addWidget(self.density_slider, 0, Qt.AlignmentFlag.AlignVCenter)
 
-            self.btn_big_pic = self._icon_button("big_picture", "Big Picture controller mode (F11)", self.open_big_picture_mode)
             self.btn_aspect = self._icon_button("aspect_landscape", "Switch tile shape: Landscape / Portrait / Square", self.cycle_tile_aspect)
             self.btn_grid = self._icon_button("grid", "Grid view", lambda: self.set_view("grid"))
             self.btn_list = self._icon_button("list", "List view", lambda: self.set_view("list"))
             self.btn_refresh = self._icon_button("refresh", "Refresh & check missing files", self._on_manual_refresh)
-            tb_lay.addWidget(self.btn_big_pic)
-            tb_lay.addWidget(self.btn_aspect)
-            tb_lay.addWidget(self.btn_grid)
-            tb_lay.addWidget(self.btn_list)
-            tb_lay.addWidget(self.btn_refresh)
+            tb_lay.addWidget(self.btn_aspect, 0, Qt.AlignmentFlag.AlignVCenter)
+            tb_lay.addWidget(self.btn_grid, 0, Qt.AlignmentFlag.AlignVCenter)
+            tb_lay.addWidget(self.btn_list, 0, Qt.AlignmentFlag.AlignVCenter)
+            tb_lay.addWidget(self.btn_refresh, 0, Qt.AlignmentFlag.AlignVCenter)
 
             self.btn_add_top = RippleButton(" Add game")
+            self.btn_add_top.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.btn_add_top.setIcon(svg_icon("plus", "#0e0b16", 15))
             self.btn_add_top.setFixedHeight(36)
             self.btn_add_top.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_add_top.clicked.connect(self.add_game)
-            tb_lay.addWidget(self.btn_add_top)
+            tb_lay.addWidget(self.btn_add_top, 0, Qt.AlignmentFlag.AlignVCenter)
 
             sep = QFrame()
             sep.setFixedSize(1, 22)
@@ -8779,10 +8386,11 @@ if HAS_PYSIDE6:
             tb_lay.addSpacing(2)
 
             win_btn_ss = (
-                "QPushButton { background: transparent; border: none; border-radius: 8px; }"
+                "QPushButton { background: transparent; border: none; border-radius: 8px; outline: none; }"
                 "QPushButton:hover { background: #1f1e33; }"
             )
             self.btn_win_min = QPushButton()
+            self.btn_win_min.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.btn_win_min.setFixedSize(32, 32)
             self.btn_win_min.setToolTip("Minimize to tray")
             self.btn_win_min.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -8791,6 +8399,7 @@ if HAS_PYSIDE6:
             self.btn_win_min.clicked.connect(self.minimize_to_tray)
 
             self.btn_win_max = QPushButton()
+            self.btn_win_max.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.btn_win_max.setFixedSize(32, 32)
             self.btn_win_max.setToolTip("Maximize")
             self.btn_win_max.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -8799,6 +8408,7 @@ if HAS_PYSIDE6:
             self.btn_win_max.clicked.connect(self.toggle_maximize)
 
             self.btn_win_close = QPushButton()
+            self.btn_win_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.btn_win_close.setFixedSize(32, 32)
             self.btn_win_close.setToolTip("Quit")
             self.btn_win_close.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -8879,7 +8489,6 @@ if HAS_PYSIDE6:
             for label, fn in (
                 ("★ Toggle Favorite", self.batch_toggle_favorite),
                 ("🛡 Toggle Admin", self.batch_toggle_admin),
-                ("⇄ Merge Selected", self.batch_merge_selected),
                 ("✕ Remove Selected", self.batch_remove),
                 ("Clear", lambda: self.clear_selection(True)),
             ):
@@ -8968,6 +8577,7 @@ if HAS_PYSIDE6:
 
         def _icon_button(self, icon_name: str, tip: str, cb) -> QPushButton:
             b = QPushButton()
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setFixedSize(36, 36)
             b.setToolTip(tip)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -8989,7 +8599,9 @@ if HAS_PYSIDE6:
             t = self._cur_theme()
 
             ui_font = self.data["settings"].get("ui_font", "Segoe UI")
-            QApplication.instance().setFont(QFont(ui_font, 10))
+            if getattr(self, "_applied_ui_font", None) != ui_font:
+                self._applied_ui_font = ui_font
+                QApplication.instance().setFont(QFont(ui_font, 10))
 
             self.brand_logo.accent = t["accent"]
             self.brand_logo.update()
@@ -9021,7 +8633,7 @@ if HAS_PYSIDE6:
                 dot.setActive(k == key)
 
             self.btn_add_top.setStyleSheet(f"""
-                QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; padding: 0 15px; font-size: 13px; font-weight: 700; }}
+                QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; padding: 0 15px; font-size: 13px; font-weight: 700; outline: none; }}
                 QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}
             """)
             self.drop_overlay.setStyleSheet(
@@ -9063,8 +8675,6 @@ if HAS_PYSIDE6:
             self.btn_list.setStyleSheet(active_ss if self.current_view == "list" else idle_ss)
             self.btn_list.setIcon(svg_icon("list", t["btn"] if self.current_view == "list" else "#b4b6cc", 16))
             self.btn_refresh.setStyleSheet(idle_ss)
-            if hasattr(self, "btn_big_pic"):
-                self.btn_big_pic.setStyleSheet(idle_ss)
             if hasattr(self, "btn_aspect"):
                 asp = self.data["settings"].get("tile_aspect", "landscape")
                 if asp not in TILE_ASPECT_MODES:
@@ -9206,6 +8816,7 @@ if HAS_PYSIDE6:
                     self.scroll.stop_glide()
                     self.scroll.verticalScrollBar().setValue(0)
                 self._update_view_buttons()
+                self._sync_topbar_responsive()
                 self._trigger_view_fade()
                 self.render_games()
 
@@ -9346,20 +8957,6 @@ if HAS_PYSIDE6:
             save_data(self.data, self.reg_path)
             self.refresh_ui(f"Removed {removed} selected game(s)")
 
-        def batch_merge_selected(self):
-            if len(self.selected_ids) < 2:
-                self.notify("Select 2 or more games (Ctrl+Click) to merge")
-                return
-            cnt = len(self.selected_ids)
-            merged = merge_game_records(self.data["games"], list(self.selected_ids))
-            if not merged:
-                return
-            self.selected_ids.clear()
-            self._update_batch_bar()
-            save_data(self.data, self.reg_path)
-            self.refresh_ui(f"Merged {cnt} games into {merged['name']}")
-            self.notify(f"Merged {cnt} versions into {merged['name']}")
-
         def switch_variant_for_game(self, gid: str, variant_idx: int):
             game = next((g for g in self.data["games"] if g["id"] == gid), None)
             if not game:
@@ -9377,93 +8974,6 @@ if HAS_PYSIDE6:
                 save_data(self.data, self.reg_path)
                 self.refresh_ui(f"Split {len(created)} merged version(s) back into separate tiles")
                 self.notify(f"Split into {len(created) + 1} separate tiles")
-
-        def show_merge_duplicates_dialog(self):
-            t = self._cur_theme()
-            groups = find_duplicate_game_groups(self.data.get("games", []))
-            dlg = self._dark_dialog("Duplicate Game Merger", 560)
-            lay = QVBoxLayout(dlg)
-            lay.setContentsMargins(22, 20, 22, 20)
-            lay.setSpacing(12)
-
-            intro = QLabel(
-                "Group copies of the same game across Steam and local folders into a single tile with a version switcher. "
-                "You can also Ctrl+Click any 2+ tiles and press <b>Merge Selected</b>."
-            )
-            intro.setWordWrap(True)
-            lay.addWidget(intro)
-
-            if not groups:
-                empty_lbl = QLabel("No duplicate titles detected in your library.")
-                empty_lbl.setStyleSheet("color: #9ea0b8; padding: 14px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
-                lay.addWidget(empty_lbl)
-            else:
-                sc = QScrollArea()
-                sc.setWidgetResizable(True)
-                style_transparent_scroll_area(sc, t["accent"], t["btn"])
-                body = QWidget()
-                body.setStyleSheet("background: transparent;")
-                bl = QVBoxLayout(body)
-                bl.setContentsMargins(0, 0, 4, 0)
-                bl.setSpacing(8)
-                for grp in groups:
-                    card = QFrame()
-                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
-                    cl = QHBoxLayout(card)
-                    cl.setContentsMargins(12, 10, 12, 10)
-                    sources_txt = "  +  ".join(
-                        make_variant_label(g.get("source", "local"), g.get("exe_path", ""), g.get("steam_appid"))
-                        for g in grp
-                    )
-                    info_lbl = QLabel(f"<b>{html.escape(grp[0]['name'])}</b> ({len(grp)} copies)<br><span style='color:#9ea0b8; font-size:11.5px;'>{html.escape(sources_txt)}</span>")
-                    info_lbl.setWordWrap(True)
-                    b_m = QPushButton("Merge")
-                    b_m.setFixedSize(76, 30)
-                    b_m.setCursor(Qt.CursorShape.PointingHandCursor)
-                    b_m.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; }}")
-                    gids = [g["id"] for g in grp]
-                    def _do_one(_, ids=gids, card_w=card, btn_w=b_m):
-                        merged = merge_game_records(self.data["games"], ids)
-                        if merged:
-                            save_data(self.data, self.reg_path)
-                            btn_w.setText("Merged")
-                            btn_w.setEnabled(False)
-                            card_w.setStyleSheet("QFrame { background: #10241b; border: 1px solid #166534; border-radius: 10px; }")
-                            self.refresh_ui(f"Merged duplicates into {merged['name']}")
-                            self.notify(f"Merged into {merged['name']}")
-                    b_m.clicked.connect(_do_one)
-                    cl.addWidget(info_lbl, 1)
-                    cl.addWidget(b_m)
-                    bl.addWidget(card)
-                bl.addStretch()
-                sc.setWidget(body)
-                lay.addWidget(sc, 1)
-
-            row = QHBoxLayout()
-            row.addStretch()
-            if groups:
-                b_all = QPushButton(f"Merge All ({len(groups)} groups)")
-                b_all.setFixedHeight(36)
-                b_all.setCursor(Qt.CursorShape.PointingHandCursor)
-                b_all.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
-                def _merge_all():
-                    merged_cnt = 0
-                    for grp in find_duplicate_game_groups(self.data["games"]):
-                        if merge_game_records(self.data["games"], [g["id"] for g in grp]):
-                            merged_cnt += 1
-                    save_data(self.data, self.reg_path)
-                    dlg.accept()
-                    self.refresh_ui(f"Merged {merged_cnt} duplicate group(s)")
-                    self.notify(f"Merged {merged_cnt} duplicate group(s)")
-                b_all.clicked.connect(_merge_all)
-                row.addWidget(b_all)
-            b_close = QPushButton("Close")
-            b_close.setFixedHeight(36)
-            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
-            b_close.clicked.connect(dlg.accept)
-            row.addWidget(b_close)
-            lay.addLayout(row)
-            dlg.exec()
 
         # ---- Built-In GitHub Auto-Updater ----
 
@@ -10187,10 +9697,6 @@ if HAS_PYSIDE6:
                 a_badm.triggered.connect(self.batch_toggle_admin)
                 menu.addAction(a_badm)
 
-                a_bmerge = QAction(f"⇄ Merge {cnt} selected games into one tile", self)
-                a_bmerge.triggered.connect(self.batch_merge_selected)
-                menu.addAction(a_bmerge)
-
                 menu.addSeparator()
                 a_brem = QAction(f"Remove {cnt} selected games", self)
                 a_brem.triggered.connect(self.batch_remove)
@@ -10371,14 +9877,15 @@ if HAS_PYSIDE6:
                 try:
                     sdir = get_steam_path()
                     steam_exe = (sdir / "steam.exe") if sdir else None
-                    if sys.platform == "win32" and steam_exe and steam_exe.is_file():
-                        subprocess.Popen(
-                            [str(steam_exe), plan["uri"]],
-                            cwd=str(sdir),
-                            env=build_clean_game_env(),
-                        )
-                    else:
-                        os.startfile(plan["uri"])
+                    with clean_win32_dll_search_dir():
+                        if sys.platform == "win32" and steam_exe and steam_exe.is_file():
+                            subprocess.Popen(
+                                [str(steam_exe), plan["uri"]],
+                                cwd=str(sdir),
+                                env=build_clean_game_env(),
+                            )
+                        else:
+                            os.startfile(plan["uri"])
                 except Exception as exc:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
@@ -10500,12 +10007,13 @@ if HAS_PYSIDE6:
                         extra = args_str.split()
                     prio_flag = CPU_PRIORITY_FLAGS.get(cpu_priority, ABOVE_NORMAL_PRIORITY_CLASS)
                     norm_exe = os.path.normpath(exe_path)
-                    proc = subprocess.Popen(
-                        [norm_exe] + extra,
-                        cwd=os.path.dirname(norm_exe) or None,
-                        env=build_clean_game_env(),
-                        creationflags=prio_flag if sys.platform == "win32" else 0,
-                    )
+                    with clean_win32_dll_search_dir():
+                        proc = subprocess.Popen(
+                            [norm_exe] + extra,
+                            cwd=os.path.dirname(norm_exe) or None,
+                            env=build_clean_game_env(),
+                            creationflags=prio_flag if sys.platform == "win32" else 0,
+                        )
                     _record_pid(proc.pid)
                     if sys.platform == "win32" and (cpu_affinity or cpu_priority != "above_normal"):
                         apply_process_cpu_tuning(
@@ -10730,22 +10238,6 @@ if HAS_PYSIDE6:
                 args=(cid, gname, start_ts, src_name, extra_n),
                 daemon=True,
             ).start()
-
-        def open_big_picture_mode(self):
-            if self._big_picture_open:
-                return
-            self._big_picture_open = True
-            self.sfx.play("click")
-            was_pad_active = hasattr(self, "_pad_timer") and self._pad_timer.isActive()
-            if was_pad_active:
-                self._pad_timer.stop()
-            try:
-                dlg = BigPictureOverlay(self, parent=self)
-                dlg.showFullScreen()
-                dlg.exec()
-            finally:
-                self._big_picture_open = False
-                self._sync_power_state()
 
         def _on_steam_switch_done(self, ok: bool, msg: str):
             self.notify(msg, "#22c55e" if ok else "#ea580c")
@@ -11760,6 +11252,13 @@ if HAS_PYSIDE6:
                 self.check_for_updates(manual=True)
 
             b_chk_upd.clicked.connect(_trigger_chk)
+            b_about_s = QPushButton("About")
+            b_about_s.setFixedHeight(30)
+            b_about_s.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_about_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_about_s.clicked.connect(self.show_about_dialog)
+            upd_row.addWidget(b_about_s)
+            upd_row.addSpacing(6)
             upd_row.addWidget(b_chk_upd)
             lay.addLayout(upd_row)
             lay.addWidget(upd_status_lbl)
@@ -12001,7 +11500,6 @@ if HAS_PYSIDE6:
             sgdb_ok = bool((self.data["settings"].get("steamgriddb_api_key") or "").strip())
             ico_ok = resource_path("icon.ico").exists()
             steam_acct_cnt = len(get_steam_login_accounts())
-            merged_cnt = sum(1 for g in self.data["games"] if g.get("variants"))
             dlg = self._dark_dialog("Diagnostics", 540)
             lay = QVBoxLayout(dlg)
             lay.setContentsMargins(22, 20, 22, 20)
@@ -12032,7 +11530,7 @@ if HAS_PYSIDE6:
                     f"<b>Auto-Close Storefronts:</b> {'Enabled' if self.data['settings'].get('auto_close_storefronts', False) else 'Off'}  •  <b>Steam Accounts Saved:</b> {steam_acct_cnt}<br>"
                     f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({html.escape(GITHUB_REPO)}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
                     f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
-                    f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {merged_cnt}<br>"
+                    f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)<br>"
                     f"<b>Break Reminder:</b> {f'Every {brk}h' if brk else 'Off'}<br>"
                     f"<b>High-Perf GPU Rules:</b> {optimized} / {len(self.data['games'])}  •  <b>Forgotten:</b> {forgotten_cnt}  •  <b>Missing:</b> {missing_cnt}"
                 )
@@ -12430,6 +11928,94 @@ if HAS_PYSIDE6:
             _start_scan()
             dlg.exec()
 
+        def show_about_dialog(self):
+            """Display About GamesBai Launcher, how it was built, and creator credits."""
+            t = self._cur_theme()
+            dlg = self._dark_dialog(f"About {APP_DISPLAY_NAME}", 500)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(24, 22, 24, 20)
+            lay.setSpacing(14)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(14)
+            logo = BrandLogo(size=54, clickable=False)
+            logo.accent = t["accent"]
+            hdr.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            title_col = QVBoxLayout()
+            title_col.setSpacing(3)
+            name_lbl = QLabel(f"<b style='font-size:19px; color:#ffffff;'>{APP_DISPLAY_NAME}</b>")
+            ver_lbl = QLabel(f"Version v{APP_VERSION}  •  Ultra-Light Windows Desktop Game Launcher")
+            ver_lbl.setStyleSheet(f"color: {t['btn']}; font-size: 12px; font-weight: 600;")
+            title_col.addWidget(name_lbl)
+            title_col.addWidget(ver_lbl)
+            hdr.addLayout(title_col, 1)
+            lay.addLayout(hdr)
+
+            story_box = QFrame()
+            story_box.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #24233a; border-radius: 12px; }")
+            sl = QVBoxLayout(story_box)
+            sl.setContentsMargins(14, 12, 14, 12)
+            sl.setSpacing(6)
+            s_hdr = QLabel("HOW IT WAS MADE")
+            s_hdr.setStyleSheet(f"color: {t['accent']}; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; border: none;")
+            s_txt = QLabel(
+                "GamesBai Launcher was crafted from scratch through an iterative human + AI collaboration "
+                "using <b>Python</b> and <b>PySide6 (Qt 6)</b>. Built around a native lightweight rasterizer, "
+                "a single on-demand 60+ FPS frame clock, and direct Win32 APIs, it delivers instant game launching, "
+                "zero idle CPU, automatic RAM trimming, and standalone packaging via PyInstaller &amp; Inno Setup."
+            )
+            s_txt.setWordWrap(True)
+            s_txt.setStyleSheet("color: #cbd5e1; font-size: 12.5px; line-height: 1.45; border: none;")
+            sl.addWidget(s_hdr)
+            sl.addWidget(s_txt)
+            lay.addWidget(story_box)
+
+            cred_box = QFrame()
+            cred_box.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #24233a; border-radius: 12px; }")
+            cl = QVBoxLayout(cred_box)
+            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setSpacing(6)
+            c_hdr = QLabel("CREDITS")
+            c_hdr.setStyleSheet(f"color: {t['accent']}; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; border: none;")
+            c_txt = QLabel(
+                "•  <b style='color:#ffffff;'>leebayouk</b> — Creator, Design Direction, Testing &amp; Release Maintainer<br>"
+                "•  <b style='color:#ffffff;'>Gemini</b> — AI Co-Developer &amp; Architecture Partner<br>"
+                "<span style='color:#8b8ca6; font-size:11.5px;'>Open-source under the MIT License • github.com/leebayouk/GamesBai-Launcher</span>"
+            )
+            c_txt.setWordWrap(True)
+            c_txt.setStyleSheet("color: #cbd5e1; font-size: 12.5px; line-height: 1.5; border: none;")
+            cl.addWidget(c_hdr)
+            cl.addWidget(c_txt)
+            lay.addWidget(cred_box)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            b_gh = QPushButton("Open GitHub")
+            b_gh.setFixedHeight(36)
+            b_gh.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_gh.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 9px; padding: 0 14px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_gh.clicked.connect(lambda: webbrowser.open(f"https://github.com/{GITHUB_REPO}"))
+
+            b_upd = QPushButton("Check Updates")
+            b_upd.setFixedHeight(36)
+            b_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_upd.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 9px; padding: 0 14px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_upd.clicked.connect(lambda: (dlg.accept(), self.check_for_updates(manual=True)))
+
+            b_ok = QPushButton("Close")
+            b_ok.setFixedHeight(36)
+            b_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_ok.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 18px; font-weight: 700; }}")
+            b_ok.clicked.connect(dlg.accept)
+
+            row.addWidget(b_gh)
+            row.addWidget(b_upd)
+            row.addStretch()
+            row.addWidget(b_ok)
+            lay.addLayout(row)
+            dlg.exec()
+
         def _update_clock(self):
             now = datetime.datetime.now()
             fmt = "%a %#d %b  %H:%M" if sys.platform == "win32" else "%a %-d %b  %H:%M"
@@ -12441,7 +12027,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.7.0 GamesBai Launcher test suite (43 groups)...")
+    print("Running v5.7.1 GamesBai Launcher test suite (43 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -13063,7 +12649,10 @@ def run_self_tests() -> int:
         dirty_env = {
             "Path": r"C:\Program Files\GamesBai Launcher\_internal;C:\Program Files\GamesBai Launcher\_internal\PySide6;C:\Users\Test\AppData\Local\Temp\_MEI99123;C:\Windows\System32;C:\Windows",
             "QT_PLUGIN_PATH": r"C:\Program Files\GamesBai Launcher\_internal\PySide6\plugins",
+            "_MEIPASS": r"C:\Program Files\GamesBai Launcher\_internal",
             "_MEIPASS2": r"C:\Program Files\GamesBai Launcher\_internal",
+            "_PYI_APPLICATION_HOME_DIR": r"C:\Program Files\GamesBai Launcher\_internal",
+            "PYINSTALLER_SUPPRESS_SPLASH_SCREEN": "1",
             "PYTHONHOME": r"C:\Python312",
             "VIRTUAL_ENV": r"C:\Dev\.venv",
             "SYSTEMROOT": r"C:\Windows",
@@ -13074,7 +12663,10 @@ def run_self_tests() -> int:
             frozen_exe=r"C:\Program Files\GamesBai Launcher\GamesBaiLauncher.exe",
             path_sep=";",
         )
-        assert "QT_PLUGIN_PATH" not in clean_env and "_MEIPASS2" not in clean_env
+        assert "QT_PLUGIN_PATH" not in clean_env and "_MEIPASS" not in clean_env and "_MEIPASS2" not in clean_env
+        assert "_PYI_APPLICATION_HOME_DIR" not in clean_env and "PYINSTALLER_SUPPRESS_SPLASH_SCREEN" not in clean_env
+        with clean_win32_dll_search_dir():
+            pass
         assert "PYTHONHOME" not in clean_env and "VIRTUAL_ENV" not in clean_env
         assert clean_env["SYSTEMROOT"] == r"C:\Windows"
         clean_path_parts = [p.lower() for p in clean_env["Path"].split(";") if p]
@@ -13122,6 +12714,8 @@ def run_self_tests() -> int:
         assert "GpuPreference" not in ser_gp
         assert "AutoHDREnable=1;" in ser_gp and "SwapEffectUpgradeEnable=1;" in ser_gp and "VRROptimizeEnable=1;" in ser_gp
         assert serialize_gpu_pref_tokens({}) == ""
+        hdr_4147 = parse_gpu_pref_tokens("AutoHDREnable=4147;SwapEffectUpgradeEnable=1;")
+        assert hdr_4147.get("AutoHDREnable") not in (None, "", "0")
         assert isinstance(get_windows_hags_status(), str) and len(get_windows_hags_status()) > 0
 
         # 40. Pre-Launch Standby RAM Cleaner safe schema & non-Windows fallback contract
@@ -13147,6 +12741,8 @@ def run_self_tests() -> int:
         wire = encode_discord_ipc_frame(DISCORD_IPC_OP_FRAME, act_pay)
         dec_op, dec_pay = decode_discord_ipc_frame(wire)
         assert dec_op == DISCORD_IPC_OP_FRAME and dec_pay["cmd"] == "SET_ACTIVITY"
+        assert discord_ipc_pipe_path(0) == "\\\\.\\pipe\\discord-ipc-0"
+        assert discord_ipc_pipe_path(3) == "\\\\.\\pipe\\discord-ipc-3"
         rpc_cli = DiscordRPCClient()
         assert rpc_cli.is_connected() is False
         rpc_cli.clear_and_disconnect()
@@ -13186,7 +12782,7 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 43 v5.7.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 43 v5.7.1 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 

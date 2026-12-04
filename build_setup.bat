@@ -64,7 +64,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
-echo SUCCESS! Optimized v5.7.0 standalone installer created at:
+echo SUCCESS! Optimized v5.7.1 standalone installer created at:
 echo   %CD%\Output\GamesBaiLauncher_Setup.exe
 echo ========================================================
 pause
