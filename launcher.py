@@ -38,7 +38,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.8.0"
+APP_VERSION = "5.9.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -115,6 +115,9 @@ TILE_ASPECT_LABELS = {
 # Windows 11 DWM Acrylic / Mica Backdrop constants (dwmapi.h)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMSBT_NONE = 1
 DWMSBT_MAINWINDOW = 2         # Mica
@@ -235,6 +238,25 @@ GAME_URL_PREFIXES = (
     "roblox-player:",
 )
 
+WRAPPER_HELPER_EXES = frozenset({
+    "cefsharp.browsersubprocess.exe", "qtwebengineprocess.exe", "msedgewebview2.exe",
+    "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
+    "crashreportclient.exe", "ue4prereqsetup_x64.exe", "easyanticheat.exe",
+    "easyanticheat_eos.exe", "beservice.exe", "bedaisy.sys", "vgc.exe", "vgtray.exe",
+    "riotclientux.exe", "riotclientuxrender.exe", "riotclientcrashhandler.exe",
+    "steamwebhelper.exe", "steamservice.exe", "epicwebhelper.exe", "eosoverlayrenderer-win64-shipping.exe",
+    "eaconnect_microsoft.exe", "eabackgroundservice.exe", "upc.exe", "ubisoftgamelauncher.exe",
+    "zfgamebrowser.exe", "hyphelper.exe", "hyplauncher.exe", "werfault.exe", "wermgr.exe",
+    "dllhost.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe", "sc.exe", "net.exe",
+    "taskkill.exe", "tasklist.exe", "wmic.exe", "timeout.exe", "ping.exe", "certutil.exe",
+})
+WRAPPER_HELPER_KEYWORDS = (
+    "crashhandler", "crashpad", "crashreport", "webhelper", "webview", "browser",
+    "cefsharp", "qtwebengine", "updater", "patcher", "bootstrap", "prereq", "redist",
+    "unins", "setup", "anticheat", "battleye", "easyanticheat", "vanguard", "overlay",
+    "telemetry", "report", "elevation", "helper", "service", "daemon", "tray",
+)
+
 IGNORE_EXE_KEYWORDS = (
     "unins", "setup", "redist", "vcredist", "dxsetup", "crash",
     "helper", "updater", "report", "prereq", "benchmark", "config",
@@ -268,6 +290,7 @@ SVG_ICONS = {
     "folder": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     "chart": '<svg viewBox="0 0 24 24" fill="{c}"><rect x="4" y="13" width="3.5" height="7" rx="1"/><rect x="10.2" y="9" width="3.5" height="11" rx="1"/><rect x="16.5" y="4" width="3.5" height="16" rx="1"/></svg>',
     "dice": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="{c}"/><circle cx="15" cy="15" r="1.2" fill="{c}"/><circle cx="15" cy="9" r="1.2" fill="{c}"/><circle cx="9" cy="15" r="1.2" fill="{c}"/></svg>',
+    "help": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a3 3 0 0 1 5.6 1.2c0 1.8-2.3 2.2-2.8 3.1"/><circle cx="12" cy="17.2" r="0.8" fill="{c}"/></svg>',
     "info": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="0.8" fill="{c}"/></svg>',
     "settings": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
     "search": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>',
@@ -678,7 +701,7 @@ def default_data() -> dict:
                 "btn": "#f472b6",
                 "glow": "#db2777",
             },
-            "glass_blur": 55,           # 0..100 glass translucency/highlight intensity
+            "glass_blur": 0,           # 0..100 glass translucency/highlight intensity
             "win11_backdrop": "off",     # "off", "mica", "acrylic", "mica_alt" (off = lowest GPU/RAM)
             "win11_backdrop_user_set": False,
             "adaptive_glow": False,
@@ -695,6 +718,7 @@ def default_data() -> dict:
             "booster_relaunch": True,
             "booster_apps": list(DEFAULT_BOOSTER_APPS),
             "auto_close_storefronts": False,
+            "auto_close_game_launchers": False,
             "storefront_clients": list(DEFAULT_STOREFRONT_CLIENTS),
             "rescue_hotkey_enabled": True,   # Ctrl+Alt+Backspace kills frozen tracked games
             "pre_launch_ram_cleaner": False, # Opt-in Windows Standby RAM flush before launching a game
@@ -777,6 +801,7 @@ def make_game_record(
         "launch_uri": "",
         "riot_product": "",
         "watch_exe": "",
+        "close_wrapper_on_exit": False,
         "pre_launch_cmd": "",
         "post_exit_cmd": "",
         "run_as_admin": False,
@@ -849,6 +874,7 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("launch_uri", "")
         g.setdefault("riot_product", "")
         g.setdefault("watch_exe", "")
+        g.setdefault("close_wrapper_on_exit", False)
         g.setdefault("pre_launch_cmd", "")
         g.setdefault("post_exit_cmd", "")
         g.setdefault("run_as_admin", False)
@@ -1427,7 +1453,9 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
         "action": "local",
         "exe_path": exe_p,
         "args": args_s,
+        "install_dir": game.get("install_dir", ""),
         "watch_exe": watch_exe,
+        "close_wrapper_on_exit": bool(game.get("close_wrapper_on_exit", False)),
         "run_as_admin": bool(game.get("run_as_admin", False)),
         "cpu_priority": cpu_prio,
         "cpu_affinity": cpu_aff,
@@ -2916,21 +2944,57 @@ def check_github_latest_release(
     }
 
 
-def download_update_installer(url: str, asset_name: str = "GamesBaiLauncher_Setup.exe", dest_dir: Path = None, timeout: int = 45) -> str:
-    """Download a GitHub release installer to a temp directory and verify its header."""
+def download_update_installer(
+    url: str,
+    asset_name: str = "GamesBaiLauncher_Setup.exe",
+    dest_dir: Path = None,
+    timeout: int = 45,
+    on_progress=None,
+) -> str:
+    """Download a GitHub release installer in 64 KB chunks with live progress callbacks and header verification."""
     cleaned = validate_image_url(url)
     safe_name = re.sub(r"[^a-zA-Z0-9._\-]", "_", os.path.basename(asset_name or "GamesBaiLauncher_Setup.exe"))
     out_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / f"{APP_NAME}_Updates")
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / safe_name
 
+    max_bytes = 250 * 1024 * 1024
     req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    buf = bytearray()
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read(250 * 1024 * 1024)
+        cl_hdr = (resp.headers.get("Content-Length") or "").strip()
+        total_bytes = int(cl_hdr) if cl_hdr.isdigit() else 0
+        if callable(on_progress):
+            try:
+                on_progress(0, total_bytes)
+            except Exception:
+                pass
+        last_emit = 0.0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
+            now_t = time.monotonic()
+            if callable(on_progress) and ((now_t - last_emit) >= 0.05 or (total_bytes > 0 and len(buf) >= total_bytes)):
+                last_emit = now_t
+                try:
+                    on_progress(len(buf), total_bytes)
+                except Exception:
+                    pass
+
+    data = bytes(buf)
     if len(data) < 64:
         raise ValueError("Downloaded file is unexpectedly empty.")
     if safe_name.lower().endswith(".exe") and not data.startswith(b"MZ"):
         raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
+    if callable(on_progress):
+        try:
+            on_progress(len(data), total_bytes if total_bytes >= len(data) else len(data))
+        except Exception:
+            pass
     tmp = dest.with_suffix(".tmp")
     tmp.write_bytes(data)
     os.replace(tmp, dest)
@@ -3053,6 +3117,270 @@ def get_gpu_preference(exe_path: str) -> bool:
 
 
 # =============================================================================
+
+# =============================================================================
+# v5.9.0 Helpers: Themed Win32 Captions & Smart Launcher Child-Game Tracker
+# =============================================================================
+
+def hex_to_win32_colorref(hex_color: str) -> int:
+    """Convert '#RRGGBB' hex color string to Win32 COLORREF (0x00BBGGRR)."""
+    hx = (hex_color or "").strip().lstrip("#")
+    if len(hx) != 6:
+        return 0x00130B0B
+    try:
+        r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+        return (b << 16) | (g << 8) | r
+    except ValueError:
+        return 0x00130B0B
+
+
+def apply_win32_themed_caption(hwnd: int, bg_hex: str, text_hex: str = "#ffffff", border_hex: str = "") -> bool:
+    """Style a native Windows 10/11 dialog titlebar using DWM attributes."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        h = ctypes.c_void_p(int(hwnd))
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_USE_IMMERSIVE_DARK_MODE), ctypes.byref(dark), ctypes.sizeof(dark))
+        cap_col = ctypes.c_uint32(hex_to_win32_colorref(bg_hex))
+        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_CAPTION_COLOR), ctypes.byref(cap_col), ctypes.sizeof(cap_col))
+        txt_col = ctypes.c_uint32(hex_to_win32_colorref(text_hex))
+        dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_TEXT_COLOR), ctypes.byref(txt_col), ctypes.sizeof(txt_col))
+        if border_hex:
+            brd_col = ctypes.c_uint32(hex_to_win32_colorref(border_hex))
+            dwmapi.DwmSetWindowAttribute(h, ctypes.c_uint(DWMWA_BORDER_COLOR), ctypes.byref(brd_col), ctypes.sizeof(brd_col))
+        return True
+    except Exception:
+        return False
+
+
+def is_wrapper_helper_exe(exe_name: str) -> bool:
+    """Return True if an executable name is a launcher helper, webview, updater, crash handler, or OS utility."""
+    base = os.path.basename(str(exe_name or "").replace("\\", "/")).lower()
+    if not base or not base.endswith(".exe"):
+        return True
+    if base in CORE_PROTECTED_PROCESSES or base in WRAPPER_HELPER_EXES or base in NON_GAME_DESKTOP_EXES:
+        return True
+    if any(kw in base for kw in WRAPPER_HELPER_KEYWORDS):
+        return True
+    return False
+
+
+def _win32_query_process_path(pid: int) -> str:
+    """Query full executable path for a Windows PID using QueryFullProcessImageNameW."""
+    if sys.platform != "win32" or not pid or int(pid) <= 0:
+        return ""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)
+        ]
+        k32.QueryFullProcessImageNameW.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if not h:
+            return ""
+        try:
+            sz = ctypes.c_uint32(1024)
+            buf = ctypes.create_unicode_buffer(1024)
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz)):
+                return buf.value
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        pass
+    return ""
+
+
+def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
+    """Snapshot running Windows processes with PID, parent PID, exe name, and optional path for new PIDs."""
+    if sys.platform != "win32":
+        return []
+    try:
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32),
+                ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = ctypes.c_int
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32NextW.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return []
+        rows = []
+        excl = resolve_paths_exclude if resolve_paths_exclude is not None else None
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    pid = int(pe.th32ProcessID)
+                    ppid = int(pe.th32ParentProcessID)
+                    name = pe.szExeFile or ""
+                    epath = ""
+                    if excl is not None and pid not in excl and name and not is_wrapper_helper_exe(name):
+                        epath = _win32_query_process_path(pid)
+                    rows.append({"pid": pid, "ppid": ppid, "name": name, "exe_path": epath})
+                    if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+        finally:
+            k32.CloseHandle(snap)
+        return rows
+    except Exception:
+        return []
+
+
+def _win32_is_pid_running(pid: int) -> bool:
+    if sys.platform != "win32" or not pid or int(pid) <= 0:
+        return False
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k32.GetExitCodeProcess.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if not h:
+            return False
+        try:
+            code = ctypes.c_uint32(0)
+            if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return int(code.value) == STILL_ACTIVE
+            return False
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return False
+
+
+def find_spawned_child_game(
+    wrapper_pid: int,
+    wrapper_exe: str,
+    install_dir: str,
+    baseline_pids: set,
+    current_procs: list,
+):
+    """Detect the real game process spawned by a game launcher/wrapper.
+    Checks:
+      1) Non-helper descendant processes of `wrapper_pid` (direct child, grandchild, etc.)
+      2) Newly spawned non-helper processes whose exe path lives inside `install_dir` (or its safe parent)
+         to handle launchers that spawn detached games via Windows services or Explorer.
+    Returns the best matching process dict {'pid', 'ppid', 'name', 'exe_path'} or None.
+    """
+    if not current_procs:
+        return None
+    w_pid = int(wrapper_pid or 0)
+    w_base = os.path.basename(str(wrapper_exe or "").replace("\\", "/")).lower()
+    base_pids = set(baseline_pids or ())
+
+    dir_prefixes = []
+    if install_dir:
+        nk = norm_path_key(install_dir).rstrip("/")
+        if nk and len(nk) > 4:
+            dir_prefixes.append(nk + "/")
+        par = os.path.dirname(os.path.normpath(install_dir))
+        if par and _is_safe_game_install_dir(par):
+            pnk = norm_path_key(par).rstrip("/")
+            if pnk and len(pnk) > 4 and (pnk + "/") not in dir_prefixes:
+                dir_prefixes.append(pnk + "/")
+
+    children_map = {}
+    for row in current_procs:
+        children_map.setdefault(int(row.get("ppid", 0)), []).append(row)
+
+    descendant_pids = set()
+    if w_pid > 0:
+        queue = [w_pid]
+        while queue:
+            cur = queue.pop(0)
+            for ch in children_map.get(cur, ()):
+                cpid = int(ch.get("pid", 0))
+                if cpid > 0 and cpid != w_pid and cpid not in descendant_pids:
+                    descendant_pids.add(cpid)
+                    queue.append(cpid)
+
+    best_score = -1
+    best_proc = None
+    for row in current_procs:
+        pid = int(row.get("pid", 0))
+        if pid <= 0 or pid == w_pid:
+            continue
+        name = os.path.basename(str(row.get("name") or "").replace("\\", "/"))
+        low = name.lower()
+        if not low or low == w_base or is_wrapper_helper_exe(low):
+            continue
+        ep_norm = norm_path_key(row.get("exe_path", "")) if row.get("exe_path") else ""
+        in_game_dir = bool(ep_norm and any(ep_norm.startswith(pref) for pref in dir_prefixes))
+        is_desc = pid in descendant_pids
+        is_new = pid not in base_pids
+
+        if not is_desc and not (is_new and in_game_dir):
+            continue
+
+        score = 0
+        if is_desc:
+            score += 60
+        if is_new:
+            score += 30
+        if in_game_dir:
+            score += 50
+        if any(tok in low for tok in ("shipping", "win64", "dx12", "dx11", "game", "client")):
+            score += 18
+        if score > best_score:
+            best_score = score
+            best_proc = row
+
+    return best_proc
+
+
+def terminate_wrapper_pid_gracefully(wrapper_pid: int, wrapper_exe: str = "") -> bool:
+    """Politely close a leftover game launcher process after its real game exits."""
+    if sys.platform != "win32" or not wrapper_pid or int(wrapper_pid) <= 0:
+        return False
+    w_low = os.path.basename(str(wrapper_exe or "").replace("\\", "/")).lower()
+    if w_low in CORE_PROTECTED_PROCESSES:
+        return False
+    if not _win32_is_pid_running(wrapper_pid):
+        return False
+    try:
+        rc = subprocess.call(
+            ["taskkill", "/PID", str(int(wrapper_pid)), "/T"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=4,
+        )
+        return rc == 0
+    except Exception:
+        return False
+
+
 # v5.8.0 Smart Game Engines:
 #   1. VALORANT / Riot Client Auto-Launcher
 #   2. Auto Icon Detector (Shortcuts, Steam Cache, Local .ico/.png, Shipping .exe)
@@ -6059,7 +6387,7 @@ if HAS_PYSIDE6:
             self.bg_color = "#0b0b13"
             self.glow_color = "#7c3aed"
             self.accent_color = "#a855f7"
-            self.glass_blur = 55
+            self.glass_blur = 0
             self.backdrop_translucent = False
             self._bg_cache_pm = None
             self._bg_cache_key = None
@@ -7271,9 +7599,11 @@ if HAS_PYSIDE6:
                     p.setPen(QColor(255, 255, 255, 130))
                     p.drawText(QRectF(rect.x(), rect.y() + 14, rect.width(), rect.height() * 0.55), Qt.AlignmentFlag.AlignCenter, self._initials)
 
-            # 2) Subtle glass tint
-            glass_alpha = int(10 + (self.glass_blur / 100.0) * 40)
-            p.fillRect(rect, QColor(255, 255, 255, glass_alpha if not self.cover_pm else max(5, glass_alpha // 3)))
+            # 2) Subtle glass tint (0% = completely off)
+            if self.glass_blur > 0:
+                glass_alpha = int((self.glass_blur / 100.0) * 46)
+                if glass_alpha > 0:
+                    p.fillRect(rect, QColor(255, 255, 255, glass_alpha if not self.cover_pm else max(3, glass_alpha // 3)))
 
             # 3) Dark bottom gradient for crisp white title contrast
             dark_grad = QLinearGradient(0, h * 0.34, 0, h)
@@ -7806,6 +8136,22 @@ if HAS_PYSIDE6:
             watch_row.addWidget(b_watch)
             lay.addLayout(watch_row)
 
+            watch_hint = QLabel("GamesBai auto-detects child games spawned by launchers and clears PLAYING when the game closes. Set this only if a launcher needs a manual .exe name.")
+            watch_hint.setWordWrap(True)
+            watch_hint.setStyleSheet("color: #7e8099; font-size: 10.5px; background: transparent;")
+            lay.addWidget(watch_hint)
+
+            r_wrap = QHBoxLayout()
+            self._l_wrap = QLabel("Close launcher window when game exits")
+            self._l_wrap.setToolTip("Politely closes the leftover game launcher window after the actual game exits")
+            self._l_wrap.setStyleSheet("color: #d5d7e6; font-size: 12px; background: transparent;")
+            self._sw_wrap = ToggleSwitch(False)
+            self._sw_wrap.toggled.connect(self._on_wrap_toggled)
+            r_wrap.addWidget(self._l_wrap)
+            r_wrap.addStretch()
+            r_wrap.addWidget(self._sw_wrap)
+            lay.addLayout(r_wrap)
+
             # Pre-Launch Action
             pre_lbl = QLabel("Pre-launch action (optional .exe / .bat)")
             pre_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
@@ -8086,6 +8432,9 @@ if HAS_PYSIDE6:
             self._sw_adm.setEnabled(not is_steam)
             self._sw_adm.setCursor(Qt.CursorShape.ArrowCursor if is_steam else Qt.CursorShape.PointingHandCursor)
             self._l_adm.setText("Run as administrator (N/A for Steam)" if is_steam else "Run as administrator")
+            self._sw_wrap.accent = t["accent"]
+            self._sw_wrap.setChecked(bool(g.get("close_wrapper_on_exit", False)))
+            self._sw_wrap.setEnabled(not is_steam)
 
             cur_prio = g.get("cpu_priority", "above_normal")
             p_idx = next((i for i, (k, _) in enumerate(CPU_PRIORITY_LABELS) if k == cur_prio), 1)
@@ -8227,6 +8576,13 @@ if HAS_PYSIDE6:
             if self._gid:
                 self._win.toggle_run_as_admin(self._gid, val)
 
+        def _on_wrap_toggled(self, val: bool):
+            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            if g:
+                g["close_wrapper_on_exit"] = bool(val)
+                save_data(self._win.data, self._win.reg_path)
+                self._win.notify(f"Close launcher on exit {'enabled' if val else 'disabled'} for {g['name']}")
+
         def _open_folder(self):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
             if not g:
@@ -8263,6 +8619,134 @@ if HAS_PYSIDE6:
     # Main Window
     # =========================================================================
 
+
+    class ThemedDialog(QDialog):
+        """Frameless dialog with a draggable theme-matched header bar (no white Windows titlebar)."""
+        def __init__(self, parent=None, title: str = "", theme: dict = None, min_w: int = 520):
+            super().__init__(parent)
+            t = theme or THEMES["purple"]
+            self._theme = t
+            self._drag_pos = None
+
+            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setMinimumWidth(min_w)
+            super().setWindowTitle(title)
+
+            acc_c = QColor(t["accent"])
+            card_c = QColor(t["card"])
+            bg_c = QColor(t["bg"])
+            hdr_r = min(255, int(card_c.red() * 0.82 + acc_c.red() * 0.18))
+            hdr_g = min(255, int(card_c.green() * 0.82 + acc_c.green() * 0.18))
+            hdr_b = min(255, int(card_c.blue() * 0.82 + acc_c.blue() * 0.18))
+            hdr_hex = f"#{hdr_r:02x}{hdr_g:02x}{hdr_b:02x}"
+            brd_rgba = f"rgba({acc_c.red()}, {acc_c.green()}, {acc_c.blue()}, 125)"
+            div_rgba = f"rgba({acc_c.red()}, {acc_c.green()}, {acc_c.blue()}, 75)"
+
+            root_lay = QVBoxLayout(self)
+            root_lay.setContentsMargins(0, 0, 0, 0)
+            root_lay.setSpacing(0)
+
+            self._shell = QFrame(self)
+            self._shell.setObjectName("ThemedDialogShell")
+            self._shell.setStyleSheet(
+                f"""
+                QFrame#ThemedDialogShell {{
+                    background: {bg_c.name()};
+                    border: 1px solid {brd_rgba};
+                    border-radius: 14px;
+                }}
+                QLabel {{ color: #d5d7e6; font-size: 13px; background: transparent; }}
+                QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1px solid #2a2842; border-radius: 8px; padding: 6px 10px; font-size: 13px; }}
+                QLineEdit:focus {{ border-color: {t['accent']}; }}
+                QComboBox QAbstractItemView, QFontComboBox QAbstractItemView {{
+                    background: #171626; color: #e5e7eb; border: 1px solid #2c2a44;
+                    selection-background-color: #2c2848; outline: none; padding: 4px;
+                }}
+                """
+                + build_scrollbar_qss(t["accent"], t["btn"])
+            )
+            root_lay.addWidget(self._shell)
+
+            shell_lay = QVBoxLayout(self._shell)
+            shell_lay.setContentsMargins(0, 0, 0, 0)
+            shell_lay.setSpacing(0)
+
+            # Themed draggable header bar
+            self._header = QFrame(self._shell)
+            self._header.setObjectName("ThemedDialogHeader")
+            self._header.setFixedHeight(42)
+            self._header.setStyleSheet(
+                f"""
+                QFrame#ThemedDialogHeader {{
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {hdr_hex}, stop:1 {card_c.name()});
+                    border-top-left-radius: 13px;
+                    border-top-right-radius: 13px;
+                    border-bottom: 1px solid {div_rgba};
+                }}
+                """
+            )
+            h_lay = QHBoxLayout(self._header)
+            h_lay.setContentsMargins(14, 0, 8, 0)
+            h_lay.setSpacing(9)
+
+            self._logo = BrandLogo(size=22, clickable=False)
+            self._logo.accent = t["accent"]
+            self._logo.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            h_lay.addWidget(self._logo)
+
+            self._title_lbl = QLabel(title)
+            self._title_lbl.setStyleSheet("color: #ffffff; font-size: 13.5px; font-weight: 700; background: transparent; border: none;")
+            self._title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            h_lay.addWidget(self._title_lbl, 1)
+
+            self._close_btn = QPushButton()
+            self._close_btn.setFixedSize(30, 28)
+            self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self._close_btn.setToolTip("Close")
+            self._close_btn.setIcon(svg_icon("win_close", "#d1d5db", 13))
+            self._close_btn.setStyleSheet(
+                "QPushButton { background: transparent; border: none; border-radius: 7px; }"
+                "QPushButton:hover { background: #e11d48; }"
+            )
+            self._close_btn.clicked.connect(self.reject)
+            h_lay.addWidget(self._close_btn)
+
+            shell_lay.addWidget(self._header)
+
+            self.body = QWidget(self._shell)
+            self.body.setStyleSheet("background: transparent;")
+            shell_lay.addWidget(self.body, 1)
+
+        def setWindowTitle(self, title: str):
+            super().setWindowTitle(title)
+            if hasattr(self, "_title_lbl"):
+                self._title_lbl.setText(title)
+
+        def mousePressEvent(self, event):
+            if event.button() == Qt.MouseButton.LeftButton:
+                pos = event.position().toPoint()
+                if self._header.geometry().contains(pos):
+                    child = self._header.childAt(self._header.mapFrom(self, pos))
+                    if child is not self._close_btn:
+                        self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                        event.accept()
+                        return
+            super().mousePressEvent(event)
+
+        def mouseMoveEvent(self, event):
+            if self._drag_pos is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+                self.move(event.globalPosition().toPoint() - self._drag_pos)
+                event.accept()
+                return
+            super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event):
+            self._drag_pos = None
+            super().mouseReleaseEvent(event)
+
+
     class MainWindow(QMainWindow):
         game_finished = Signal(str, str, int, bool)
         diag_info_ready = Signal(list, str)
@@ -8270,6 +8754,7 @@ if HAS_PYSIDE6:
         web_art_result = Signal(str, str, str, str)
         sgdb_art_ready = Signal(str, dict, str)
         update_check_done = Signal(dict, str, bool)
+        update_download_progress = Signal(int, int)
         update_download_done = Signal(str, str)
         booster_done = Signal(str)
         gpus_detected = Signal(list)
@@ -8371,7 +8856,9 @@ if HAS_PYSIDE6:
             self.web_art_result.connect(self._on_web_art_result)
             self.sgdb_art_ready.connect(self._on_sgdb_art_ready)
             self.update_check_done.connect(self._on_update_check_done)
+            self.update_download_progress.connect(self._on_update_download_progress)
             self.update_download_done.connect(self._on_update_download_done)
+            self._active_update_dlg = None
             self.booster_done.connect(lambda msg: self.notify(msg, "#22c55e") if msg else None)
             self.steam_switch_done.connect(self._on_steam_switch_done)
             self.ram_clean_done.connect(self._on_ram_clean_done)
@@ -9303,19 +9790,21 @@ if HAS_PYSIDE6:
 
             # Tools in the sidebar
             nav_lay.addWidget(self._section_header("TOOLS"))
-            for ic, txt, cb in (
-                ("plus", "Add game", self.add_game),
-                ("steam", "Steam games", self.import_steam),
-                ("user", "Steam account", self.show_steam_account_switcher),
-                ("folder", "Game folders", self.manage_folders_dialog),
-                ("desktop", "Scan desktop", self.show_desktop_scan_dialog),
-                ("storage", "Storage analyzer", self.show_storage_analyzer_dialog),
-                ("chart", "Play time", self.show_playtime),
-                ("dice", "Surprise me", self.surprise_me),
-                ("info", "Diagnose", self.show_diagnose),
-                ("settings", "Settings", self.show_settings_dialog),
+            for ic, txt, cb, tip in (
+                ("plus", "Add game", self.add_game, "Add a local game .exe, .lnk, or .url shortcut (auto-detects icons & VALORANT via Riot Client)"),
+                ("steam", "Steam games", self.import_steam, "Scan all Steam library folders across your drives and import installed games"),
+                ("user", "Steam account", self.show_steam_account_switcher, "Quickly switch between saved local Steam accounts without re-typing passwords"),
+                ("folder", "Game folders", self.manage_folders_dialog, "Add custom folders to scan automatically for installed game executables"),
+                ("desktop", "Scan desktop", self.show_desktop_scan_dialog, "Detect games on your User & Public Desktop (.lnk, .url, .exe) and add them with icons"),
+                ("storage", "Storage analyzer", self.show_storage_analyzer_dialog, "Measure disk space used by each game and check free space across all drives"),
+                ("chart", "Play time", self.show_playtime, "View your 30-day play activity chart, daily streak, and unlocked achievements"),
+                ("dice", "Surprise me", self.surprise_me, "Randomly pick an installed game from your library to play right now"),
+                ("info", "Diagnose", self.show_diagnose, "Check GPU/HAGS status, Steam/Power health, and open the Shader Cache & Crash Cleaner"),
+                ("help", "Feature guide", self.show_feature_guide_dialog, "Learn what every GamesBai Launcher tool, setting, and shortcut key does"),
+                ("settings", "Settings", self.show_settings_dialog, "Customize themes, glass, performance boosters, Discord RPC, Desktop auto-scan & updates"),
             ):
                 row = NavRow(ic, txt)
+                row.setToolTip(tip)
                 row.clicked.connect(cb)
                 nav_lay.addWidget(row)
             nav_lay.addStretch()
@@ -9594,10 +10083,20 @@ if HAS_PYSIDE6:
             self.np_name_lbl.setStyleSheet("color: #ecfdf5; font-size: 13px; font-weight: 700; background: transparent; border: none;")
             self.np_timer_lbl = QLabel("00:00:00")
             self.np_timer_lbl.setStyleSheet("color: #86efac; font-size: 13px; font-weight: 700; font-family: Consolas; background: transparent; border: none;")
+            self.btn_np_stop = QPushButton("Stop Tracking")
+            self.btn_np_stop.setFixedHeight(26)
+            self.btn_np_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_np_stop.setToolTip("Clear the PLAYING status immediately without closing any open game launcher")
+            self.btn_np_stop.setStyleSheet(
+                "QPushButton { background: #14532d; color: #dcfce7; border: 1px solid #22c55e; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 700; }"
+                "QPushButton:hover { background: #166534; color: #ffffff; }"
+            )
+            self.btn_np_stop.clicked.connect(self._stop_tracking_active_game)
             np_lay.addWidget(np_dot)
             np_lay.addWidget(self.np_name_lbl)
             np_lay.addStretch()
             np_lay.addWidget(self.np_timer_lbl)
+            np_lay.addWidget(self.btn_np_stop)
             self.now_playing_bar.hide()
             right_lay.addWidget(self.now_playing_bar)
 
@@ -9693,7 +10192,7 @@ if HAS_PYSIDE6:
             self.canvas.bg_color = t["bg"]
             self.canvas.glow_color = t["glow"]
             self.canvas.accent_color = t["accent"]
-            self.canvas.glass_blur = int(self.data["settings"].get("glass_blur", 55))
+            self.canvas.glass_blur = int(self.data["settings"].get("glass_blur", 0))
             self.canvas.backdrop_translucent = win11_glass
             self.canvas.set_adaptive_glow(self._hero_dom_color if (self._hero_dom_color and self.data["settings"].get("adaptive_glow", True)) else t["glow"])
             self.canvas.update()
@@ -10106,7 +10605,7 @@ if HAS_PYSIDE6:
             dlg = self._dark_dialog(f"Update Available — v{latest}", 560)
             if hasattr(dlg, "setMaximumHeight"):
                 dlg.setMaximumHeight(580)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -10143,6 +10642,28 @@ if HAS_PYSIDE6:
             nf_lay.addWidget(notes_sc)
             lay.addWidget(notes_frame, 1)
 
+            # Live download progress section (revealed while downloading update)
+            dl_box = QWidget()
+            dl_box.setStyleSheet("background: transparent;")
+            dl_lay = QVBoxLayout(dl_box)
+            dl_lay.setContentsMargins(0, 4, 0, 2)
+            dl_lay.setSpacing(6)
+            dl_lbl = QLabel(f"Preparing to download {html.escape(asset_name or 'installer')}...")
+            dl_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+            dl_bar = QProgressBar()
+            dl_bar.setFixedHeight(12)
+            dl_bar.setTextVisible(False)
+            dl_bar.setRange(0, 100)
+            dl_bar.setValue(0)
+            dl_bar.setStyleSheet(
+                f"QProgressBar {{ background: #0d0c16; border: 1px solid #2a2842; border-radius: 6px; }}"
+                f"QProgressBar::chunk {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {t['accent']}, stop:1 {t['btn']}); border-radius: 5px; }}"
+            )
+            dl_lay.addWidget(dl_lbl)
+            dl_lay.addWidget(dl_bar)
+            dl_box.hide()
+            lay.addWidget(dl_box)
+
             row = QHBoxLayout()
             row.setSpacing(8)
             b_skip = QPushButton("Skip Version")
@@ -10163,13 +10684,75 @@ if HAS_PYSIDE6:
             row.addStretch()
             row.addWidget(b_web)
 
+            b_inst = None
             if asset_name.lower().endswith(".exe") and sys.platform == "win32":
                 b_inst = QPushButton("Download & Install")
                 b_inst.setFixedHeight(36)
+                b_inst.setCursor(Qt.CursorShape.PointingHandCursor)
                 b_inst.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+
+                def _on_dlg_prog(done_b: int, total_b: int):
+                    try:
+                        dl_box.show()
+                        if total_b > 0:
+                            pct = max(0, min(100, int(round((done_b / total_b) * 100))))
+                            if dl_bar.maximum() != 100:
+                                dl_bar.setRange(0, 100)
+                            dl_bar.setValue(pct)
+                            dl_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+                            dl_lbl.setText(f"Downloading {asset_name}...  {fmt_bytes(done_b)} / {fmt_bytes(total_b)}  ({pct}%)")
+                        else:
+                            if dl_bar.maximum() != 0:
+                                dl_bar.setRange(0, 0)
+                            dl_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+                            dl_lbl.setText(f"Downloading {asset_name}...  {fmt_bytes(done_b)}")
+                    except RuntimeError:
+                        pass
+
+                def _on_dlg_done(saved_path: str, err: str):
+                    try:
+                        if err:
+                            dl_bar.setRange(0, 100)
+                            dl_bar.setValue(0)
+                            dl_lbl.setStyleSheet("color: #fb923c; font-size: 12px; font-weight: 600; background: transparent;")
+                            dl_lbl.setText(f"Download failed: {err}")
+                            b_inst.setEnabled(True)
+                            b_inst.setText("Retry Download")
+                            b_skip.setEnabled(True)
+                            b_web.setEnabled(True)
+                        else:
+                            dl_bar.setRange(0, 100)
+                            dl_bar.setValue(100)
+                            dl_lbl.setStyleSheet("color: #4ade80; font-size: 12px; font-weight: 700; background: transparent;")
+                            dl_lbl.setText("Download complete (100%) — Launching installer...")
+                            QTimer.singleShot(450, dlg.accept)
+                    except RuntimeError:
+                        pass
+
+                self.update_download_progress.connect(_on_dlg_prog)
+                self.update_download_done.connect(_on_dlg_done)
+
+                def _cleanup_dl_sigs(_r=None):
+                    for sig, fn in ((self.update_download_progress, _on_dlg_prog), (self.update_download_done, _on_dlg_done)):
+                        try:
+                            sig.disconnect(fn)
+                        except Exception:
+                            pass
+
+                dlg.finished.connect(_cleanup_dl_sigs)
+
                 def _dl_inst():
-                    dlg.accept()
+                    dl_box.show()
+                    dl_bar.setRange(0, 100)
+                    dl_bar.setValue(0)
+                    dl_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+                    dl_lbl.setText(f"Connecting to GitHub for {asset_name}...")
+                    b_inst.setEnabled(False)
+                    b_inst.setText("Downloading...")
+                    b_skip.setEnabled(False)
+                    b_web.setEnabled(False)
                     self.start_update_download(dl_url, asset_name)
+
                 b_inst.clicked.connect(_dl_inst)
                 row.addWidget(b_inst)
             else:
@@ -10180,33 +10763,46 @@ if HAS_PYSIDE6:
                 row.addWidget(b_later)
 
             lay.addLayout(row)
+            self._active_update_dlg = dlg
             dlg.exec()
+            self._active_update_dlg = None
 
         def start_update_download(self, url: str, asset_name: str):
             if self._downloading_update:
                 self.notify("Update download already in progress...")
                 return
             self._downloading_update = True
-            self.notify(f"Downloading {asset_name}...")
+            self.set_status(f"Downloading {asset_name}...", auto_clear_ms=0)
+            def _on_prog(done_b: int, total_b: int):
+                self.update_download_progress.emit(int(done_b), int(total_b))
             def _worker():
                 try:
-                    saved = download_update_installer(url, asset_name=asset_name)
+                    saved = download_update_installer(url, asset_name=asset_name, on_progress=_on_prog)
                     self.update_download_done.emit(saved, "")
                 except Exception as exc:
                     self.update_download_done.emit("", str(exc))
             threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_update_download_progress(self, done_b: int, total_b: int):
+            if total_b > 0:
+                pct = max(0, min(100, int(round((done_b / total_b) * 100))))
+                self.status_lbl.setText(f"Downloading update: {fmt_bytes(done_b)} / {fmt_bytes(total_b)} ({pct}%)")
+            else:
+                self.status_lbl.setText(f"Downloading update: {fmt_bytes(done_b)}")
 
         def _on_update_download_done(self, saved_path: str, err: str):
             self._downloading_update = False
             if err:
                 self.notify(f"Update download failed: {err}", "#ea580c")
                 return
-            self.notify("Launching updater installer...", "#22c55e")
-            try:
-                os.startfile(saved_path)
-                self.quit_app()
-            except Exception as exc:
-                self.notify(f"Could not start installer: {exc}", "#ea580c")
+            self.notify("Download complete! Launching installer...", "#22c55e")
+            def _launch_installer():
+                try:
+                    os.startfile(saved_path)
+                    self.quit_app()
+                except Exception as exc:
+                    self.notify(f"Could not start installer: {exc}", "#ea580c")
+            QTimer.singleShot(450, _launch_installer)
 
         def _on_tile_reordered(self, src_gid: str, dst_gid: str):
             if reorder_games_custom(self.data["games"], src_gid, dst_gid):
@@ -10491,7 +11087,7 @@ if HAS_PYSIDE6:
                 self.library_lay.addStretch()
                 return
 
-            glass_blur = int(self.data["settings"].get("glass_blur", 55))
+            glass_blur = int(self.data["settings"].get("glass_blur", 0))
             tile_font = self.data["settings"].get("tile_font", "Default")
             animate_slide = (not self._first_render_done) or self._pending_slide_wave
             self._first_render_done = True
@@ -10788,7 +11384,11 @@ if HAS_PYSIDE6:
                 menu.exec(global_pos)
                 return
 
-            if not missing:
+            if gid in self.running_sessions:
+                a_stop = QAction("■  Stop tracking (clear PLAYING)", self)
+                a_stop.triggered.connect(lambda: self.stop_tracking_game(gid))
+                menu.addAction(a_stop)
+            elif not missing:
                 a_play = QAction("▶  Play", self)
                 a_play.triggered.connect(lambda: self.launch_game(gid))
                 menu.addAction(a_play)
@@ -11022,9 +11622,16 @@ if HAS_PYSIDE6:
             if hide_on_play and self.tray:
                 self.minimize_to_tray()
 
+            close_wrap = bool(plan.get("close_wrapper_on_exit", False)) or bool(
+                self.data["settings"].get("auto_close_game_launchers", False)
+            )
             threading.Thread(
                 target=self._run_local_game,
-                args=(gid, gname, plan["exe_path"], plan["args"], plan["run_as_admin"], plan["cpu_priority"], plan["cpu_affinity"], watch_exe),
+                args=(
+                    gid, gname, plan["exe_path"], plan["args"], plan["run_as_admin"],
+                    plan["cpu_priority"], plan["cpu_affinity"], watch_exe,
+                    plan.get("install_dir", ""), close_wrap,
+                ),
                 daemon=True,
             ).start()
 
@@ -11069,6 +11676,115 @@ if HAS_PYSIDE6:
                 time.sleep(1.5)
             return True, max(0, int(time.time() - t0))
 
+        def _stop_tracking_active_game(self):
+            if not self.running_sessions:
+                return
+            first_gid = next(iter(self.running_sessions.keys()))
+            self.stop_tracking_game(first_gid)
+
+        def stop_tracking_game(self, gid: str):
+            """Manually end session tracking (clears PLAYING status without closing any open launcher)."""
+            sess = self.running_sessions.get(gid)
+            if not sess:
+                return
+            gname = sess.get("name", "Game")
+            elapsed = max(0, int(time.time() - float(sess.get("start", time.time()))))
+            sess["rescued"] = True
+            sess["manual_stop"] = True
+            self._on_game_finished(gid, gname, elapsed, rescued=False)
+            self.notify(f"Stopped tracking {gname}", "#9ea0b8")
+
+        def _monitor_wrapper_and_auto_child(
+            self,
+            gid: str,
+            wrapper_pid: int,
+            wrapper_exe: str,
+            install_dir: str,
+            baseline_pids: set,
+            cpu_priority: str,
+            cpu_affinity: str,
+            close_wrapper_on_exit: bool,
+            wrapper_proc=None,
+        ) -> tuple:
+            """Monitor a launched local .exe and automatically switch tracking to any real child game
+            it spawns (e.g. HoYoverse / Minecraft / custom launchers). Clears PLAYING the moment the
+            real game closes even if the launcher window stays open in the background.
+            Returns (detected_child: bool, elapsed_sec: int).
+            """
+            eff_dir = install_dir or (os.path.dirname(wrapper_exe) if wrapper_exe else "")
+            wrapper_name = os.path.basename(wrapper_exe)
+            pending_pid = 0
+            pending_hits = 0
+
+            def _wrapper_alive() -> bool:
+                if wrapper_proc is not None:
+                    if wrapper_proc.poll() is None:
+                        return True
+                if wrapper_pid > 0 and _win32_is_pid_running(wrapper_pid):
+                    return True
+                return False
+
+            while True:
+                if self._is_session_rescued(gid) or gid not in self.running_sessions:
+                    return False, 0
+
+                procs = _win32_snapshot_processes(resolve_paths_exclude=baseline_pids)
+                cand = find_spawned_child_game(wrapper_pid, wrapper_exe, eff_dir, baseline_pids, procs)
+                if cand is not None:
+                    cpid = int(cand["pid"])
+                    if cpid == pending_pid:
+                        pending_hits += 1
+                    else:
+                        pending_pid = cpid
+                        pending_hits = 1
+
+                    if pending_hits >= 2:
+                        cname = os.path.basename(cand["name"])
+                        sess = self.running_sessions.get(gid)
+                        if sess is not None:
+                            sess["pid"] = cpid
+                            sess["watch_exe"] = cname
+                        if cpu_priority != "normal" or cpu_affinity:
+                            apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
+                        t0 = time.time()
+                        while _win32_is_pid_running(cpid) or is_process_running_by_name(cname):
+                            if self._is_session_rescued(gid) or gid not in self.running_sessions:
+                                break
+                            time.sleep(1.5)
+                        elapsed_child = max(0, int(time.time() - t0))
+                        if close_wrapper_on_exit and not self._is_session_rescued(gid):
+                            terminate_wrapper_pid_gracefully(wrapper_pid, wrapper_name)
+                        return True, elapsed_child
+                else:
+                    pending_pid = 0
+                    pending_hits = 0
+
+                if not _wrapper_alive():
+                    for _ in range(7):
+                        if self._is_session_rescued(gid) or gid not in self.running_sessions:
+                            return False, 0
+                        time.sleep(1.1)
+                        procs = _win32_snapshot_processes(resolve_paths_exclude=baseline_pids)
+                        cand2 = find_spawned_child_game(wrapper_pid, wrapper_exe, eff_dir, baseline_pids, procs)
+                        if cand2 is not None:
+                            cpid = int(cand2["pid"])
+                            cname = os.path.basename(cand2["name"])
+                            sess = self.running_sessions.get(gid)
+                            if sess is not None:
+                                sess["pid"] = cpid
+                                sess["watch_exe"] = cname
+                            if cpu_priority != "normal" or cpu_affinity:
+                                apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
+                            t0 = time.time()
+                            while _win32_is_pid_running(cpid) or is_process_running_by_name(cname):
+                                if self._is_session_rescued(gid) or gid not in self.running_sessions:
+                                    break
+                                time.sleep(1.5)
+                            return True, max(0, int(time.time() - t0))
+                    return False, 0
+
+                time.sleep(1.2)
+
         def _run_local_game(
             self,
             gid: str,
@@ -11079,14 +11795,25 @@ if HAS_PYSIDE6:
             cpu_priority: str = "above_normal",
             cpu_affinity: str = "",
             watch_exe: str = "",
+            install_dir: str = "",
+            close_wrapper_on_exit: bool = False,
         ):
             start = time.time()
             use_watch = bool(watch_exe and watch_exe.lower() != os.path.basename(exe_path).lower())
+            launched_pid = [0]
 
             def _record_pid(pid_val: int):
+                if pid_val > 0:
+                    launched_pid[0] = int(pid_val)
                 sess_ref = self.running_sessions.get(gid)
                 if sess_ref is not None and pid_val > 0:
                     sess_ref["pid"] = int(pid_val)
+
+            baseline_pids = (
+                {int(r["pid"]) for r in _win32_snapshot_processes()}
+                if (sys.platform == "win32" and not use_watch)
+                else set()
+            )
 
             try:
                 if run_as_admin and sys.platform == "win32":
@@ -11096,22 +11823,34 @@ if HAS_PYSIDE6:
                         cpu_priority=cpu_priority,
                         cpu_affinity=cpu_affinity,
                         on_pid=_record_pid,
-                        wait=(not use_watch),
+                        wait=False,
                     )
                     if not ok:
-                        self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
+                        if gid in self.running_sessions:
+                            self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                         return
                     if use_watch and not self._is_session_rescued(gid):
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity)
                         if found:
-                            self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
+                            if close_wrapper_on_exit and launched_pid[0] > 0:
+                                terminate_wrapper_pid_gracefully(launched_pid[0], exe_path)
+                            if gid in self.running_sessions:
+                                self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                             return
-                        # Fallback: watch_exe never appeared — wait until the elevated launcher exits
                         wrapper_name = os.path.basename(exe_path)
                         while wrapper_name and is_process_running_by_name(wrapper_name):
-                            if self._is_session_rescued(gid):
+                            if self._is_session_rescued(gid) or gid not in self.running_sessions:
                                 break
                             time.sleep(1.5)
+                    else:
+                        found_c, c_el = self._monitor_wrapper_and_auto_child(
+                            gid, launched_pid[0], exe_path, install_dir, baseline_pids,
+                            cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=None,
+                        )
+                        if found_c:
+                            if gid in self.running_sessions:
+                                self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
+                            return
                 else:
                     try:
                         extra = [_unquote_win_token(tok) for tok in shlex.split(args_str, posix=False)] if args_str else []
@@ -11137,13 +11876,29 @@ if HAS_PYSIDE6:
                     if use_watch:
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc)
                         if found:
-                            self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
+                            if close_wrapper_on_exit:
+                                terminate_wrapper_pid_gracefully(proc.pid, norm_exe)
+                            if gid in self.running_sessions:
+                                self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                             return
-                    proc.wait()
+                        proc.wait()
+                    elif sys.platform == "win32":
+                        found_c, c_el = self._monitor_wrapper_and_auto_child(
+                            gid, proc.pid, norm_exe, install_dir, baseline_pids,
+                            cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=proc,
+                        )
+                        if found_c:
+                            if gid in self.running_sessions:
+                                self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
+                            return
+                    else:
+                        proc.wait()
             except Exception:
-                self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
+                if gid in self.running_sessions:
+                    self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
+            if gid in self.running_sessions:
+                self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
 
         def _watch_steam_game(
             self,
@@ -11184,8 +11939,10 @@ if HAS_PYSIDE6:
             self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
 
         def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, rescued: bool = False):
+            if gid not in self.running_sessions:
+                return
             sess = self.running_sessions.pop(gid, None)
-            was_rescued = bool(rescued or (sess and sess.get("rescued")))
+            was_rescued = bool(rescued or (sess and sess.get("rescued") and not sess.get("manual_stop")))
             if elapsed_sec > 0:
                 record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False)
                 save_data(self.data, self.reg_path)
@@ -11359,7 +12116,7 @@ if HAS_PYSIDE6:
             accounts = get_steam_login_accounts()
             active_user = get_steam_autologin_user().lower()
             dlg = self._dark_dialog("Quick Steam Account Switcher", 520)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -11655,7 +12412,7 @@ if HAS_PYSIDE6:
             dlg = self._dark_dialog("Desktop Game Auto-Detector", 580)
             if hasattr(dlg, "setMaximumHeight"):
                 dlg.setMaximumHeight(600)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -11813,7 +12570,7 @@ if HAS_PYSIDE6:
         def manage_folders_dialog(self):
             t = self._cur_theme()
             dlg = self._dark_dialog("Game Folders", 520)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -11983,7 +12740,7 @@ if HAS_PYSIDE6:
             if not game:
                 return
             dlg = self._dark_dialog("Missing Game File", 450)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(14)
             path_txt = game.get("exe_path") or game.get("install_dir") or "Path unavailable"
@@ -12080,7 +12837,7 @@ if HAS_PYSIDE6:
                 return
             t = self._cur_theme()
             dlg = self._dark_dialog(f"Download Artwork — {game['name']}", 520)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -12201,7 +12958,7 @@ if HAS_PYSIDE6:
             s = self.data["settings"]
             dlg = self._dark_dialog("Settings", 530)
             dlg.setMaximumHeight(680) if hasattr(dlg, "setMaximumHeight") else None
-            outer_lay = QVBoxLayout(dlg)
+            outer_lay = QVBoxLayout(dlg.body)
             outer_lay.setContentsMargins(16, 14, 16, 14)
             outer_lay.setSpacing(10)
 
@@ -12219,16 +12976,22 @@ if HAS_PYSIDE6:
 
             # 1) Glass Intensity Slider
             blur_row = QHBoxLayout()
-            blur_lbl = QLabel(f"Glass intensity:  <b>{int(s.get('glass_blur', 55))}%</b>")
+            blur_lbl = QLabel(f"Glass intensity:  <b>{int(s.get('glass_blur', 0))}%</b>")
             sld_blur = QSlider(Qt.Orientation.Horizontal)
             sld_blur.setRange(0, 100)
-            sld_blur.setValue(int(s.get("glass_blur", 55)))
+            sld_blur.setValue(int(s.get("glass_blur", 0)))
             sld_blur.valueChanged.connect(
                 lambda v: blur_lbl.setText(f"Glass intensity:  <b>{v}%</b>")
             )
             blur_row.addWidget(blur_lbl)
             blur_row.addWidget(sld_blur, 1)
             lay.addLayout(blur_row)
+            def _s_hint(text: str):
+                hl = QLabel(text)
+                hl.setWordWrap(True)
+                hl.setStyleSheet("color: #8486a0; font-size: 11px; margin-bottom: 4px; background: transparent;")
+                lay.addWidget(hl)
+            _s_hint("Adds a subtle frosted highlight tint on game tiles (0% keeps tiles completely crisp and clean).")
 
             # 1b) Tile Aspect Ratio Switcher
             ta_row = QHBoxLayout()
@@ -12332,6 +13095,7 @@ if HAS_PYSIDE6:
             cb_backdrop.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
             bd_row.addWidget(cb_backdrop)
             lay.addLayout(bd_row)
+            _s_hint("Applies native Windows 11 Mica/Acrylic transparency behind the window. Keep Off for lowest GPU/RAM usage.")
 
             ag_row = QHBoxLayout()
             ag_row.addWidget(QLabel("Xbox controller navigation:"))
@@ -12340,6 +13104,7 @@ if HAS_PYSIDE6:
             sw_controller.accent = t["accent"]
             ag_row.addWidget(sw_controller)
             lay.addLayout(ag_row)
+            _s_hint("Navigate your library with an Xbox controller (D-pad/stick to move, A to Play, Y to Favorite, X for Inspector).")
 
             snd_row = QHBoxLayout()
             snd_row.addWidget(QLabel("Sound effects:"))
@@ -12416,6 +13181,7 @@ if HAS_PYSIDE6:
             cb_power.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
             pp_row.addWidget(cb_power)
             lay.addLayout(pp_row)
+            _s_hint("Automatically switches Windows to High/Ultimate Performance while playing and restores your previous plan on exit.")
 
             gm_row = QHBoxLayout()
             gm_row.addWidget(QLabel("Windows Game Mode:"))
@@ -12432,6 +13198,7 @@ if HAS_PYSIDE6:
             sw_booster.accent = t["accent"]
             boost_row.addWidget(sw_booster)
             lay.addLayout(boost_row)
+            _s_hint("Frees RAM & CPU by closing heavy background apps (browsers, Discord, Spotify) during gameplay.")
 
             brel_row = QHBoxLayout()
             brel_row.addWidget(QLabel("Re-open closed apps when game exits:"))
@@ -12458,6 +13225,16 @@ if HAS_PYSIDE6:
             ed_storefronts.setPlaceholderText("steam.exe, epicgameslauncher.exe, galaxyclient.exe, upc.exe")
             lay.addWidget(QLabel("Storefront clients to close on exit (Steam shuts down gracefully):"))
             lay.addWidget(ed_storefronts)
+            _s_hint("Closes lingering storefront apps once all tracked games exit (Steam uses graceful -shutdown to protect Cloud Saves).")
+
+            wrap_row = QHBoxLayout()
+            wrap_row.addWidget(QLabel("Auto-close game wrapper launchers when game exits:"))
+            sw_auto_wrappers = ToggleSwitch(bool(s.get("auto_close_game_launchers", False)))
+            sw_auto_wrappers.accent = t["accent"]
+            wrap_row.addStretch()
+            wrap_row.addWidget(sw_auto_wrappers)
+            lay.addLayout(wrap_row)
+            _s_hint("GamesBai already clears PLAYING as soon as the real game inside a launcher closes; enable this to also close the leftover launcher window automatically.")
 
             rhk_row = QHBoxLayout()
             rhk_row.addWidget(QLabel("Frozen-Game Rescue hotkey (Ctrl+Alt+Backspace):"))
@@ -12466,6 +13243,7 @@ if HAS_PYSIDE6:
             sw_rescue_hk.accent = t["accent"]
             rhk_row.addWidget(sw_rescue_hk)
             lay.addLayout(rhk_row)
+            _s_hint("Emergency global hotkey that force-closes a frozen tracked game and brings you back to the desktop.")
 
             ram_row = QHBoxLayout()
             ram_row.addWidget(QLabel("Pre-launch Standby RAM Cleaner:"))
@@ -12481,6 +13259,7 @@ if HAS_PYSIDE6:
             ram_row.addSpacing(8)
             ram_row.addWidget(sw_ram_clean)
             lay.addLayout(ram_row)
+            _s_hint("Flushes cached Windows Standby RAM before launching a game to reduce stuttering on 8–16 GB RAM PCs.")
 
             cln_row = QHBoxLayout()
             cln_row.addWidget(QLabel("Shader Cache & Crash-Dump Cleaner:"))
@@ -12492,6 +13271,7 @@ if HAS_PYSIDE6:
             b_open_cleaner.clicked.connect(self.show_cache_cleaner_dialog)
             cln_row.addWidget(b_open_cleaner)
             lay.addLayout(cln_row)
+            _s_hint("Removes stale DirectX/NVIDIA/AMD/Intel shader caches and old crash dumps to free space and fix post-update stutters.")
 
             # Divider: Opt-In Discord Rich Presence
             div_rpc = QFrame()
@@ -12510,6 +13290,7 @@ if HAS_PYSIDE6:
             sw_discord_rpc.accent = t["accent"]
             rpc_row.addWidget(sw_discord_rpc)
             lay.addLayout(rpc_row)
+            _s_hint("Shows 'Playing [Game]' with a live timer on your Discord profile over local IPC (requires a Discord App ID).")
 
             ed_discord_id = QLineEdit(s.get("discord_client_id", ""))
             ed_discord_id.setPlaceholderText("Discord Application ID (17-20 digits, from discord.com/developers)")
@@ -12630,6 +13411,7 @@ if HAS_PYSIDE6:
             b_scan_desk_s.clicked.connect(lambda: (dlg.accept(), self.show_desktop_scan_dialog()))
             desk_row.addWidget(b_scan_desk_s)
             lay.addLayout(desk_row)
+            _s_hint("Checks your User & Public Desktop for game shortcuts on startup (never re-adds games you removed).")
 
             # Divider: Built-In GitHub Auto-Updater
             div3 = QFrame()
@@ -12697,6 +13479,13 @@ if HAS_PYSIDE6:
             b_about_s.setCursor(Qt.CursorShape.PointingHandCursor)
             b_about_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
             b_about_s.clicked.connect(self.show_about_dialog)
+            b_guide_s = QPushButton("Feature Guide")
+            b_guide_s.setFixedHeight(30)
+            b_guide_s.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_guide_s.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 10px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_guide_s.clicked.connect(self.show_feature_guide_dialog)
+            upd_row.addWidget(b_guide_s)
+            upd_row.addSpacing(6)
             upd_row.addWidget(b_about_s)
             upd_row.addSpacing(6)
             upd_row.addWidget(b_chk_upd)
@@ -12746,6 +13535,7 @@ if HAS_PYSIDE6:
                 s["booster_relaunch"] = bool(sw_booster_relaunch._checked)
                 s["booster_apps"] = parse_process_list(ed_booster_apps.text())
                 s["auto_close_storefronts"] = bool(sw_storefronts._checked)
+                s["auto_close_game_launchers"] = bool(sw_auto_wrappers._checked)
                 s["storefront_clients"] = parse_storefront_list(ed_storefronts.text())
                 s["rescue_hotkey_enabled"] = bool(sw_rescue_hk._checked)
                 s["pre_launch_ram_cleaner"] = bool(sw_ram_clean._checked)
@@ -12777,32 +13567,16 @@ if HAS_PYSIDE6:
 
         # ---- Play Time Stats, Surprise Me, Diagnose ----
 
-        def _dark_dialog(self, title: str, min_w: int = 520) -> QDialog:
+        def _dark_dialog(self, title: str, min_w: int = 520) -> ThemedDialog:
             self._clear_resize_cursor()
             t = self._cur_theme()
-            dlg = QDialog(self)
-            dlg.setWindowTitle(title)
-            dlg.setMinimumWidth(min_w)
-            dlg.setStyleSheet(
-                f"""
-                QDialog {{ background: #141320; color: #f3f4f6; }}
-                QLabel {{ color: #d5d7e6; font-size: 13px; background: transparent; }}
-                QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1px solid #2a2842; border-radius: 8px; padding: 6px 10px; font-size: 13px; }}
-                QLineEdit:focus {{ border-color: {t['accent']}; }}
-                QComboBox QAbstractItemView, QFontComboBox QAbstractItemView {{
-                    background: #171626; color: #e5e7eb; border: 1px solid #2c2a44;
-                    selection-background-color: #2c2848; outline: none; padding: 4px;
-                }}
-                """
-                + build_scrollbar_qss(t["accent"], t["btn"])
-            )
-            return dlg
+            return ThemedDialog(self, title=title, theme=t, min_w=min_w)
 
         def show_playtime(self):
             t = self._cur_theme()
             stats = compute_play_stats(self.data)
             dlg = self._dark_dialog("Play Time & Achievements", 680)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(14)
 
@@ -12903,7 +13677,7 @@ if HAS_PYSIDE6:
             pick = random.choice(pool)
             t = self._cur_theme()
             dlg = self._dark_dialog("Surprise Me", 400)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(14)
             lay.addWidget(QLabel(f"How about playing <b>{html.escape(pick['name'])}</b>?"))
@@ -12942,7 +13716,7 @@ if HAS_PYSIDE6:
             ico_ok = resource_path("icon.ico").exists()
             steam_acct_cnt = len(get_steam_login_accounts())
             dlg = self._dark_dialog("Diagnostics", 540)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
             init_gpu_txt = (
@@ -13041,7 +13815,7 @@ if HAS_PYSIDE6:
             """Async Shader Cache (DirectX/NVIDIA/AMD/Intel) & Crash-Dump Cleaner dialog."""
             t = self._cur_theme()
             dlg = self._dark_dialog("Shader Cache & Crash-Dump Cleaner", 560)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -13189,7 +13963,7 @@ if HAS_PYSIDE6:
             dlg = self._dark_dialog("Install Size & SSD Space Analyzer", 660)
             if hasattr(dlg, "setMaximumHeight"):
                 dlg.setMaximumHeight(680)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
 
@@ -13369,11 +14143,96 @@ if HAS_PYSIDE6:
             _start_scan()
             dlg.exec()
 
+        def show_feature_guide_dialog(self):
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog(f"{APP_DISPLAY_NAME} — Feature Guide", 620)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(640)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(20, 16, 20, 16)
+            lay.setSpacing(10)
+
+            intro = QLabel(
+                "Quick overview of what each GamesBai Launcher feature does and how to get the most out of it."
+            )
+            intro.setWordWrap(True)
+            intro.setStyleSheet("color: #b4b6cc; font-size: 12.5px;")
+            lay.addWidget(intro)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            body = QWidget()
+            body.setStyleSheet("background: transparent;")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 6, 0)
+            bl.setSpacing(8)
+
+            sections = [
+                (
+                    "Smart Launcher-Game Auto-Tracker",
+                    "If a game opens its own launcher first (like HoYoverse, Minecraft, or Riot Client), GamesBai automatically detects the real game spawned inside it and clears the ● PLAYING status the moment the game closes — even if the launcher window stays open. You can also click 'Stop Tracking' on the green Now Playing bar anytime, or enable 'Close launcher window when game exits' in Game Inspector / Settings."
+                ),
+                (
+                    "VALORANT / Riot Client Auto-Launcher",
+                    "Adding VALORANT.exe, VALORANT-Win64-Shipping.exe, or a VALORANT shortcut automatically launches through RiotClientServices.exe with live VALORANT arguments while keeping VALORANT's real icon, install folder, High-Perf GPU boost, and playtime tracking."
+                ),
+                (
+                    "Auto Icon Detector & Desktop Auto-Scan",
+                    "Every time you add a game, GamesBai automatically looks for the sharpest icon from shortcuts, game folders (.ico/.png), Steam caches, or shipping binaries. Desktop Auto-Scan checks your User & Public Desktop for game shortcuts while filtering out browsers and everyday apps."
+                ),
+                (
+                    "Game Inspector (Middle-Click or Info Icon)",
+                    "Customize launch arguments, Watch-Process Override, per-game Pre-Launch / Post-Exit scripts, Windows 11 Auto HDR, Optimizations for Windowed Games, High-Perf GPU, CPU Priority, and CPU Core Affinity."
+                ),
+                (
+                    "Performance Boosters & Cleaners",
+                    "Power Plan Switcher boosts Windows to High/Ultimate Performance while playing and restores your plan on exit. App Booster closes heavy apps like Chrome or Discord during gameplay and re-opens them afterward. Standby RAM Cleaner and Shader Cache Cleaner help reduce stutters."
+                ),
+                (
+                    "Storage Analyzer, Steam Switcher & Discord RPC",
+                    "Storage Analyzer measures how much SSD space every game uses. Steam Account Switcher swaps remembered local Steam accounts in one click (no passwords stored). Discord Rich Presence broadcasts your active game and play timer to Discord locally."
+                ),
+                (
+                    "Useful Shortcuts & Hotkeys",
+                    "Ctrl+Alt+G: Summon or hide launcher globally  •  Ctrl+Alt+Backspace: Frozen-Game Rescue (kills hung game)  •  Ctrl+F: Search  •  Ctrl+Scroll: Zoom tiles  •  Middle-Click: Open Game Inspector  •  Double-Click Title: Inline rename."
+                ),
+            ]
+            for heading, desc in sections:
+                card = QFrame()
+                card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #24233a; border-radius: 10px; }")
+                cl = QVBoxLayout(card)
+                cl.setContentsMargins(14, 10, 14, 10)
+                cl.setSpacing(4)
+                h_l = QLabel(f"<b style='color:{t['btn']}; font-size:13px;'>{html.escape(heading)}</b>")
+                d_l = QLabel(html.escape(desc))
+                d_l.setWordWrap(True)
+                d_l.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+                cl.addWidget(h_l)
+                cl.addWidget(d_l)
+                bl.addWidget(card)
+            bl.addStretch()
+            sc.setWidget(body)
+            lay.addWidget(sc, 1)
+
+            row = QHBoxLayout()
+            row.addStretch()
+            b_close = QPushButton("Got it")
+            b_close.setFixedHeight(36)
+            b_close.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_close.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 22px; font-weight: 700; }}")
+            b_close.clicked.connect(dlg.accept)
+            row.addWidget(b_close)
+            lay.addLayout(row)
+            dlg.exec()
+
         def show_about_dialog(self):
             """Display About GamesBai Launcher, how it was built, and creator credits."""
             t = self._cur_theme()
             dlg = self._dark_dialog(f"About {APP_DISPLAY_NAME}", 500)
-            lay = QVBoxLayout(dlg)
+            lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(24, 22, 24, 20)
             lay.setSpacing(14)
 
@@ -13468,7 +14327,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.8.0 GamesBai Launcher test suite (46 groups)...")
+    print("Running v5.9.0 GamesBai Launcher test suite (50 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -14334,13 +15193,93 @@ def run_self_tests() -> int:
         assert val_desk["watch_exe"] == VALORANT_WATCH_EXE
         assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe)), f"{val_desk['icon_path']!r} != {str(val_exe)!r}"
 
+
+        # 47. First-time install default glass intensity = 0% & themed Win32 COLORREF conversion
+        fresh_d = default_data()
+        assert fresh_d["settings"]["glass_blur"] == 0
+        assert normalize_data_schema({})["settings"]["glass_blur"] == 0
+        assert hex_to_win32_colorref("#a855f7") == 0x00F755A8
+        assert hex_to_win32_colorref("#10b981") == 0x0081B910
+
+        # 48. Smart Launcher Child-Game Auto-Tracker (descendant + detached same-folder detection & helper filtering)
+        assert is_wrapper_helper_exe("CefSharp.BrowserSubprocess.exe") is True
+        assert is_wrapper_helper_exe("CrashReportClient.exe") is True
+        assert is_wrapper_helper_exe("EasyAntiCheat_EOS.exe") is True
+        assert is_wrapper_helper_exe("GenshinImpact.exe") is False
+        assert is_wrapper_helper_exe("Game-Win64-Shipping.exe") is False
+
+        wrap_dir = tmp_dir / "Games" / "HoyoTitle"
+        wrap_dir.mkdir(parents=True)
+        wrap_exe = wrap_dir / "launcher.exe"
+        wrap_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        real_game_exe = wrap_dir / "GenshinImpact.exe"
+        real_game_exe.write_bytes(b"MZ" + b"\x00" * 128)
+        procs_snap = [
+            {"pid": 100, "ppid": 4, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 501, "ppid": 500, "name": "QtWebEngineProcess.exe", "exe_path": str(wrap_dir / "QtWebEngineProcess.exe")},
+            {"pid": 502, "ppid": 500, "name": "ZFGameBrowser.exe", "exe_path": str(wrap_dir / "ZFGameBrowser.exe")},
+            {"pid": 600, "ppid": 500, "name": "GenshinImpact.exe", "exe_path": str(real_game_exe)},
+        ]
+        child_match = find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_snap)
+        assert child_match is not None and child_match["pid"] == 600 and child_match["name"] == "GenshinImpact.exe"
+
+        procs_detached = [
+            {"pid": 100, "ppid": 4, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 777, "ppid": 100, "name": "GenshinImpact.exe", "exe_path": str(real_game_exe)},
+        ]
+        det_match = find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_detached)
+        assert det_match is not None and det_match["pid"] == 777
+
+        procs_only_helpers = [
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 501, "ppid": 500, "name": "QtWebEngineProcess.exe", "exe_path": str(wrap_dir / "QtWebEngineProcess.exe")},
+        ]
+        assert find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_only_helpers) is None
+
+        # 49. Per-game close_wrapper_on_exit schema & build_launch_plan forwarding
+        g_wrap = make_game_record("LauncherGame", str(wrap_exe), "local", install_dir=str(wrap_dir))
+        g_wrap["close_wrapper_on_exit"] = True
+        lp_wrap = build_launch_plan(g_wrap, set())
+        assert lp_wrap["close_wrapper_on_exit"] is True
+        assert norm_path_key(lp_wrap["install_dir"]) == norm_path_key(str(wrap_dir))
+
+        # 50. Streaming Update Downloader with live progress callbacks
+        prog_events = []
+        chunk_payload = b"MZ" + (b"G" * (140 * 1024))
+        class _MockStreamUpd(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(chunk_payload)))
+                self.end_headers()
+                self.wfile.write(chunk_payload)
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockStreamUpd) as srv_p:
+            port_p = srv_p.server_address[1]
+            tp = threading.Thread(target=srv_p.serve_forever, daemon=True)
+            tp.start()
+            try:
+                dl_p = download_update_installer(
+                    f"http://127.0.0.1:{port_p}/GamesBaiLauncher_Setup.exe",
+                    asset_name="GamesBaiLauncher_Setup.exe",
+                    dest_dir=tmp_dir / "upd_prog",
+                    on_progress=lambda d_b, t_b: prog_events.append((d_b, t_b)),
+                )
+            finally:
+                srv_p.shutdown()
+        assert os.path.isfile(dl_p) and os.path.getsize(dl_p) == len(chunk_payload)
+        assert len(prog_events) >= 2
+        assert prog_events[0] == (0, len(chunk_payload))
+        assert prog_events[-1] == (len(chunk_payload), len(chunk_payload))
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 46 v5.8.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 50 v5.9.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
