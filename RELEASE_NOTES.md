@@ -1,7 +1,10 @@
-### What's New in v6.3.0
-- **Fixed Out-of-Sync / Frozen Toast Notifications:** Switched `ToastOverlay` to real wall-clock expiration, cleared queued toasts when hiding to tray so old launch toasts (`Playing VALORANT`) never freeze and resurface later, and automatically superseded contradictory toasts for the same game (`Playing` vs `Stopped tracking` / `Finished playing`).
-- **Fixed FPS Overlay in Geometry Dash (OpenGL) & Hybrid GPUs:**
-  - Expanded Windows ETW capture to include OpenGL & DWM composited present events (`DxgKrnl` Blit `166`, PresentHistory `171`/`215`, Present `184`, and Flip `168`/`256`) in non-overlapping priority buckets so Geometry Dash reports true unlimited FPS.
-  - Auto-cleared legacy `GamesBaiLauncher.exe` high-performance dGPU Registry preferences from older versions (which broke DXGI Desktop Duplication on hybrid laptops), fixed multi-output COM adapter refcounting, and added automatic live ETW-to-DXGI backup if ETW sees no frames for > 1.5s.
-- **FPS Overlay Stays Strictly Inside the Game on Alt-Tab:** The HUD now tracks the active game's foreground window (`PID` + executable name), hides cleanly and pauses sampling whenever you Alt-Tab out to desktop/browser/Discord, and snaps right back on top (`HWND_TOPMOST`) the moment you Alt-Tab back into the game (anchoring neatly inside windowed games too).
-- **Simpler 1-Row FPS HUD:** Streamlined the HUD into a sleek, minimal `28px` single-row pill (`144 FPS  |  GPU 62%  CPU 18%  RAM 4.6G`, or just `144 FPS` when stats are off) with smooth anti-aliased typography and auto-fitting width.
+### What's New in v6.4.0
+- **Fixed FPS Overlay Disappearing When Borderless "Fix" Is Off (Native DWM Hardware-Alpha HUD):**
+  - Replaced Qt's software `WA_TranslucentBackground` (`UpdateLayeredWindow`) on Windows with a native hardware-composited `SetWindowRgn` + `SetLayeredWindowAttributes(LWA_ALPHA)` overlay that forces Windows DWM to keep the HUD visibly composited over OpenGL Borderless games (including **Geometry Dash** with **"Fix"** turned off) and never comes back blank after `hide()` / `show()`.
+  - Added an active `GW_HWNDPREV` topmost Z-order guard, re-applied click-through/topmost flags on every show/focus change, and added a 3-tick transient focus debounce (`should_hide_hud_for_focus_loss`) so toggling graphics settings in-game never drops the HUD while Alt-Tabbing to another app still hides it immediately.
+- **Fixed Geometry Dash (OpenGL) Stuck at 100 FPS:**
+  - Upgraded the Windows ETW engine to combine `DxgKrnl` `Blit_Info (166)` + `BlitCancel_Info (259)`, added WDDM 2.4+ hardware-queue blits (`327` / `330`), `Microsoft-Windows-Win32k` `TokenCompositionSurfaceObject (201)`, DXGI `Present1 (64)`, and broader `DxgKrnl` keywords (`0x63`).
+  - Re-ordered ETW selection so true uncapped OpenGL/Vulkan submit streams strictly take priority over 100 Hz DWM `PresentHistory` / `Flip`, and wired an instant `session_target_updated` signal so Steam and child-game PIDs sync to the HUD with zero delay even when minimized to tray.
+- **Further Resource Optimizations & Polish:**
+  - Eliminated all remaining per-frame `QFont` allocations in `FeaturedHeroWidget`, `RoundedThumb`, and `ToastOverlay`.
+  - Added DPI-aware multi-monitor matching (`match_screen_index_for_physical_point`), cleared `_FG_PID_EXE_CACHE` on HUD stop, streamlined **List View** rows to match minimal click-to-play Grid View, added live **FPS Overlay Engine** status in **Diagnose**, and expanded the automated self-test suite to **82 groups**.

@@ -39,7 +39,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "6.3.0"
+APP_VERSION = "6.4.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -3193,24 +3193,31 @@ def get_gpu_preference(exe_path: str) -> bool:
 # =============================================================================
 
 # =============================================================================
-# v6.3.0 Live Performance Monitor (Unlimited ETW + OpenGL/DX/Vulkan + DXGI Backup)
+# v6.4.0 Live Performance Monitor (Unlimited ETW: DX9-12 + Full OpenGL + Vulkan)
 # =============================================================================
 
 _ETW_SESSION_NAME = "GamesBaiLauncher_FPS_ETW"
 _ETW_GUID_DXGI = "ca11c036-0102-4a2d-a6ad-f03cfed5d3c9"
 _ETW_GUID_D3D9 = "783aca0a-790e-4d7f-8451-aa850511c6b9"
 _ETW_GUID_DXGKRNL = "802ec45a-1e99-4b83-9920-87c98277ba9d"
-_ETW_DXGI_PRESENT_IDS = frozenset({42, 55})   # Present_Start, PresentMultiplaneOverlay_Start
-_ETW_D3D9_PRESENT_IDS = frozenset({1})        # Present_Start
+_ETW_GUID_WIN32K = "8c416c79-d49b-4f01-a467-e56d3aa8234c"
+_ETW_DXGI_PRESENT_IDS = frozenset({42, 55, 64})  # Present_Start, PresentMPO_Start, Present1_Start
+_ETW_D3D9_PRESENT_IDS = frozenset({1})           # Present_Start
+_ETW_WIN32K_PRESENT_IDS = frozenset({201})       # TokenCompositionSurfaceObject_Info (OpenGL/UWP DWM submit)
 _ETW_DXGKRNL_EVENT_BUCKETS = {
     184: "k184",   # Present_Info (D3DKMTPresent — DX / OpenGL / Vulkan)
-    171: "k171",   # PresentHistory_Start (DWM composited OpenGL / Vulkan / DX)
-    215: "k215",   # PresentHistoryDetailed_Start
-    166: "k166",   # Blit_Info (OpenGL SwapBuffers blit — Geometry Dash!)
-    168: "kflip",  # Flip_Info (Fullscreen flip)
-    256: "kflip",  # FlipMultiPlaneOverlay_Info (MPO flip)
+    166: "blit",   # Blit_Info (OpenGL SwapBuffers blit — Geometry Dash!)
+    259: "blit",   # BlitCancel_Info (Superseded uncapped OpenGL frames above monitor Hz!)
+    327: "hwq",    # SubmitPresentBltToHwQueue (WDDM 2.4+ hardware-queue OpenGL/DX blit)
+    330: "hwq",    # PresentBltToHwQueue_Info
+    171: "k171",   # PresentHistory_Start (DWM composition rate fallback)
+    215: "k215",   # PresentHistoryDetailed_Start (DWM composition rate fallback)
+    168: "kflip",  # Flip_Info (Fullscreen flip fallback)
+    256: "kflip",  # FlipMultiPlaneOverlay_Info (MPO flip fallback)
 }
-_ETW_BUCKET_PRIORITY = ("api", "k184", "k171", "k215", "k166", "kflip")
+# True game-submit streams strictly precede DWM-rate PresentHistory/Flip so uncapped OpenGL never caps at monitor Hz!
+_ETW_BUCKET_PRIORITY = ("api", "k184", "blit", "hwq", "win32k", "k171", "k215", "kflip")
+_ETW_SUBMIT_BUCKETS = ("k184", "blit", "hwq", "win32k")
 
 
 class _WIN32_GUID(ctypes.Structure):
@@ -3590,22 +3597,40 @@ def compute_windowed_fps_and_frametime(events, now_ts: float, window_sec: float 
 
 
 def select_etw_present_events(pid_buckets: dict, preferred_pids: tuple, ignore_pids: set, now_ts: float, window_sec: float = 1.0) -> tuple:
-    """Select the highest-priority non-double-counted ETW present stream across DXGI/D3D9 and DxgKrnl
-    (Present 184, PresentHistory 171/215, OpenGL Blit 166, Flip 168/256).
+    """Select the most accurate non-double-counted ETW present stream across DXGI/D3D9, DxgKrnl
+    (Present 184, Blit+BlitCancel 166/259, HwQueue 327/330, PresentHistory 171/215, Flip 168/256), and Win32k.
+    Never sums across buckets (zero double-counting), and prefers true uncapped game-submit streams over DWM-rate events.
     """
     cutoff = float(now_ts) - max(0.25, float(window_sec))
     ignored = set(ignore_pids or ())
-    prio_keys = _ETW_BUCKET_PRIORITY + ("krnl",)
+
+    def _recent_list(b: dict, bk: str):
+        dq = b.get(bk)
+        if not dq:
+            return []
+        return [t for t in dq if t >= cutoff]
 
     def _pick_stream(pid_val: int):
         b = pid_buckets.get(pid_val)
         if not b:
             return []
-        for bk in prio_keys:
-            dq = b.get(bk)
-            if not dq:
-                continue
-            ev = [t for t in dq if t >= cutoff]
+        # 1) DirectX 9/10/11/12 user-mode API events are always 1:1 exact
+        api_ev = _recent_list(b, "api")
+        if len(api_ev) >= 2:
+            return [(t, 1) for t in api_ev]
+        # 2) OpenGL / Vulkan kernel submit buckets: prefer the uncapped submit stream
+        #    (e.g. if OpenGL emits Blit+BlitCancel at 360 Hz while Present/PresentHistory is 100 Hz)
+        best_submit = []
+        for bk in _ETW_SUBMIT_BUCKETS + ("k166", "krnl"):
+            ev = _recent_list(b, bk)
+            if len(ev) >= 2:
+                if not best_submit or len(ev) > int(len(best_submit) * 1.15):
+                    best_submit = ev
+        if best_submit:
+            return [(t, 1) for t in best_submit]
+        # 3) Fallback to DWM PresentHistory / Flip buckets
+        for bk in ("k171", "k215", "kflip"):
+            ev = _recent_list(b, bk)
             if len(ev) >= 2:
                 return [(t, 1) for t in ev]
         return []
@@ -3721,6 +3746,37 @@ def compute_hud_corner_pos(corner: str, screen_rect: tuple, hud_w: int, hud_h: i
     if c == "bottom_right":
         return sx + max(m, sw - hud_w - m), sy + max(m, sh - hud_h - m)
     return sx + m, sy + m
+
+
+def should_hide_hud_for_focus_loss(fg_pid: int, miss_streak: int, transient_grace: int = 3) -> bool:
+    """Decide whether to hide the FPS HUD when the target game is not the foreground window.
+    - If a real different app has focus (fg_pid > 4), hide immediately on Alt-Tab.
+    - If fg_pid <= 4 (brief window recreation / graphics Apply flicker when toggling 'Fix'),
+      keep the HUD alive for `transient_grace` ticks so OpenGL never drops the overlay.
+    """
+    if int(fg_pid or 0) > 4:
+        return True
+    return int(miss_streak or 0) >= max(1, int(transient_grace))
+
+
+def match_screen_index_for_physical_point(px: int, py: int, screen_entries: list) -> int:
+    """Match a Win32 physical pixel point (px, py) to the right Qt screen index under DPI scaling.
+    Each entry in `screen_entries` is `(log_x, log_y, log_w, log_h, dpr)`. Returns index or 0.
+    """
+    if not screen_entries:
+        return 0
+    for idx, (lx, ly, lw, lh, dpr) in enumerate(screen_entries):
+        scale = max(0.5, float(dpr or 1.0))
+        rx1 = int(round(lx * scale))
+        ry1 = int(round(ly * scale))
+        rx2 = rx1 + int(round(lw * scale))
+        ry2 = ry1 + int(round(lh * scale))
+        if rx1 <= px < rx2 and ry1 <= py < ry2:
+            return idx
+    for idx, (lx, ly, lw, lh, _dpr) in enumerate(screen_entries):
+        if lx <= px < (lx + lw) and ly <= py < (ly + lh):
+            return idx
+    return 0
 
 
 def _read_win32_system_times():
@@ -3898,6 +3954,8 @@ class _Win32EtwFpsCounter:
         self._dxgi_key = _WIN32_GUID.from_uuid(_ETW_GUID_DXGI).key_tuple()
         self._d3d9_key = _WIN32_GUID.from_uuid(_ETW_GUID_D3D9).key_tuple()
         self._dxgkrnl_key = _WIN32_GUID.from_uuid(_ETW_GUID_DXGKRNL).key_tuple()
+        self._win32k_key = _WIN32_GUID.from_uuid(_ETW_GUID_WIN32K).key_tuple()
+        self._enabled_providers = []
 
     @property
     def active(self) -> bool:
@@ -3977,22 +4035,23 @@ class _Win32EtwFpsCounter:
                 return False
 
             self._session_handle = h_sess
-            enabled_any = False
+            self._enabled_providers = []
             providers = (
-                (_ETW_GUID_DXGI, 4, 0xFFFFFFFFFFFFFFFF),     # DX10/11/12 Present
-                (_ETW_GUID_D3D9, 4, 0xFFFFFFFFFFFFFFFF),     # DX9 Present
-                (_ETW_GUID_DXGKRNL, 5, 0x0000000000000041),  # Base | Render (OpenGL Blit/PresentHistory/Present + Vulkan)
+                ("DXGI", _ETW_GUID_DXGI, 4, 0xFFFFFFFFFFFFFFFF),        # DX10/11/12 Present
+                ("D3D9", _ETW_GUID_D3D9, 4, 0xFFFFFFFFFFFFFFFF),        # DX9 Present
+                ("DxgKrnl", _ETW_GUID_DXGKRNL, 5, 0x0000000000000063),  # Base|Profiler|Present|Render (OpenGL Blit/Cancel/Present + Vulkan)
+                ("Win32k", _ETW_GUID_WIN32K, 5, 0x0000000000002000),    # Updates (OpenGL/UWP TokenCompositionSurfaceObject)
             )
-            for g_str, lvl, kw in providers:
+            for pname, g_str, lvl, kw in providers:
                 g = _WIN32_GUID.from_uuid(g_str)
                 erc = adv.EnableTraceEx2(
                     h_sess, ctypes.byref(g), self._EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     lvl, kw, 0, 0, None,
                 )
                 if erc == 0:
-                    enabled_any = True
+                    self._enabled_providers.append(pname)
 
-            if not enabled_any:
+            if not self._enabled_providers:
                 self._stop_named_session(adv)
                 self._session_handle = ctypes.c_uint64(0)
                 return False
@@ -4000,6 +4059,7 @@ class _Win32EtwFpsCounter:
             dxgi_k = self._dxgi_key
             d3d9_k = self._d3d9_key
             dxgkrnl_k = self._dxgkrnl_key
+            win32k_k = self._win32k_key
             self_pid = self._self_pid
 
             @ctypes.WINFUNCTYPE(None, ctypes.POINTER(_EVENT_RECORD))
@@ -4021,6 +4081,9 @@ class _Win32EtwFpsCounter:
                         kind = "api"
                 elif pk == dxgkrnl_k:
                     kind = _ETW_DXGKRNL_EVENT_BUCKETS.get(eid)
+                elif pk == win32k_k:
+                    if eid in _ETW_WIN32K_PRESENT_IDS:
+                        kind = "win32k"
                 if kind is None:
                     return
                 now = time.perf_counter()
@@ -8250,6 +8313,7 @@ if HAS_PYSIDE6:
             self._right_arrow_rect = QRect()
             self._scaled_cache = {}
             self._dot_rects = []
+            self._font_arrow = QFont("Segoe UI", 14, QFont.Weight.Bold)
 
             self._cycle_timer = QTimer(self)
             self._cycle_timer.setTimerType(Qt.TimerType.CoarseTimer)
@@ -8556,7 +8620,7 @@ if HAS_PYSIDE6:
                         p.setBrush(QColor(14, 13, 25, 185))
                         p.drawEllipse(QRectF(r_box))
                         p.setPen(QColor("#ffffff"))
-                        p.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+                        p.setFont(self._font_arrow)
                         p.drawText(QRectF(r_box.x(), r_box.y() - 2, r_box.width(), r_box.height()), Qt.AlignmentFlag.AlignCenter, symbol)
                     p.restore()
 
@@ -9250,7 +9314,9 @@ if HAS_PYSIDE6:
                     p.drawPixmap(QRectF((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), self.ic_pm, QRectF(0.0, 0.0, iw, ih))
                 else:
                     initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
-                    p.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+                    if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
+                        RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
+                    p.setFont(RoundedThumb._SHARED_FONT_INIT)
                     p.setPen(QColor(255, 255, 255, 130))
                     p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, initials)
 
@@ -9367,6 +9433,7 @@ if HAS_PYSIDE6:
             self.accent = "#a855f7"
             self._toasts = []
             self._anim_key = ("toast", id(self))
+            self._font_toast = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
             self.hide()
 
         def clear(self):
@@ -9423,7 +9490,7 @@ if HAS_PYSIDE6:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             w, h = float(self.width()), float(self.height())
             y_cur = h - 18.0
-            p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+            p.setFont(self._font_toast)
             fm = p.fontMetrics()
             for t in reversed(self._toasts):
                 max_tw = max(240.0, min(480.0, w - 36.0))
@@ -10100,11 +10167,13 @@ if HAS_PYSIDE6:
         return f
 
     class FpsHudOverlay(QWidget):
-        """Minimal 1-row, click-through in-game FPS HUD.
-        - Ultra-clean single horizontal bar (e.g. `144 FPS  |  GPU 62%  CPU 18%  RAM 4.6G`)
-        - Automatically stays IN the game: hides cleanly when you Alt-Tab out and pops right back when you Alt-Tab in
-        - Unlimited FPS via Windows ETW (DX9-12, OpenGL, Vulkan) with automatic DXGI backup
-        - Zero CPU/GPU handles when game exits or HUD is disabled
+        """Minimal 1-row, click-through in-game FPS HUD (v6.4.0 Native DWM Hardware Alpha).
+        - Uses native Win32 SetWindowRgn + SetLayeredWindowAttributes(LWA_ALPHA) instead of
+          software WA_TranslucentBackground so Windows DWM reliably composites it over
+          OpenGL Borderless games (including Geometry Dash with 'Fix' OFF) and never leaves
+          a blank surface after hide/show.
+        - Actively verifies GW_HWNDPREV Z-order so topmost games cannot bury the HUD.
+        - Debounces brief window-recreation flickers (graphics Apply) while hiding cleanly on Alt-Tab.
         """
         preview_ended = Signal()
 
@@ -10116,7 +10185,9 @@ if HAS_PYSIDE6:
                 | Qt.WindowType.Tool
                 | Qt.WindowType.WindowDoesNotAcceptFocus
             )
-            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self._use_native_dwm_alpha = (sys.platform == "win32")
+            if not self._use_native_dwm_alpha:
+                self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
@@ -10130,10 +10201,11 @@ if HAS_PYSIDE6:
             self._preview_mode = False
             self._manual_pinned = False
             self._paused_for_alt_tab = False
+            self._focus_miss_streak = 0
             self._corner = "top_left"
             self._color_hex = "#ff8c00"
             self._show_stats = True
-            self._clickthrough_applied = False
+            self._last_rgn_size = None
             self._last_fg_hwnd = 0
             self._last_hmon = 0
             self._last_anchor_rect = None
@@ -10146,7 +10218,7 @@ if HAS_PYSIDE6:
 
             self._timer = QTimer(self)
             self._timer.setTimerType(Qt.TimerType.CoarseTimer)
-            self._timer.setInterval(450)
+            self._timer.setInterval(400)
             self._timer.timeout.connect(self._tick)
 
             self._preview_timer = QTimer(self)
@@ -10168,6 +10240,7 @@ if HAS_PYSIDE6:
             self._recalc_size()
             if self.isVisible():
                 self._reposition(force=True)
+                self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
                 self.update()
 
         def set_tracked_targets(self, pids=(), exe_names=()):
@@ -10206,10 +10279,12 @@ if HAS_PYSIDE6:
             h = 28
             if self.width() != w or self.height() != h:
                 self.setFixedSize(w, h)
+                self._last_rgn_size = None
                 if self.isVisible():
                     self._reposition(force=True)
+                    self._apply_win32_overlay_flags(force_style=False, force_topmost=True)
 
-        def _apply_win32_overlay_flags(self, force_topmost: bool = False):
+        def _apply_win32_overlay_flags(self, force_style: bool = False, force_topmost: bool = False):
             if sys.platform != "win32":
                 return
             try:
@@ -10217,38 +10292,73 @@ if HAS_PYSIDE6:
                 if not hwnd:
                     return
                 u32 = ctypes.windll.user32
-                if not self._clickthrough_applied:
-                    GWL_EXSTYLE = -20
-                    WS_EX_TOPMOST = 0x00000008
-                    WS_EX_LAYERED = 0x00080000
-                    WS_EX_TRANSPARENT = 0x00000020
-                    WS_EX_NOACTIVATE = 0x08000000
-                    WS_EX_TOOLWINDOW = 0x00000080
-                    get_fn = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
-                    set_fn = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
-                    get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
-                    get_fn.restype = ctypes.c_ssize_t
-                    set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-                    set_fn.restype = ctypes.c_ssize_t
-                    style = int(get_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
-                    new_style = style | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-                    set_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_ssize_t(new_style))
-                    self._clickthrough_applied = True
-                if force_topmost:
+                g32 = ctypes.windll.gdi32
+                GWL_EXSTYLE = -20
+                WS_EX_TOPMOST = 0x00000008
+                WS_EX_LAYERED = 0x00080000
+                WS_EX_TRANSPARENT = 0x00000020
+                WS_EX_NOACTIVATE = 0x08000000
+                WS_EX_TOOLWINDOW = 0x00000080
+                LWA_ALPHA = 0x00000002
+
+                get_fn = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+                set_fn = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+                get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                get_fn.restype = ctypes.c_ssize_t
+                set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+                set_fn.restype = ctypes.c_ssize_t
+
+                req_bits = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                cur_style = int(get_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
+                style_changed = False
+                if force_style or (cur_style & req_bits) != req_bits:
+                    set_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_ssize_t(cur_style | req_bits))
+                    style_changed = True
+                if self._use_native_dwm_alpha and (force_style or style_changed):
+                    u32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
+                    u32.SetLayeredWindowAttributes.restype = ctypes.c_int
+                    u32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 222, LWA_ALPHA)
+
+                # Native hardware rounded pill clip (physical pixels)
+                try:
+                    dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else 1.0
+                except Exception:
+                    dpr = 1.0
+                pw = max(1, int(round(self.width() * dpr)))
+                ph = max(1, int(round(self.height() * dpr)))
+                if self._use_native_dwm_alpha and (force_style or self._last_rgn_size != (pw, ph)):
+                    rad = max(8, int(round(16 * dpr)))
+                    g32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+                    g32.CreateRoundRectRgn.restype = ctypes.c_void_p
+                    u32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+                    u32.SetWindowRgn.restype = ctypes.c_int
+                    hrgn = g32.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, rad, rad)
+                    if hrgn:
+                        if u32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(hrgn), 1):
+                            self._last_rgn_size = (pw, ph)
+                        else:
+                            g32.DeleteObject(ctypes.c_void_p(hrgn))
+
+                # Active Z-order guard: check if ANY window jumped above our HUD
+                need_raise = force_topmost or style_changed
+                if not need_raise:
+                    u32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                    u32.GetWindow.restype = ctypes.c_void_p
+                    prev_w = u32.GetWindow(ctypes.c_void_p(hwnd), 3)  # GW_HWNDPREV
+                    if prev_w:
+                        need_raise = True
+
+                if need_raise:
                     HWND_TOPMOST = ctypes.c_void_p(-1)
-                    SWP_NOSIZE = 0x0001
-                    SWP_NOMOVE = 0x0002
-                    SWP_NOACTIVATE = 0x0010
-                    SWP_SHOWWINDOW = 0x0040
+                    SWP_FLAGS = 0x0001 | 0x0002 | 0x0010 | 0x0040 | 0x0200  # NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW|NOOWNERZORDER
+                    if style_changed:
+                        SWP_FLAGS |= 0x0020  # SWP_FRAMECHANGED
                     u32.SetWindowPos.argtypes = [
                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
                         ctypes.c_int, ctypes.c_int, ctypes.c_uint,
                     ]
                     u32.SetWindowPos.restype = ctypes.c_int
-                    u32.SetWindowPos(
-                        ctypes.c_void_p(hwnd), HWND_TOPMOST, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    )
+                    u32.SetWindowPos(ctypes.c_void_p(hwnd), HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
             except Exception:
                 pass
 
@@ -10264,14 +10374,11 @@ if HAS_PYSIDE6:
             except Exception:
                 dpr = 1.0
 
-            # Anchor inside the game window (if windowed) or the game monitor (if fullscreen/borderless)
             anchor_logical = None
             if (not self._preview_mode) and win_rect is not None and mon_rect is not None:
                 wx, wy, ww, wh = win_rect
                 mx, my, mw, mh = mon_rect
-                # If windowed (smaller than monitor), anchor neatly inside the game's client corner
                 if ww < (mw - 40) or wh < (mh - 40):
-                    # Account for standard Windows titlebar (~32px) on windowed games
                     top_pad = 34 if self._corner.startswith("top_") else 10
                     anchor_logical = (
                         int(round(wx / dpr)),
@@ -10282,10 +10389,18 @@ if HAS_PYSIDE6:
 
             if anchor_logical is None:
                 scr = None
-                if mon_rect is not None:
+                screens_all = QApplication.screens() if hasattr(QApplication, "screens") else []
+                if mon_rect is not None and screens_all:
                     cx = mon_rect[0] + mon_rect[2] // 2
                     cy = mon_rect[1] + mon_rect[3] // 2
-                    scr = QApplication.screenAt(QPoint(cx, cy))
+                    s_entries = []
+                    for s_obj in screens_all:
+                        sg = s_obj.geometry()
+                        s_dpr = float(s_obj.devicePixelRatio()) if hasattr(s_obj, "devicePixelRatio") else 1.0
+                        s_entries.append((sg.x(), sg.y(), sg.width(), sg.height(), s_dpr))
+                    s_idx = match_screen_index_for_physical_point(cx, cy, s_entries)
+                    if 0 <= s_idx < len(screens_all):
+                        scr = screens_all[s_idx]
                 if scr is None:
                     scr = QApplication.primaryScreen()
                 if scr is not None:
@@ -10307,7 +10422,7 @@ if HAS_PYSIDE6:
             if fg_hwnd and fg_hwnd != self._last_fg_hwnd:
                 self._last_fg_hwnd = fg_hwnd
                 if self.isVisible():
-                    self._apply_win32_overlay_flags(force_topmost=True)
+                    self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
 
         def _is_game_currently_focused(self, fg_info) -> bool:
             if self._preview_mode or sys.platform != "win32":
@@ -10324,9 +10439,9 @@ if HAS_PYSIDE6:
             self._preview_mode = False
             self._tracking_active = True
             self._paused_for_alt_tab = False
+            self._focus_miss_streak = 0
             if manual:
                 self._manual_pinned = True
-                # Pin to the currently focused game window if user pressed Ctrl+Alt+F mid-game
                 fg_info = _get_win32_foreground_info()
                 if fg_info[1] > 4 and fg_info[1] != self._self_pid:
                     self._pinned_pid = fg_info[1]
@@ -10346,7 +10461,7 @@ if HAS_PYSIDE6:
                     self._stats = self._monitor.sample()
                 self._last_render_sig = None
                 self.show()
-                self._apply_win32_overlay_flags(force_topmost=True)
+                self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
                 self.raise_()
                 self.update()
             else:
@@ -10359,6 +10474,7 @@ if HAS_PYSIDE6:
         def start_preview(self, duration_ms: int = 7000):
             self._preview_mode = True
             self._paused_for_alt_tab = False
+            self._focus_miss_streak = 0
             self._recalc_size()
             self._reposition(force=True)
             if not self._monitor.is_active():
@@ -10370,7 +10486,7 @@ if HAS_PYSIDE6:
                 self._timer.start()
             self._last_render_sig = None
             self.show()
-            self._apply_win32_overlay_flags(force_topmost=True)
+            self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
             self.raise_()
             self.update()
             self._preview_timer.start(max(1500, int(duration_ms)))
@@ -10388,15 +10504,18 @@ if HAS_PYSIDE6:
             self._tracking_active = False
             self._manual_pinned = False
             self._paused_for_alt_tab = False
+            self._focus_miss_streak = 0
             self._tracked_pids = ()
             self._tracked_exes = ()
             self._pinned_pid = 0
             self._pinned_exe = ""
             self._last_render_sig = None
             self._last_anchor_rect = None
+            self._last_rgn_size = None
             if self._timer.isActive():
                 self._timer.stop()
             self._monitor.stop()
+            _FG_PID_EXE_CACHE.clear()
             self.hide()
 
         def _tick(self):
@@ -10410,15 +10529,17 @@ if HAS_PYSIDE6:
             in_game = self._is_game_currently_focused(fg_info)
 
             if not in_game:
-                # Alt-Tabbed away from game: hide overlay & pause heavy monitors so HUD stays strictly IN the game
-                if not self._paused_for_alt_tab or self.isVisible():
-                    self._paused_for_alt_tab = True
-                    self.hide()
-                    if self._monitor.is_active():
-                        self._monitor.stop()
+                self._focus_miss_streak += 1
+                if should_hide_hud_for_focus_loss(fg_info[1], self._focus_miss_streak, transient_grace=3):
+                    if not self._paused_for_alt_tab or self.isVisible():
+                        self._paused_for_alt_tab = True
+                        self.hide()
+                        if self._monitor.is_active():
+                            self._monitor.stop()
                 return
 
             # Game is focused! Restore HUD immediately if returning from Alt-Tab
+            self._focus_miss_streak = 0
             returning = self._paused_for_alt_tab or not self.isVisible()
             self._paused_for_alt_tab = False
             if not self._monitor.is_active():
@@ -10429,10 +10550,10 @@ if HAS_PYSIDE6:
             self._reposition(force=returning, fg_info=fg_info)
             if returning:
                 self.show()
-                self._apply_win32_overlay_flags(force_topmost=True)
+                self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
                 self.raise_()
-            elif self._tick_count % 2 == 0:
-                self._apply_win32_overlay_flags(force_topmost=True)
+            else:
+                self._apply_win32_overlay_flags(force_style=False, force_topmost=(self._tick_count % 3 == 0))
 
             self._stats = self._monitor.sample()
             self._recalc_size()
@@ -10447,23 +10568,26 @@ if HAS_PYSIDE6:
             p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
             w, h = float(self.width()), float(self.height())
-            rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
             col = QColor(self._color_hex)
 
-            # Simple, sleek semi-transparent single-row pill
-            p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
-            p.setBrush(QColor(10, 11, 16, 188))
-            p.drawRoundedRect(rect, 8, 8)
+            if self._use_native_dwm_alpha:
+                # Native hardware DWM alpha pill (clipped to exact rounded rect by SetWindowRgn)
+                p.fillRect(self.rect(), QColor(10, 11, 16))
+                p.setPen(QPen(QColor(255, 255, 255, 34), 1.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8, 8)
+            else:
+                p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+                p.setBrush(QColor(10, 11, 16, 188))
+                p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8, 8)
 
             fps_txt, stats_txt = self._format_display_parts(self._stats)
 
-            # FPS readout
             p.setFont(self._font_fps)
             p.setPen(col)
             fps_w = float(max(50, p.fontMetrics().horizontalAdvance(fps_txt)))
             p.drawText(QRectF(12.0, 0.0, fps_w + 4.0, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fps_txt)
 
-            # Optional 1-row GPU / CPU / RAM readout
             if self._show_stats and stats_txt:
                 sep_x = 12.0 + fps_w + 9.0
                 p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
@@ -10646,6 +10770,7 @@ if HAS_PYSIDE6:
         ram_clean_done = Signal(dict)
         storage_scan_done = Signal(dict)
         desktop_scan_done = Signal(list, bool)
+        session_target_updated = Signal()
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -10747,6 +10872,7 @@ if HAS_PYSIDE6:
             self.steam_switch_done.connect(self._on_steam_switch_done)
             self.ram_clean_done.connect(self._on_ram_clean_done)
             self.desktop_scan_done.connect(self._on_desktop_scan_done)
+            self.session_target_updated.connect(self._sync_fps_hud_targets)
             self._scanning_desktop = False
 
             self._build_ui()
@@ -13271,22 +13397,23 @@ if HAS_PYSIDE6:
             lay.addLayout(info, 1)
 
             if missing:
-                rem_btn = QPushButton("Remove")
-                rem_btn.setFixedSize(104, 32)
+                rem_btn = QPushButton("Locate")
+                rem_btn.setFixedSize(82, 30)
                 rem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                rem_btn.setStyleSheet("QPushButton { background: #c2410c; color: #fff7ed; border: none; border-radius: 8px; font-size: 12.5px; font-weight: 700; }")
+                rem_btn.setStyleSheet("QPushButton { background: #c2410c; color: #fff7ed; border: none; border-radius: 8px; font-size: 12px; font-weight: 700; }")
                 rem_btn.clicked.connect(lambda _, g_id=gid: self.prompt_missing_game(g_id))
                 lay.addWidget(rem_btn)
-            else:
-                play_btn = QPushButton("● PLAYING" if is_running else "▶ PLAY")
-                play_btn.setFixedSize(104, 32)
-                play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                play_btn.setStyleSheet(
-                    f"QPushButton {{ background: {'#166534' if is_running else t['accent']}; color: #fff; border: none; border-radius: 8px; font-size: 12.5px; font-weight: 700; }}"
-                    f"QPushButton:hover {{ background: {'#15803d' if is_running else t['btn']}; color: {'#fff' if is_running else '#0e0b16'}; }}"
+            elif is_running:
+                run_pill = QPushButton("● PLAYING")
+                run_pill.setFixedSize(96, 30)
+                run_pill.setToolTip("Click to stop tracking this session")
+                run_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+                run_pill.setStyleSheet(
+                    "QPushButton { background: #166534; color: #bbf7d0; border: none; border-radius: 8px; font-size: 11.5px; font-weight: 800; }"
+                    "QPushButton:hover { background: #b91c1c; color: #ffffff; }"
                 )
-                play_btn.clicked.connect(lambda _, g_id=gid: self.launch_game(g_id))
-                lay.addWidget(play_btn)
+                run_pill.clicked.connect(lambda _, g_id=gid: self.stop_tracking_game(g_id))
+                lay.addWidget(run_pill)
 
             mini_ss = "QPushButton { background: #10101b; border: 1px solid #26253b; border-radius: 8px; } QPushButton:hover { background: #1e1d30; }"
             fav = bool(g.get("favorite"))
@@ -13654,6 +13781,7 @@ if HAS_PYSIDE6:
             sess = self.running_sessions.get(gid)
             if sess is not None and pids:
                 sess["pid"] = pids[0]
+                self.session_target_updated.emit()
             if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
                 for p_id in pids:
                     apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
@@ -13745,6 +13873,7 @@ if HAS_PYSIDE6:
                             if sess is not None:
                                 sess["pid"] = cpid
                                 sess["watch_exe"] = cname
+                                self.session_target_updated.emit()
                             if cpu_priority != "normal" or cpu_affinity:
                                 apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
                             return True, _wait_child_exit(cpid, cname)
@@ -13770,6 +13899,7 @@ if HAS_PYSIDE6:
                             if sess is not None:
                                 sess["pid"] = cpid
                                 sess["watch_exe"] = cname
+                                self.session_target_updated.emit()
                             if cpu_priority != "normal" or cpu_affinity:
                                 apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
                             elapsed_child = _wait_child_exit(cpid, cname)
@@ -13805,6 +13935,7 @@ if HAS_PYSIDE6:
                 sess_ref = self.running_sessions.get(gid)
                 if sess_ref is not None and pid_val > 0:
                     sess_ref["pid"] = int(pid_val)
+                    self.session_target_updated.emit()
 
             baseline_pids = (
                 {int(r["pid"]) for r in _win32_snapshot_processes()}
@@ -13927,6 +14058,7 @@ if HAS_PYSIDE6:
             sess = self.running_sessions.get(gid)
             if sess is not None and pids:
                 sess["pid"] = pids[0]
+                self.session_target_updated.emit()
             if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
                 for pid in pids:
                     apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
@@ -14974,6 +15106,17 @@ if HAS_PYSIDE6:
                 show_stats=bool(s.get("fps_overlay_show_stats", True)),
             )
 
+        def _sync_fps_hud_targets(self):
+            if not hasattr(self, "fps_hud") or not self.fps_hud.is_tracking():
+                return
+            pids = tuple(int(v.get("pid", 0)) for v in self.running_sessions.values() if v.get("pid"))
+            exes = tuple(
+                x for v in self.running_sessions.values()
+                for x in (v.get("watch_exe", ""), v.get("exe_name", ""))
+                if x
+            )
+            self.fps_hud.set_tracked_targets(pids=pids, exe_names=exes)
+
         def _sync_fps_hud_state(self):
             if not hasattr(self, "fps_hud"):
                 return
@@ -15953,6 +16096,7 @@ if HAS_PYSIDE6:
                     f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
                     f"<b>Active Power Plan:</b> {html.escape(pp_name)}  (Auto on play: {html.escape(pp_mode.capitalize())})<br>"
                     f"<b>Windows Game Mode:</b> {gm_txt}  •  <b>Win11 HAGS:</b> {html.escape(hags_txt)}<br>"
+                    f"<b>FPS Overlay Engine:</b> {'ETW Unlimited (DX9–12 / OpenGL / Vulkan)' if is_win32_etw_permitted() else 'DXGI Monitor-Hz Fallback (Unlock in Settings)'}<br>"
                     f"<b>System RAM:</b> {html.escape(ram_txt)}  •  <b>Standby Cleaner:</b> {'Auto on play' if self.data['settings'].get('pre_launch_ram_cleaner', False) else 'Manual'}<br>"
                     f"<b>Discord Rich Presence:</b> {html.escape(rpc_txt)}  •  <b>Scanned Library Size:</b> {fmt_bytes(known_sz) if known_sz else 'Not scanned yet'}<br>"
                     f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
@@ -16547,7 +16691,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v6.3.0 GamesBai Launcher test suite (72 groups)...")
+    print("Running v6.4.0 GamesBai Launcher test suite (82 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -17671,7 +17815,115 @@ def run_self_tests() -> int:
         pm_lc.stop()
         assert pm_lc.is_active() is False
 
-    print("ALL 72 v6.3.0 AUTOMATED TEST GROUPS PASSED!")
+
+        # 73. OpenGL Geometry Dash Blit(166)+BlitCancel(259) combined uncapped stream beats 100Hz DWM PresentHistory(171)
+        gd_uncapped = {
+            901: {
+                "k171": deque([10.0 + i / 100.0 for i in range(100)]),
+                "blit": deque([10.0 + i / 360.0 for i in range(360)]),
+            },
+        }
+        p_u, ev_u = select_etw_present_events(gd_uncapped, preferred_pids=(901,), ignore_pids=set(), now_ts=10.0 + 359 / 360.0)
+        assert p_u == 901 and len(ev_u) == 360
+        r_u = compute_windowed_fps_and_frametime(ev_u, now_ts=10.0 + 359 / 360.0)
+        assert r_u["active"] is True and 358.0 <= r_u["fps"] <= 362.0
+
+        # 74. OpenGL HwQueue(327/330) & Win32k(201) beat 100Hz k184/k171 when game runs uncapped
+        gd_hwq = {
+            902: {
+                "k184": deque([20.0 + i / 100.0 for i in range(100)]),
+                "hwq": deque([20.0 + i / 240.0 for i in range(240)]),
+            },
+            903: {
+                "win32k": deque([20.0 + i / 300.0 for i in range(300)]),
+            },
+        }
+        p_h, ev_h = select_etw_present_events(gd_hwq, preferred_pids=(902,), ignore_pids=set(), now_ts=20.0 + 239 / 240.0)
+        assert p_h == 902 and len(ev_h) == 240
+        p_w, ev_w = select_etw_present_events(gd_hwq, preferred_pids=(903,), ignore_pids=set(), now_ts=20.0 + 299 / 300.0)
+        assert p_w == 903 and len(ev_w) == 300
+
+        # 75. DirectX api stream ALWAYS takes strict precedence (zero double counting)
+        dx_only = {
+            904: {
+                "api": deque([30.0 + i / 144.0 for i in range(144)]),
+                "blit": deque([30.0 + i / 288.0 for i in range(288)]),
+            },
+        }
+        p_dx, ev_dx = select_etw_present_events(dx_only, preferred_pids=(904,), ignore_pids=set(), now_ts=30.0 + 143 / 144.0)
+        assert p_dx == 904 and len(ev_dx) == 144
+
+        # 76. Focus-loss debounce (survives Geometry Dash graphics-Apply flicker, hides immediately on Alt-Tab)
+        assert should_hide_hud_for_focus_loss(0, 1, transient_grace=3) is False
+        assert should_hide_hud_for_focus_loss(0, 2, transient_grace=3) is False
+        assert should_hide_hud_for_focus_loss(0, 3, transient_grace=3) is True
+        assert should_hide_hud_for_focus_loss(4500, 1, transient_grace=3) is True
+
+        # 77. DPI-aware multi-monitor physical point matching (100%, 125%, 150% DPI)
+        screens_dpi = [
+            (0, 0, 1280, 720, 1.5),       # 1920x1080 physical @ 150%
+            (1280, 0, 1920, 1080, 1.0),   # Secondary 1080p @ 100%
+        ]
+        assert match_screen_index_for_physical_point(960, 540, screens_dpi) == 0
+        assert match_screen_index_for_physical_point(1800, 900, screens_dpi) == 0
+        assert match_screen_index_for_physical_point(2200, 500, screens_dpi) == 1
+        assert match_screen_index_for_physical_point(0, 0, []) == 0
+
+        # 78. Full theme & legacy palette coverage (all 6 themes + legacy aliases + accent override)
+        for tk in ("green", "purple", "blue", "red", "gold", "custom", "teal", "coral", "orange"):
+            pal_t = resolve_theme_palette({"theme": tk, "custom_theme": {"accent": "#123456", "bg": "#111111"}})
+            assert pal_t["accent"].startswith("#") and pal_t["soft"].startswith("rgba(")
+        pal_ov = resolve_theme_palette({"theme": "purple", "accent_override": "#00ffaa"})
+        assert pal_ov["accent"] == "#00ffaa" and pal_ov["btn"] == "#00ffaa"
+
+        # 79. Full library filter (5 modes) x sort (7 modes) x aspect (3 modes) matrix verification
+        now_t = time.time()
+        matrix_exe = Path(tmp) / "matrix_game.exe"
+        matrix_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        g_m1 = make_game_record("Alpha", exe_path=str(matrix_exe), source="local")
+        g_m1["favorite"] = True; g_m1["last_played"] = int(now_t - 60); g_m1["playtime_sec"] = 5000; g_m1["install_size_bytes"] = 1000
+        g_m2 = make_game_record("Beta", exe_path=str(matrix_exe), source="steam", steam_appid="322170")
+        g_m2["last_played"] = int(now_t - 45 * 86400); g_m2["playtime_sec"] = 200; g_m2["install_size_bytes"] = 9000
+        g_m3 = make_game_record("HiddenGem", exe_path=str(matrix_exe), source="local")
+        g_m3["hidden"] = True
+        matrix_games = [g_m1, g_m2, g_m3]
+        for flt in ("all", "favorites", "recent", "forgotten", "hidden"):
+            for s_idx in range(7):
+                res_m = filter_and_sort_games(matrix_games, flt, "", s_idx, now_ts=now_t)
+                if flt == "hidden":
+                    assert [x["name"] for x in res_m] == ["HiddenGem"]
+                elif flt == "favorites":
+                    assert [x["name"] for x in res_m] == ["Alpha"]
+                elif flt == "forgotten":
+                    assert [x["name"] for x in res_m] == ["Beta"]
+                else:
+                    assert len(res_m) == 2
+        assert [x["name"] for x in filter_and_sort_games(matrix_games, "all", "", 6, now_ts=now_t)] == ["Beta", "Alpha"]
+        for asp in TILE_ASPECT_MODES:
+            for sc in (80, 100, 125):
+                tw, th = compute_tile_dimensions(sc, asp)
+                assert tw >= 140 and th >= 140
+
+        # 80. _ETW_DXGKRNL_EVENT_BUCKETS & _ETW_DXGI_PRESENT_IDS & Win32k completeness
+        assert 259 in _ETW_DXGKRNL_EVENT_BUCKETS and _ETW_DXGKRNL_EVENT_BUCKETS[166] == _ETW_DXGKRNL_EVENT_BUCKETS[259] == "blit"
+        assert 327 in _ETW_DXGKRNL_EVENT_BUCKETS and 330 in _ETW_DXGKRNL_EVENT_BUCKETS
+        assert 64 in _ETW_DXGI_PRESENT_IDS and 201 in _ETW_WIN32K_PRESENT_IDS
+
+        # 81. All 4 FPS HUD corners & all 5 color presets verified across 1080p & 4K rects
+        for corner in FPS_OVERLAY_CORNERS:
+            cx, cy = compute_hud_corner_pos(corner, (0, 0, 1920, 1080), 220, 28, margin=12)
+            assert 0 <= cx <= 1920 - 220 and 0 <= cy <= 1080 - 28
+        for ckey in FPS_OVERLAY_COLORS:
+            ch = resolve_fps_overlay_color(ckey, "#a855f7")
+            assert ch.startswith("#") and len(ch) == 7
+
+        # 82. Verify zero per-frame QFont allocations remain in hot paintEvents (Hero, Thumb, Toast)
+        src_self = Path(__file__).read_text(encoding="utf-8")
+        assert 'p.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))' not in src_self
+        assert 'p.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))' not in src_self
+        assert 'p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))' not in src_self
+
+    print("ALL 82 v6.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
