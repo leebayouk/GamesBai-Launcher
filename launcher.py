@@ -95,9 +95,9 @@ CPU_AFFINITY_PRESETS = [
 ]
 TILE_ASPECT_MODES = ("landscape", "portrait", "square")
 TILE_ASPECT_BASE_DIMS = {
-    "landscape": (286, 266),
-    "portrait": (216, 316),
-    "square": (246, 246),
+    "landscape": (240, 214),
+    "portrait": (184, 268),
+    "square": (208, 208),
 }
 TILE_ASPECT_LABELS = {
     "landscape": "Landscape (Wide)",
@@ -3901,15 +3901,16 @@ if HAS_PYSIDE6:
         raw_pm = None
         cache_key = None
         if icon_path and os.path.isfile(icon_path):
+            is_exe_icon = icon_path.lower().endswith(".exe")
             try:
-                cache_key = ("img", icon_path, os.path.getmtime(icon_path), bool(is_missing))
+                cache_key = ("exe_ic" if is_exe_icon else "img", icon_path, os.path.getmtime(icon_path), bool(is_missing))
             except OSError:
                 return None, None
             if cache_key in _TILE_ICON_CACHE:
                 val = _TILE_ICON_CACHE.pop(cache_key)
                 _TILE_ICON_CACHE[cache_key] = val
                 return val
-            pm = load_best_pixmap(icon_path)
+            pm = _load_highres_exe_pixmap(icon_path) if is_exe_icon else load_best_pixmap(icon_path)
             if pm is not None and not pm.isNull():
                 raw_pm = to_grayscale(pm) if is_missing else pm
         elif not has_cover and exe_path and os.path.isfile(exe_path):
@@ -5176,11 +5177,12 @@ if HAS_PYSIDE6:
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._press_pos = None
 
-            self.cover_pm = get_cached_tile_cover(game.get("cover_path", ""), is_missing, aspect=self.tile_aspect)
+            # Covers are shown only in the Featured Hero banner; game tiles stay icon-focused
+            self.cover_pm = None
             self.icon_large, self.icon_badge = get_cached_tile_icon(
                 game.get("icon_path", ""),
                 game.get("exe_path", ""),
-                has_cover=(self.cover_pm is not None),
+                has_cover=False,
                 is_missing=is_missing,
             )
             self._initials = "".join(word[0] for word in self.game["name"].split()[:2]).upper() or "G"
@@ -5485,14 +5487,14 @@ if HAS_PYSIDE6:
                     ic_cx = rect.x() + rect.width() * 0.5
                     ic_cy = rect.y() + rect.height() * 0.37
                     ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
-                    max_ic = max(58.0, min(94.0, min(rect.width(), rect.height()) * 0.335))
+                    max_ic = max(50.0, min(82.0, min(rect.width(), rect.height()) * 0.36))
                     ratio = min(max_ic / ipw, max_ic / iph)
                     if max(ipw, iph) <= 32.0:
                         # Avoid blurring genuinely low-res legacy icons beyond 2x
                         ratio = min(ratio, 2.0)
                     dw, dh = ipw * ratio, iph * ratio
                     # Compact pedestal box hugging the icon with slim balanced padding
-                    pad = max(5.0, min(7.0, max(dw, dh) * 0.085))
+                    pad = max(4.0, min(6.0, max(dw, dh) * 0.075))
                     ped_w, ped_h = dw + pad * 2.0, dh + pad * 2.0
                     ped_rect = QRectF(ic_cx - ped_w * 0.5, ic_cy - ped_h * 0.5, ped_w, ped_h)
                     ped_r = min(ped_w, ped_h) * 0.16
@@ -5679,10 +5681,9 @@ if HAS_PYSIDE6:
             self.title = title
             self.accent = accent
             self.is_missing = is_missing
-            self.pm = get_cached_tile_cover(cover_path, is_missing)
-            self.ic_pm = None
-            if self.pm is None:
-                self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
+            # Covers are shown only in the Featured Hero banner; list rows use clean icon thumbnails
+            self.pm = None
+            self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
 
         def paintEvent(self, event):
             p = QPainter(self)
@@ -8685,7 +8686,7 @@ if HAS_PYSIDE6:
             if self.current_view == "grid":
                 flow_wrap = QWidget()
                 flow_wrap.setStyleSheet("background: transparent;")
-                flow = FlowLayout(flow_wrap, margin=0, h_spacing=18, v_spacing=18)
+                flow = FlowLayout(flow_wrap, margin=0, h_spacing=14, v_spacing=14)
                 self._flow_wrap = flow_wrap
                 self._flow_layout = flow
                 self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
@@ -9827,20 +9828,37 @@ if HAS_PYSIDE6:
                     return
 
         def change_local_artwork(self, gid: str, kind: str = "icon"):
-            img_path, _ = QFileDialog.getOpenFileName(
-                self, f"Choose {kind.capitalize()} Image", "", "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)"
-            )
+            if kind == "icon":
+                dlg_title = "Choose Icon Image or Executable"
+                dlg_filter = (
+                    "Icons & Executables (*.png *.jpg *.jpeg *.webp *.ico *.bmp *.exe);;"
+                    "Executable Files (*.exe);;"
+                    "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp);;"
+                    "All Files (*.*)"
+                )
+            else:
+                dlg_title = f"Choose {kind.capitalize()} Image"
+                dlg_filter = "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)"
+            img_path, _ = QFileDialog.getOpenFileName(self, dlg_title, "", dlg_filter)
             if not img_path:
                 return
             ext = Path(img_path).suffix.lower() or ".png"
             target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
             target_dir.mkdir(parents=True, exist_ok=True)
-            dest = target_dir / f"{kind}_{gid}{ext}"
-            try:
-                if norm_path_key(img_path) != norm_path_key(str(dest)):
-                    shutil.copyfile(img_path, dest)
-            except Exception:
-                dest = Path(img_path)
+            if kind == "icon" and ext == ".exe":
+                dest = target_dir / f"icon_{gid}.png"
+                extracted_pm = _load_highres_exe_pixmap(img_path)
+                if extracted_pm is not None and not extracted_pm.isNull() and extracted_pm.save(str(dest), "PNG"):
+                    pass
+                else:
+                    dest = Path(os.path.normpath(img_path))
+            else:
+                dest = target_dir / f"{kind}_{gid}{ext}"
+                try:
+                    if norm_path_key(img_path) != norm_path_key(str(dest)):
+                        shutil.copyfile(img_path, dest)
+                except Exception:
+                    dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
             _TILE_COVER_CACHE.clear()
             if hasattr(self, "hero_widget"):
@@ -11084,9 +11102,9 @@ def run_self_tests() -> int:
         assert extract_dominant_hex_from_rgb_samples([(0, 0, 0), (128, 128, 128), (255, 255, 255)]) == ""
 
         # 14. v5.0 Live tile density scaling bounds & presets
-        assert compute_tile_dimensions(80) == (229, 213)
-        assert compute_tile_dimensions(100) == (286, 266)
-        assert compute_tile_dimensions(125) == (358, 332)
+        assert compute_tile_dimensions(80) == (192, 171)
+        assert compute_tile_dimensions(100) == (240, 214)
+        assert compute_tile_dimensions(125) == (300, 268)
         assert compute_tile_dimensions(10) == compute_tile_dimensions(80)
         assert compute_tile_dimensions(500) == compute_tile_dimensions(125)
 
@@ -11427,11 +11445,11 @@ def run_self_tests() -> int:
         assert accs2[1]["account_name"] == "alt_smurf" and accs2[1]["most_recent"] is False
 
         # 32. Tile Aspect Ratio Switcher (landscape, portrait 2:3 box art, square) + schema validation
-        assert compute_tile_dimensions(100, "landscape") == (286, 266)
-        assert compute_tile_dimensions(100, "portrait") == (216, 316)
-        assert compute_tile_dimensions(100, "square") == (246, 246)
+        assert compute_tile_dimensions(100, "landscape") == (240, 214)
+        assert compute_tile_dimensions(100, "portrait") == (184, 268)
+        assert compute_tile_dimensions(100, "square") == (208, 208)
         pw80, ph80 = compute_tile_dimensions(80, "portrait")
-        assert pw80 < ph80 and pw80 == 173 and ph80 == 253
+        assert pw80 < ph80 and pw80 == 147 and ph80 == 214
         bad_asp = normalize_data_schema({"settings": {"tile_aspect": "ultrawide"}})
         assert bad_asp["settings"]["tile_aspect"] == "landscape"
 
