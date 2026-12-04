@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v5.5.0)'
+        description: 'Release tag (e.g. v5.6.0)'
         required: true
-        default: 'v5.5.0'
+        default: 'v5.6.0'
 
 permissions:
   contents: write
@@ -40,7 +40,7 @@ jobs:
             python generate_icon.py
           }
 
-      - name: Run automated self-test suite (34 groups)
+      - name: Run automated self-test suite (38 groups)
         shell: pwsh
         run: python launcher.py --self-test
 
@@ -202,6 +202,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $exists = $false }
           if ($exists) {
             gh release upload $tag @assets --clobber
+            if (Test-Path "RELEASE_NOTES.md") {
+              gh release edit $tag --title "GamesBai Launcher $tag" --notes-file "RELEASE_NOTES.md"
+            }
           } else {
-            gh release create $tag @assets --title "GamesBai Launcher $tag" --generate-notes
+            if (Test-Path "RELEASE_NOTES.md") {
+              gh release create $tag @assets --title "GamesBai Launcher $tag" --notes-file "RELEASE_NOTES.md"
+            } else {
+              gh release create $tag @assets --title "GamesBai Launcher $tag" --generate-notes
+            }
           }
