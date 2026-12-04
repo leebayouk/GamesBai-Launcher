@@ -9277,6 +9277,8 @@ if HAS_PYSIDE6:
             # Covers are shown only in the Featured Hero banner; list rows use clean icon thumbnails
             self.pm = None
             self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
+            if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
+                RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
 
         def paintEvent(self, event):
             p = QPainter(self)
@@ -9314,8 +9316,6 @@ if HAS_PYSIDE6:
                     p.drawPixmap(QRectF((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), self.ic_pm, QRectF(0.0, 0.0, iw, ih))
                 else:
                     initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
-                    if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
-                        RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
                     p.setFont(RoundedThumb._SHARED_FONT_INIT)
                     p.setPen(QColor(255, 255, 255, 130))
                     p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, initials)
@@ -17671,13 +17671,6 @@ def run_self_tests() -> int:
         assert smp_min["gpu_pct"] is None and smp_min["cpu_pct"] == 0.0
         pm_test.stop()
 
-    if winreg is not None:
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
-        except OSError:
-            pass
-
-
         # 56. Exact Win32 DXGI 1.2 struct sizes & GUID byte layout
         assert ctypes.sizeof(_WIN32_GUID) == 16
         assert ctypes.sizeof(_WIN32_RECT) == 16
@@ -17770,7 +17763,7 @@ def run_self_tests() -> int:
         assert launch_silent_update_installer(str(Path(tmp) / "missing_setup.exe")) is False
 
 
-        # 68. OpenGL (Geometry Dash) ETW DxgKrnl Blit(166) / PresentHistory(171) / Flip(168/256) support & priority
+        # 68. OpenGL (Geometry Dash) ETW DxgKrnl Blit(166) submit priority & PresentHistory(171) fallback
         gd_buckets = {
             707: {
                 "k166": deque([5.0 + i / 240.0 for i in range(240)]),
@@ -17779,14 +17772,20 @@ def run_self_tests() -> int:
                 "k171": deque([5.0 + i / 120.0 for i in range(120)]),
                 "k166": deque([5.0 + i / 60.0 for i in range(60)]),
             },
+            809: {
+                "k171": deque([5.0 + i / 120.0 for i in range(120)]),
+            },
         }
         p_gd, ev_gd = select_etw_present_events(gd_buckets, preferred_pids=(707,), ignore_pids=set(), now_ts=5.0 + 239 / 240.0)
         assert p_gd == 707 and len(ev_gd) == 240
         r_gd = compute_windowed_fps_and_frametime(ev_gd, now_ts=5.0 + 239 / 240.0)
         assert r_gd["active"] is True and 238.0 <= r_gd["fps"] <= 242.0
-        # k171 takes priority over k166 (no double counting)
-        p_gd2, ev_gd2 = select_etw_present_events(gd_buckets, preferred_pids=(808,), ignore_pids=set(), now_ts=5.0 + 119 / 120.0)
-        assert p_gd2 == 808 and len(ev_gd2) == 120
+        # OpenGL submit stream (k166) takes priority over DWM-rate PresentHistory (k171) with zero double counting
+        p_gd2, ev_gd2 = select_etw_present_events(gd_buckets, preferred_pids=(808,), ignore_pids=set(), now_ts=5.0 + 59 / 60.0)
+        assert p_gd2 == 808 and len(ev_gd2) == 60
+        # Falls back to PresentHistory (k171) when no OpenGL/DX submit bucket is present
+        p_gd3, ev_gd3 = select_etw_present_events(gd_buckets, preferred_pids=(809,), ignore_pids=set(), now_ts=5.0 + 119 / 120.0)
+        assert p_gd3 == 809 and len(ev_gd3) == 120
 
         # 69. Game-window focus matching (Alt-Tab auto-hide / return to game)
         assert is_target_game_focused(4200, "GeometryDash.exe", (4200,), ("geometrydash.exe",), self_pid=100) is True
@@ -17917,11 +17916,20 @@ def run_self_tests() -> int:
             ch = resolve_fps_overlay_color(ckey, "#a855f7")
             assert ch.startswith("#") and len(ch) == 7
 
-        # 82. Verify zero per-frame QFont allocations remain in hot paintEvents (Hero, Thumb, Toast)
-        src_self = Path(__file__).read_text(encoding="utf-8")
-        assert 'p.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))' not in src_self
-        assert 'p.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))' not in src_self
-        assert 'p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))' not in src_self
+        # 82. Verify zero per-frame QFont() allocations remain in any paintEvent() across the entire file
+        import ast as _ast_mod
+        _tree_self = _ast_mod.parse(Path(__file__).read_text(encoding="utf-8"))
+        for _n in _ast_mod.walk(_tree_self):
+            if isinstance(_n, _ast_mod.FunctionDef) and _n.name == "paintEvent":
+                for _sub in _ast_mod.walk(_n):
+                    if isinstance(_sub, _ast_mod.Call) and isinstance(_sub.func, _ast_mod.Name):
+                        assert _sub.func.id != "QFont", f"Per-frame QFont() allocation in paintEvent at line {_sub.lineno}"
+
+    if winreg is not None:
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
+        except OSError:
+            pass
 
     print("ALL 82 v6.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
