@@ -1,9 +1,8 @@
-### What's New in v6.0.0
-- **MSI Afterburner-Style In-Game FPS Overlay (`Ctrl+Alt+F`):** Click-through, always-on-top performance HUD showing live **FPS**, **Frame Time (ms)**, **1% Low**, **live Frametime Sparkline Graph**, **GPU 3D %**, **CPU %**, **RAM GB**, and **Session Timer**. 100% anti-cheat safe (zero game DLL injection), uses 0% CPU when hidden, and can be toggled from the **Sidebar**, **System Tray**, **Settings** (with Corner, Color & **Preview HUD** controls), or mid-game via **`Ctrl+Alt+F`**.
-- **Fixed Settings Alignment & Scrollbar Overlap:** Widened Settings (`620px`) with generous right scrollbar clearance (`16px`), uniform `224×34` dropdown columns, custom-chevron UI font dropdown, dark-themed wheel-safe sliders, and a dedicated Updates button row so scrollbars never clip or overlap buttons.
-- **Additional Bug Fixes & Polish:**
-  - Stopped watcher threads (`_wait_for_watch_exe` & `_watch_steam_game`) immediately when clicking **Stop Tracking** instead of lingering in the background.
-  - Deleting an actively playing game now cleanly stops tracking and hides the Now Playing bar & FPS HUD.
-  - Wired Xbox controller **`LB`/`RB`** (cycle library tabs) and **`Start`** (open Settings / close Inspector).
-  - Upgraded **Game Inspector** so clicking the action button on a running game lets you **Stop Tracking**, centered `Remove Game` cleanly across 2 columns, and reset drawer slide progress after deleting a game.
-  - Centered all frameless `ThemedDialog` popups safely within the active monitor's available geometry.
+### What's New in v6.1.0
+- **True Accurate In-Game FPS & GPU Meter (DXGI 1.2 + Task Manager PDH):** Replaced DWM desktop-composition polling (which could misreport idle `2 FPS` and `GPU 0%`) with a zero-pixel-copy **DXGI 1.2 Desktop Duplication** frame counter that ignores our own HUD repaints and measures real presented FPS & frametime (`ms`), plus a multi-engine **Windows Task Manager GPU %** reader that auto-refreshes to detect newly launched games.
+- **Simpler, Cleaner FPS HUD & Multi-Game Visibility:** Redesigned the HUD into a sleek, minimal 2-row pill (`FPS + ms` on row 1, `GPU / CPU / RAM` on row 2, frametime graph optional & OFF by default). Now follows your game's active monitor, re-asserts `HWND_TOPMOST` so Borderless Fullscreen / Windowed games don't hide it, and lets **`Ctrl+Alt+F`** toggle the HUD mid-game even for untracked games.
+- **Instant Launcher Reappear After Closing a Game (< 0.4s):** Removed the 7.7-second post-exit wrapper wait on normal games, sped up exit detection polling to `0.35s`, preserved tile icon caches across gameplay, restored the window before refreshing UI, and nudged Win32 foreground Z-order so GamesBai pops back up immediately when you close a game.
+- **Additional Bug Fixes:**
+  - Fixed Steam & URI launch failure paths leaving the FPS HUD visible.
+  - Fixed `open_path_in_os` URI failure detection and auto-resolved missing Steam `.exe` paths from `install_dir` on launch so Steam games stay tracked and show the FPS HUD.
+  - Added explicit FPS HUD shutdown inside `_stop_all_timers()` and expanded the automated self-test suite to **60 groups**.
