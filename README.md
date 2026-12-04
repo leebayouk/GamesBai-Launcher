@@ -45,4 +45,4 @@ python launcher.py
 
 ## Automated GitHub Releases
 
-Pushing a version tag (`git tag v5.4.0 && git push origin v5.4.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to test all 29 suites, compile `GamesBaiLauncher.exe`, package `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the GitHub Release.
+Pushing a version tag (`git tag v5.4.0 && git push origin v5.4.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to test all 30 suites, compile `GamesBaiLauncher.exe`, package `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the GitHub Release.

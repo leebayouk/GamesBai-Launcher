@@ -17,6 +17,8 @@ LZMAUseSeparateProcess=yes
 WizardStyle=modern
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\GamesBaiLauncher.exe
+CloseApplications=force
+CloseApplicationsFilter=GamesBaiLauncher.exe
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

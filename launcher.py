@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import datetime
 import gc
+import html
 import io
 import json
 import math
@@ -2009,17 +2011,87 @@ def launch_elevated_and_wait(exe_path: str, args_str: str = "") -> bool:
     return True
 
 
+def _win32_iter_process_names():
+    """Enumerate running Windows process executable names via CreateToolhelp32Snapshot (zero subprocesses)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32),
+                ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = ctypes.c_int
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32NextW.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return None
+        names = []
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    if pe.szExeFile:
+                        names.append(pe.szExeFile)
+                    if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+        finally:
+            k32.CloseHandle(snap)
+        return names
+    except Exception:
+        return None
+
+
+def _exact_process_match(target_exe: str, running_names) -> bool:
+    target = os.path.basename((target_exe or "").strip().strip('"')).lower()
+    if not target:
+        return False
+    return any(os.path.basename(str(n)).lower() == target for n in (running_names or ()))
+
+
 def is_process_running_by_name(exe_name: str) -> bool:
     if sys.platform != "win32" or not exe_name:
         return False
+    target = os.path.basename(exe_name.strip().strip('"')).lower()
+    if not target:
+        return False
+    snap_names = _win32_iter_process_names()
+    if snap_names is not None:
+        return _exact_process_match(target, snap_names)
     try:
         out = subprocess.check_output(
-            ["tasklist", "/FI", f"IMAGENAME eq {exe_name}", "/NH"],
+            ["tasklist", "/FI", f"IMAGENAME eq {target}", "/FO", "CSV", "/NH"],
             text=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=4,
         )
-        return exe_name.lower() in out.lower()
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith('"'):
+                first_col = line.split('","', 1)[0].strip('"').lower()
+                if first_col == target:
+                    return True
+        return False
     except Exception:
         return False
 
@@ -2586,6 +2658,9 @@ def compute_adaptive_frame_interval(is_visible: bool, is_minimized: bool, is_act
     return 33
 
 
+_MASK_TO_ALPHA_LUT = bytes(255 if i <= 127 else 0 for i in range(256))
+
+
 def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 48)):
     """Extract the highest-resolution embedded icon from a Windows .exe as (width, height, bgra_bytes) via PrivateExtractIconsW."""
     if sys.platform != "win32" or not exe_path or not os.path.isfile(exe_path):
@@ -2683,11 +2758,9 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
                 if not any(raw[3::4]) and ii.hbmMask:
                     mbuf = (ctypes.c_ubyte * (bw * bh * 4))()
                     if gdi32.GetDIBits(hdc, ii.hbmMask, 0, bh, mbuf, ctypes.byref(bmi), 0) > 0:
-                        for px_i in range(bw * bh):
-                            raw[px_i * 4 + 3] = 0 if mbuf[px_i * 4] > 127 else 255
+                        raw[3::4] = bytes(mbuf)[0::4].translate(_MASK_TO_ALPHA_LUT)
                     else:
-                        for px_i in range(bw * bh):
-                            raw[px_i * 4 + 3] = 255
+                        raw[3::4] = b"\xff" * (bw * bh)
 
                 return (bw, bh, bytes(raw))
             finally:
@@ -2819,6 +2892,7 @@ try:
         QPainterPath,
         QPen,
         QPixmap,
+        QPixmapCache,
         QRadialGradient,
         QShortcut,
     )
@@ -2997,7 +3071,9 @@ if HAS_PYSIDE6:
         except OSError:
             return None
         if key in _TILE_COVER_CACHE:
-            return _TILE_COVER_CACHE[key]
+            val = _TILE_COVER_CACHE.pop(key)
+            _TILE_COVER_CACHE[key] = val
+            return val
         pm = load_best_pixmap(cover_path)
         if pm is None or pm.isNull():
             return None
@@ -3007,7 +3083,7 @@ if HAS_PYSIDE6:
             Qt.TransformationMode.SmoothTransformation,
         )
         res = to_grayscale(scaled) if is_missing else scaled
-        if len(_TILE_COVER_CACHE) >= 48:
+        if len(_TILE_COVER_CACHE) >= 128:
             _TILE_COVER_CACHE.pop(next(iter(_TILE_COVER_CACHE)))
         _TILE_COVER_CACHE[key] = res
         return res
@@ -3042,19 +3118,31 @@ if HAS_PYSIDE6:
             except OSError:
                 return None, None
             if cache_key in _TILE_ICON_CACHE:
-                return _TILE_ICON_CACHE[cache_key]
+                val = _TILE_ICON_CACHE.pop(cache_key)
+                _TILE_ICON_CACHE[cache_key] = val
+                return val
             pm = load_best_pixmap(icon_path)
             if pm is not None and not pm.isNull():
                 raw_pm = to_grayscale(pm) if is_missing else pm
         elif not has_cover and exe_path and os.path.isfile(exe_path):
-            cache_key = ("exe", exe_path, bool(is_missing))
+            try:
+                exe_mt = os.path.getmtime(exe_path)
+            except OSError:
+                exe_mt = 0
+            cache_key = ("exe", exe_path, exe_mt, bool(is_missing))
             if cache_key in _TILE_ICON_CACHE:
-                return _TILE_ICON_CACHE[cache_key]
+                val = _TILE_ICON_CACHE.pop(cache_key)
+                _TILE_ICON_CACHE[cache_key] = val
+                return val
             pm = _load_highres_exe_pixmap(exe_path)
             if pm is not None:
                 raw_pm = to_grayscale(pm) if is_missing else pm
 
         if raw_pm is None:
+            if cache_key is not None:
+                if len(_TILE_ICON_CACHE) >= 128:
+                    _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
+                _TILE_ICON_CACHE[cache_key] = (None, None)
             return None, None
         # Keep crisp native resolution up to 256px (never blurry-upscale smaller icons)
         if raw_pm.width() > 256 or raw_pm.height() > 256:
@@ -3066,7 +3154,7 @@ if HAS_PYSIDE6:
         else:
             ic_badge = raw_pm
         pair = (ic_large, ic_badge)
-        if len(_TILE_ICON_CACHE) >= 48:
+        if len(_TILE_ICON_CACHE) >= 128:
             _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
         _TILE_ICON_CACHE[cache_key] = pair
         return pair
@@ -4382,6 +4470,7 @@ if HAS_PYSIDE6:
                 font_family=self.tile_font,
                 accent=self.theme["accent"],
             )
+            self.title_w.edit_finished.connect(self._sync_hover_after_edit)
             lay.addWidget(self.title_w)
 
             pt_sec = int(self.game.get("playtime_sec", 0))
@@ -4429,6 +4518,17 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().enterEvent(event)
+
+        def _sync_hover_after_edit(self):
+            if not self.underMouse():
+                self._hovered = False
+                fav = bool(self.game.get("favorite"))
+                for b in self._hover_btns:
+                    b.setVisible(fav if b is self.btn_fav else False)
+                if not self.is_running and not self.is_missing:
+                    self.play_bar.hide()
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+                self.update()
 
         def leaveEvent(self, event):
             self._hovered = False
@@ -5385,8 +5485,9 @@ if HAS_PYSIDE6:
         update_check_done = Signal(dict, str, bool)
         update_download_done = Signal(str, str)
         booster_done = Signal(str)
+        gpus_detected = Signal(list)
 
-        def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True):
+        def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
             ensure_data_dirs()
             self.reg_path = reg_path
@@ -5404,7 +5505,7 @@ if HAS_PYSIDE6:
             self.setWindowIcon(app_brand_icon())
             self.setAcceptDrops(True)
 
-            self.data = load_data(self.reg_path)
+            self.data = initial_data if isinstance(initial_data, dict) else load_data(self.reg_path)
             self.sfx = SoundEffectsManager(
                 muted=bool(self.data["settings"].get("sound_muted", False)),
                 volume=int(self.data["settings"].get("sfx_volume", 85)),
@@ -5439,6 +5540,14 @@ if HAS_PYSIDE6:
             self._search_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._search_timer.setSingleShot(True)
             self._search_timer.timeout.connect(self.render_games)
+            self._art_render_timer = QTimer(self)
+            self._art_render_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._art_render_timer.setSingleShot(True)
+            self._art_render_timer.timeout.connect(self._flush_art_updates)
+            self._art_dirty_save = False
+            self._art_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gb_art")
+            self._power_lock = threading.Lock()
+            self._cached_gpus = None
             self._status_clear_timer = QTimer(self)
             self._status_clear_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._status_clear_timer.setSingleShot(True)
@@ -5588,6 +5697,10 @@ if HAS_PYSIDE6:
                 self.hero_widget.clear_caches()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
+            try:
+                QPixmapCache.clear()
+            except Exception:
+                pass
             gc.collect()
             trim_windows_working_set()
 
@@ -5845,6 +5958,7 @@ if HAS_PYSIDE6:
                 getattr(self, "_zoom_save_timer", None),
                 getattr(self, "_win_geo_save_timer", None),
                 getattr(self, "_search_timer", None),
+                getattr(self, "_art_render_timer", None),
                 getattr(self, "_status_clear_timer", None),
                 getattr(self, "_update_check_timer", None),
                 getattr(getattr(self, "sidebar_rail", None), "_timer", None),
@@ -5866,6 +5980,11 @@ if HAS_PYSIDE6:
                 QApplication.instance().removeEventFilter(self)
             except Exception:
                 pass
+            if hasattr(self, "_art_pool"):
+                try:
+                    self._art_pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -5933,6 +6052,11 @@ if HAS_PYSIDE6:
                 QApplication.instance().removeEventFilter(self)
             except Exception:
                 pass
+            if hasattr(self, "_art_pool"):
+                try:
+                    self._art_pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state()
@@ -6751,15 +6875,30 @@ if HAS_PYSIDE6:
             _TILE_COVER_CACHE.clear()
             _TILE_ICON_CACHE.clear()
             _DOMINANT_COLOR_CACHE.clear()
+            try:
+                QPixmapCache.clear()
+            except Exception:
+                pass
             if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "clear_caches"):
                 self.hero_widget.clear_caches()
-            self.refresh_ui("Library refreshed")
+            self.refresh_ui("Library refreshed", reload_disk=True)
             self._queue_missing_covers()
 
-        def refresh_ui(self, status_msg: str = ""):
-            self.data = load_data(self.reg_path)
+        def _sync_inspector_after_mutation(self):
+            if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid:
+                still_exists = any(g["id"] == self.inspector._gid for g in self.data.get("games", []))
+                if not still_exists:
+                    self.inspector._gid = ""
+                    self.inspector.close_drawer()
+                else:
+                    self.inspector.refresh_content()
+
+        def refresh_ui(self, status_msg: str = "", reload_disk: bool = False):
+            if reload_disk:
+                self.data = load_data(self.reg_path)
             valid_ids = {g["id"] for g in self.data.get("games", [])}
             self.selected_ids &= valid_ids
+            self._sync_inspector_after_mutation()
             if status_msg:
                 self.set_status(status_msg)
             self.render_games()
@@ -6927,7 +7066,7 @@ if HAS_PYSIDE6:
                         make_variant_label(g.get("source", "local"), g.get("exe_path", ""), g.get("steam_appid"))
                         for g in grp
                     )
-                    info_lbl = QLabel(f"<b>{grp[0]['name']}</b> ({len(grp)} copies)<br><span style='color:#9ea0b8; font-size:11.5px;'>{sources_txt}</span>")
+                    info_lbl = QLabel(f"<b>{html.escape(grp[0]['name'])}</b> ({len(grp)} copies)<br><span style='color:#9ea0b8; font-size:11.5px;'>{html.escape(sources_txt)}</span>")
                     info_lbl.setWordWrap(True)
                     b_m = QPushButton("Merge")
                     b_m.setFixedSize(76, 30)
@@ -7033,6 +7172,7 @@ if HAS_PYSIDE6:
             lay.addWidget(hdr)
 
             notes_lbl = QLabel(notes[:900] + ("..." if len(notes) > 900 else ""))
+            notes_lbl.setTextFormat(Qt.TextFormat.PlainText)
             notes_lbl.setWordWrap(True)
             notes_lbl.setStyleSheet("background: #0d0c16; color: #d5d7e6; border: 1px solid #24233a; border-radius: 10px; padding: 12px; font-size: 12px;")
             lay.addWidget(notes_lbl)
@@ -7110,9 +7250,26 @@ if HAS_PYSIDE6:
 
         # ---- Background Steam Cover & Web Art Downloads ----
 
+        def _flush_art_updates(self):
+            if self._art_dirty_save:
+                self._art_dirty_save = False
+                save_data(self.data, self.reg_path)
+            self.render_games()
+            self._sync_inspector_after_mutation()
+
+        def _submit_art_task(self, fn, *args):
+            if self._quitting:
+                return
+            try:
+                self._art_pool.submit(fn, *args)
+            except RuntimeError:
+                pass
+
         def _queue_missing_covers(self, force_sgdb: bool = False):
             sgdb_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
             sgdb_auto = bool(self.data["settings"].get("sgdb_auto_art", True))
+            local_updated = False
+            steam_dir = get_steam_path()
 
             for g in self.data.get("games", []):
                 gid = g["id"]
@@ -7120,29 +7277,27 @@ if HAS_PYSIDE6:
                 has_hero = bool(g.get("hero_path") and os.path.isfile(g["hero_path"]))
                 appid = g.get("steam_appid")
 
-                # 1) Fast local Steam librarycache & Steam header fallback
+                # 1) Fast local Steam librarycache & Steam header fallback (batched save/render)
                 if not has_cover and appid and gid not in self._fetching_covers:
-                    local_art = find_local_steam_cover(appid)
+                    local_art = find_local_steam_cover(appid, steam_dir=steam_dir)
                     if local_art:
                         g["cover_path"] = local_art
-                        save_data(self.data, self.reg_path)
-                        self.render_games()
+                        local_updated = True
                         has_cover = True
                     elif not sgdb_key:
                         self._fetching_covers.add(gid)
-                        threading.Thread(target=self._download_steam_cover, args=(gid, str(appid)), daemon=True).start()
+                        self._submit_art_task(self._download_steam_cover, gid, str(appid))
                         continue
 
                 # 2) SteamGridDB v2 auto-art for covers, wide hero banners & icons
                 if sgdb_key and (sgdb_auto or force_sgdb) and gid not in self._fetching_covers:
                     if force_sgdb or not has_cover or not has_hero:
                         self._fetching_covers.add(gid)
-                        game_snap = dict(g)
-                        threading.Thread(
-                            target=self._fetch_sgdb_worker,
-                            args=(game_snap, sgdb_key, force_sgdb),
-                            daemon=True,
-                        ).start()
+                        self._submit_art_task(self._fetch_sgdb_worker, dict(g), sgdb_key, force_sgdb)
+
+            if local_updated:
+                save_data(self.data, self.reg_path)
+                self.render_games()
 
         def fetch_sgdb_for_game(self, gid: str, force: bool = True):
             sgdb_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
@@ -7155,11 +7310,7 @@ if HAS_PYSIDE6:
                 return
             self._fetching_covers.add(gid)
             self.status_lbl.setText(f"Fetching SteamGridDB artwork for {game['name']}...")
-            threading.Thread(
-                target=self._fetch_sgdb_worker,
-                args=(dict(game), sgdb_key, force),
-                daemon=True,
-            ).start()
+            self._submit_art_task(self._fetch_sgdb_worker, dict(game), sgdb_key, force)
 
         def _fetch_sgdb_worker(self, game_snap: dict, api_key: str, force: bool):
             gid = game_snap["id"]
@@ -7197,10 +7348,8 @@ if HAS_PYSIDE6:
                 _TILE_ICON_CACHE.clear()
                 if hasattr(self, "hero_widget"):
                     self.hero_widget.clear_caches()
-                save_data(self.data, self.reg_path)
-                self.render_games()
-                if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
-                    self.inspector.refresh_content()
+                self._art_dirty_save = True
+                self._art_render_timer.start(120)
                 self.notify(f"Updated SteamGridDB artwork for {gname}")
 
         def _download_steam_cover(self, gid: str, appid: str):
@@ -7221,7 +7370,8 @@ if HAS_PYSIDE6:
                     return
                 except Exception:
                     continue
-            self._fetching_covers.discard(gid)
+            # Emit empty path so _fetching_covers is discarded safely on the main UI thread
+            self.cover_ready.emit(gid, "")
 
         def _on_cover_ready(self, gid: str, path: str):
             self._fetching_covers.discard(gid)
@@ -7229,13 +7379,13 @@ if HAS_PYSIDE6:
             if tw is not None:
                 tw.is_loading_art = False
                 tw.update()
+            if not path:
+                return
             for g in self.data.get("games", []):
                 if g["id"] == gid:
                     g["cover_path"] = path
-                    save_data(self.data, self.reg_path)
-                    self.render_games()
-                    if hasattr(self, "inspector") and self.inspector.isVisible() and self.inspector._gid == gid:
-                        self.inspector.refresh_content()
+                    self._art_dirty_save = True
+                    self._art_render_timer.start(120)
                     break
 
         def _on_web_art_result(self, gid: str, kind: str, saved_path: str, error_msg: str):
@@ -7334,12 +7484,20 @@ if HAS_PYSIDE6:
             hero_games = select_featured_hero_games(all_games, max_count=5, missing_map=missing_map)
             self.hero_widget.set_games(hero_games, set(self.running_sessions.keys()))
 
+            saved_scroll_y = self.scroll.verticalScrollBar().value() if hasattr(self, "scroll") else 0
             self.library_container.setUpdatesEnabled(False)
             try:
                 self._clear_layout(self.library_lay)
                 self._render_games_body(all_games, missing_map)
             finally:
                 self.library_container.setUpdatesEnabled(True)
+            if not self._visible_order_ids:
+                self._focused_idx = -1
+            elif self._focused_idx >= len(self._visible_order_ids):
+                self._focused_idx = len(self._visible_order_ids) - 1
+            if saved_scroll_y > 0 and hasattr(self, "scroll"):
+                sb = self.scroll.verticalScrollBar()
+                sb.setValue(min(saved_scroll_y, sb.maximum()))
 
         def _render_games_body(self, all_games: list, missing_map: dict):
             t = self._cur_theme()
@@ -7800,8 +7958,10 @@ if HAS_PYSIDE6:
             if self.data["settings"].get("force_high_gpu", True) and game.get("exe_path"):
                 set_gpu_preference(game["exe_path"], True)
 
-            power_note = self._activate_gaming_power_profile()
-            boost_note = self._activate_app_booster()
+            is_first_session = not self.running_sessions
+            if is_first_session:
+                self._activate_gaming_power_profile_async()
+                self._activate_app_booster()
             self._run_pre_launch_actions(game)
 
             record_play_session(self.data, gid, elapsed_sec=0, count_session=True)
@@ -7813,7 +7973,7 @@ if HAS_PYSIDE6:
                 self._play_timer.start(1000)
             self._update_now_playing_bar()
             self.render_games()
-            self.notify(f"Playing {gname}{power_note}{boost_note}", "#22c55e")
+            self.notify(f"Playing {gname}", "#22c55e")
 
             hide_on_play = bool(self.data["settings"].get("hide_on_play", True))
 
@@ -7893,54 +8053,68 @@ if HAS_PYSIDE6:
         def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int):
             self.running_sessions.pop(gid, None)
             if elapsed_sec > 0:
-                d = load_data(self.reg_path)
-                record_play_session(d, gid, elapsed_sec=elapsed_sec, count_session=False)
-                save_data(d, self.reg_path)
+                record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False)
+                save_data(self.data, self.reg_path)
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
-            restored_note = ""
             if not self.running_sessions:
                 self._play_timer.stop()
-                restored_note = self._restore_power_profile() + self._restore_boosted_apps()
+                self._restore_power_profile_async()
+                self._restore_boosted_apps(async_mode=True)
             self._update_now_playing_bar()
-            self.refresh_ui(f"Finished playing {gname}{restored_note}")
-            if restored_note:
-                self.notify(f"Finished {gname}{restored_note}")
+            self.refresh_ui(f"Finished playing {gname}")
             if not self.running_sessions and self.data["settings"].get("hide_on_play", True) and not self._quitting:
                 self.restore_from_tray()
 
-        def _activate_gaming_power_profile(self) -> str:
-            """Switch Windows power plan & ensure Game Mode when the first game launches."""
-            notes = []
-            if self.data["settings"].get("auto_game_mode", True):
-                if get_windows_game_mode() is False:
+        def _activate_gaming_power_profile_async(self):
+            """Switch Windows power plan & ensure Game Mode off the UI thread when the first game launches."""
+            auto_gm = bool(self.data["settings"].get("auto_game_mode", True))
+            mode = self.data["settings"].get("power_plan_mode", "high")
+            if sys.platform != "win32" or (not auto_gm and mode == "off"):
+                return
+
+            def _worker():
+                notes = []
+                if auto_gm and get_windows_game_mode() is False:
                     if set_windows_game_mode(True):
                         notes.append("Game Mode ON")
+                if mode != "off":
+                    with self._power_lock:
+                        if not self._saved_power_plan_guid:
+                            cur_guid, cur_name = get_active_power_plan()
+                            if mode == "ultimate":
+                                ensure_ultimate_power_plan()
+                            avail = list_windows_power_plans()
+                            target = choose_target_power_plan(avail, mode)
+                            if target and cur_guid and target.lower() != cur_guid.lower():
+                                if set_active_power_plan(target):
+                                    self._saved_power_plan_guid = cur_guid
+                                    self._saved_power_plan_name = cur_name
+                                    notes.append(avail.get(target, "High Performance"))
+                if notes:
+                    self.booster_done.emit(f"Power boost: {', '.join(notes)}")
 
-            mode = self.data["settings"].get("power_plan_mode", "high")
-            if mode != "off" and not self._saved_power_plan_guid and sys.platform == "win32":
-                cur_guid, cur_name = get_active_power_plan()
-                if mode == "ultimate":
-                    ensure_ultimate_power_plan()
-                avail = list_windows_power_plans()
-                target = choose_target_power_plan(avail, mode)
-                if target and cur_guid and target.lower() != cur_guid.lower():
-                    if set_active_power_plan(target):
-                        self._saved_power_plan_guid = cur_guid
-                        self._saved_power_plan_name = cur_name
-                        notes.append(avail.get(target, "High Performance"))
-            return f"  [{', '.join(notes)}]" if notes else ""
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _restore_power_profile(self) -> str:
-            """Restore the user's previous Windows power plan once all games close."""
-            if not self._saved_power_plan_guid:
-                return ""
-            guid = self._saved_power_plan_guid
-            name = self._saved_power_plan_name or "Previous Plan"
-            self._saved_power_plan_guid = ""
-            self._saved_power_plan_name = ""
+            """Synchronously restore previous Windows power plan (used on app exit)."""
+            with self._power_lock:
+                if not self._saved_power_plan_guid:
+                    return ""
+                guid = self._saved_power_plan_guid
+                name = self._saved_power_plan_name or "Previous Plan"
+                self._saved_power_plan_guid = ""
+                self._saved_power_plan_name = ""
             if set_active_power_plan(guid):
                 return f"  [Restored {name}]"
             return ""
+
+        def _restore_power_profile_async(self):
+            """Restore previous Windows power plan off the UI thread once all games close."""
+            def _worker():
+                note = self._restore_power_profile()
+                if note:
+                    self.booster_done.emit(note.strip(" []"))
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _activate_app_booster(self) -> str:
             """Close configured background apps off the UI thread when the first game launches."""
@@ -8211,8 +8385,8 @@ if HAS_PYSIDE6:
             lay.setSpacing(14)
             path_txt = game.get("exe_path") or game.get("install_dir") or "Path unavailable"
             lbl = QLabel(
-                f"<b>{game['name']}</b> could not be found on disk:<br><br>"
-                f"<span style='color:#fb923c;'>{path_txt}</span><br><br>"
+                f"<b>{html.escape(game['name'])}</b> could not be found on disk:<br><br>"
+                f"<span style='color:#fb923c;'>{html.escape(path_txt)}</span><br><br>"
                 f"Would you like to remove it from your library or locate its new .exe file?"
             )
             lbl.setWordWrap(True)
@@ -8974,7 +9148,7 @@ if HAS_PYSIDE6:
             lay = QVBoxLayout(dlg)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(14)
-            lay.addWidget(QLabel(f"How about playing <b>{pick['name']}</b>?"))
+            lay.addWidget(QLabel(f"How about playing <b>{html.escape(pick['name'])}</b>?"))
             row = QHBoxLayout()
             row.addStretch()
             b1 = QPushButton("Cancel")
@@ -8991,9 +9165,9 @@ if HAS_PYSIDE6:
             dlg.exec()
 
         def show_diagnose(self):
-            gpus = detect_windows_gpus()
             optimized = sum(1 for g in self.data["games"] if get_gpu_preference(g.get("exe_path", "")))
-            missing_cnt = sum(1 for g in self.data["games"] if is_game_missing(g))
+            cached_libs = get_steam_libraries() if any(g.get("source") == "steam" for g in self.data["games"]) else []
+            missing_cnt = sum(1 for g in self.data["games"] if is_game_missing(g, steam_libs=cached_libs))
             forgotten_cnt = sum(1 for g in self.data["games"] if not g.get("hidden") and is_game_forgotten(g))
             brk = int(self.data["settings"].get("break_reminder_hours", 2))
             _, active_pp_name = get_active_power_plan()
@@ -9006,10 +9180,30 @@ if HAS_PYSIDE6:
             lay = QVBoxLayout(dlg)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
-            b1 = QLabel("<b>Detected GPUs:</b><br>" + "<br>".join(f"• {g}" for g in gpus))
+            init_gpu_txt = (
+                "<b>Detected GPUs:</b><br>" + "<br>".join(f"• {html.escape(str(g))}" for g in self._cached_gpus)
+                if self._cached_gpus
+                else "<b>Detected GPUs:</b><br>• Detecting GPUs..."
+            )
+            b1 = QLabel(init_gpu_txt)
             b1.setWordWrap(True)
             b1.setStyleSheet("background: #0d0c16; border: 1px solid #24233a; border-radius: 10px; padding: 12px;")
             lay.addWidget(b1)
+            if not self._cached_gpus:
+                def _on_gpus_ready(gpu_list):
+                    self._cached_gpus = list(gpu_list)
+                    try:
+                        b1.setText("<b>Detected GPUs:</b><br>" + "<br>".join(f"• {html.escape(str(g))}" for g in gpu_list))
+                    except RuntimeError:
+                        pass
+                self.gpus_detected.connect(_on_gpus_ready)
+                def _disc_gpu(_r=None):
+                    try:
+                        self.gpus_detected.disconnect(_on_gpus_ready)
+                    except Exception:
+                        pass
+                dlg.finished.connect(_disc_gpu)
+                threading.Thread(target=lambda: self.gpus_detected.emit(detect_windows_gpus()), daemon=True).start()
             b2 = QLabel(
                 f"<b>Registry Store:</b> HKCU\\{self.reg_path}<br>"
                 f"<b>Renderer:</b> Native Lightweight Rasterizer (60+ FPS On-Demand, Zero Idle CPU)<br>"
@@ -9047,7 +9241,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.4.0 GamesBai Launcher test suite (29 groups)...")
+    print("Running v5.4.0 GamesBai Launcher test suite (30 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -9565,13 +9759,21 @@ def run_self_tests() -> int:
         sx2, sy2, sw2, sh2 = clamp_window_geometry(None, None, 1300, 836, [(0, 0, 1280, 720)])
         assert (sx2, sy2, sw2, sh2) == (0, 0, 1280, 720)
 
+        # 30. Native exact process matching (no substring false positives) & fast mask-to-alpha LUT
+        assert _exact_process_match("game.exe", ["mygame.exe", "game_launcher.exe"]) is False
+        assert _exact_process_match("game.exe", ["MyGame.exe", "GAME.EXE"]) is True
+        assert _exact_process_match("", ["game.exe"]) is False
+        assert len(_MASK_TO_ALPHA_LUT) == 256 and _MASK_TO_ALPHA_LUT[0] == 255 and _MASK_TO_ALPHA_LUT[127] == 255
+        assert _MASK_TO_ALPHA_LUT[128] == 0 and _MASK_TO_ALPHA_LUT[255] == 0
+        assert bytes([0, 127, 128, 255]).translate(_MASK_TO_ALPHA_LUT) == bytes([255, 255, 0, 0])
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 29 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 30 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
@@ -9595,12 +9797,8 @@ def main():
         raise RuntimeError(f"PySide6 failed to load{detail}. Install with: pip install PySide6")
 
     ensure_data_dirs()
-    if getattr(sys, "frozen", False):
-        d = load_data()
-        if d["settings"].get("force_high_gpu", True):
-            set_gpu_preference(sys.executable, True)
-
     app = QApplication(sys.argv)
+    QPixmapCache.setCacheLimit(16384)  # Cap Qt internal raster cache to 16 MB
     app.setWindowIcon(app_brand_icon())
     app.setQuitOnLastWindowClosed(False)
 
@@ -9608,6 +9806,8 @@ def main():
         sys.exit(0)
 
     preview_data = load_data()
+    if getattr(sys, "frozen", False) and preview_data["settings"].get("force_high_gpu", True):
+        set_gpu_preference(sys.executable, True)
     pal = resolve_theme_palette(preview_data["settings"])
     app.setFont(QFont(preview_data["settings"].get("ui_font", "Segoe UI"), 10))
 
@@ -9618,7 +9818,7 @@ def main():
         splash.show()
         splash.set_progress(24)
 
-    win = MainWindow()
+    win = MainWindow(initial_data=preview_data)
     if splash:
         win.sfx.play("intro")
         splash.set_progress(62)

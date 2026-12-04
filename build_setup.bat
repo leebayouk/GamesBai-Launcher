@@ -13,7 +13,7 @@ if not exist "icon.ico" (
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 29 test groups)...
+echo [2/5] Running automated self-tests (all 30 test groups)...
 python launcher.py --self-test
 if errorlevel 1 goto :error
 

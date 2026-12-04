@@ -40,7 +40,7 @@ jobs:
             python generate_icon.py
           }
 
-      - name: Run automated self-test suite (29 groups)
+      - name: Run automated self-test suite (30 groups)
         shell: pwsh
         run: python launcher.py --self-test
 
@@ -193,8 +193,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          gh release create $tag `
-            "Output\GamesBaiLauncher_Setup.exe#GamesBaiLauncher_Setup.exe (Windows Installer)" `
-            "GamesBaiLauncher_Portable.zip#GamesBaiLauncher_Portable.zip (Portable Edition)" `
-            --title "GamesBai Launcher $tag" `
-            --generate-notes
+          $assets = @(
+            "Output\GamesBaiLauncher_Setup.exe#GamesBaiLauncher_Setup.exe (Windows Installer)",
+            "GamesBaiLauncher_Portable.zip#GamesBaiLauncher_Portable.zip (Portable Edition)"
+          )
+          $exists = $true
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "GamesBai Launcher $tag" --generate-notes
+          }
