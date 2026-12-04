@@ -13,7 +13,7 @@ if not exist "icon.ico" (
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 30 test groups)...
+echo [2/5] Running automated self-tests (all 34 test groups)...
 python launcher.py --self-test
 if errorlevel 1 goto :error
 
@@ -64,7 +64,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
-echo SUCCESS! Optimized v5.4.0 standalone installer created at:
+echo SUCCESS! Optimized v5.5.0 standalone installer created at:
 echo   %CD%\Output\GamesBaiLauncher_Setup.exe
 echo ========================================================
 pause

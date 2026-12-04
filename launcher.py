@@ -37,7 +37,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.4.0"
+APP_VERSION = "5.5.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -57,13 +57,53 @@ SGDB_API_BASE = "https://www.steamgriddb.com/api/v2"
 GITHUB_REPO = "leebayouk/GamesBai-Launcher"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DEFAULT_BOOSTER_APPS = ["chrome.exe", "msedge.exe", "discord.exe", "spotify.exe", "onedrive.exe"]
-PROTECTED_PROCESSES = frozenset({
+DEFAULT_STOREFRONT_CLIENTS = [
+    "steam.exe", "epicgameslauncher.exe", "galaxyclient.exe",
+    "upc.exe", "eadesktop.exe", "battle.net.exe",
+]
+CORE_PROTECTED_PROCESSES = frozenset({
     "system", "idle", "registry", "smss.exe", "csrss.exe", "wininit.exe",
     "services.exe", "lsass.exe", "svchost.exe", "winlogon.exe", "dwm.exe",
     "explorer.exe", "fontdrvhost.exe", "sihost.exe", "taskhostw.exe",
     "ctfmon.exe", "audiodg.exe", "conhost.exe", "cmd.exe", "powershell.exe",
-    "gamesbailauncher.exe", "steam.exe", "steamservice.exe", "steamwebhelper.exe",
+    "gamesbailauncher.exe",
 })
+PROTECTED_PROCESSES = CORE_PROTECTED_PROCESSES | frozenset({
+    "steam.exe", "steamservice.exe", "steamwebhelper.exe",
+})
+
+CPU_PRIORITY_FLAGS = {
+    "idle": 0x00000040,          # IDLE_PRIORITY_CLASS
+    "below_normal": 0x00004000,  # BELOW_NORMAL_PRIORITY_CLASS
+    "normal": 0x00000020,        # NORMAL_PRIORITY_CLASS
+    "above_normal": 0x00008000,  # ABOVE_NORMAL_PRIORITY_CLASS
+    "high": 0x00000080,          # HIGH_PRIORITY_CLASS
+}
+CPU_PRIORITY_LABELS = [
+    ("normal", "Normal"),
+    ("above_normal", "Above Normal (Default)"),
+    ("high", "High"),
+    ("below_normal", "Below Normal"),
+    ("idle", "Idle"),
+]
+CPU_AFFINITY_PRESETS = [
+    ("", "All Cores (Windows Default)"),
+    ("even", "Even Cores / Physical (No HT/SMT)"),
+    ("first_half", "First Half (P-Cores / CCD0)"),
+    ("second_half", "Second Half (CCD1 / Secondary)"),
+    ("custom", "Custom Core List..."),
+]
+TILE_ASPECT_MODES = ("landscape", "portrait", "square")
+TILE_ASPECT_BASE_DIMS = {
+    "landscape": (286, 266),
+    "portrait": (216, 316),
+    "square": (246, 246),
+}
+TILE_ASPECT_LABELS = {
+    "landscape": "Landscape (Wide)",
+    "portrait": "Portrait (2:3 Box Art)",
+    "square": "Square (1:1)",
+}
 
 # Windows 11 DWM Acrylic / Mica Backdrop constants (dwmapi.h)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -160,6 +200,10 @@ SVG_ICONS = {
     "gamepad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" stroke="{c}" stroke-width="3.2"/><line x1="15" y1="11.5" x2="15" y2="20.5" stroke="{c}" stroke-width="3" stroke-linecap="round"/><line x1="10.5" y1="16" x2="19.5" y2="16" stroke="{c}" stroke-width="3" stroke-linecap="round"/><circle cx="33" cy="13.5" r="2.1" fill="{c}"/><circle cx="38" cy="18" r="2.1" fill="{c}"/></svg>',
     "merge": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M8.5 6.5C12 7 12.5 12 15.5 12"/><path d="M8.5 17.5C12 17 12.5 12 15.5 12"/></svg>',
     "download": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    "user": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    "aspect_landscape": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/></svg>',
+    "aspect_portrait": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2.5" width="13" height="19" rx="2.5"/></svg>',
+    "aspect_square": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
 }
 
@@ -556,6 +600,7 @@ def default_data() -> dict:
             "adaptive_glow": False,
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
             "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
+            "tile_aspect": "landscape",  # "landscape", "portrait" (2:3 box art), "square"
             "ui_font": "Segoe UI",
             "tile_font": "Default",
             "sound_muted": False,
@@ -565,6 +610,8 @@ def default_data() -> dict:
             "app_booster_enabled": False,
             "booster_relaunch": True,
             "booster_apps": list(DEFAULT_BOOSTER_APPS),
+            "auto_close_storefronts": False,
+            "storefront_clients": list(DEFAULT_STOREFRONT_CLIENTS),
             "global_pre_launch_cmd": "",
             "global_post_exit_cmd": "",
             "start_with_windows": False,
@@ -640,6 +687,8 @@ def make_game_record(
         "pre_launch_cmd": "",
         "post_exit_cmd": "",
         "run_as_admin": False,
+        "cpu_priority": "above_normal",
+        "cpu_affinity": "",
         "variant_label": "",
         "variants": [],
         "cover_path": (cover_path or "").strip(),
@@ -688,6 +737,10 @@ def normalize_data_schema(raw: dict) -> dict:
         or data["settings"].get("win11_backdrop", "off") not in BACKDROP_MODES
     ):
         data["settings"]["win11_backdrop"] = "off"
+    if data["settings"].get("tile_aspect", "landscape") not in TILE_ASPECT_MODES:
+        data["settings"]["tile_aspect"] = "landscape"
+    if not isinstance(data["settings"].get("storefront_clients"), list):
+        data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
 
     for idx, g in enumerate(data["games"]):
         g.setdefault("hidden", False)
@@ -700,6 +753,9 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("pre_launch_cmd", "")
         g.setdefault("post_exit_cmd", "")
         g.setdefault("run_as_admin", False)
+        if g.get("cpu_priority", "above_normal") not in CPU_PRIORITY_FLAGS:
+            g["cpu_priority"] = "above_normal"
+        g.setdefault("cpu_affinity", "")
         g.setdefault("variant_label", "")
         if not isinstance(g.get("variants"), list):
             g["variants"] = []
@@ -1177,18 +1233,26 @@ def build_launch_plan(game: dict, running_ids: set) -> dict:
         return {"action": "already_playing", "reason": "Already playing"}
     if is_game_missing(game):
         return {"action": "missing", "reason": "Game file is missing"}
+    cpu_prio = game.get("cpu_priority", "above_normal")
+    if cpu_prio not in CPU_PRIORITY_FLAGS:
+        cpu_prio = "above_normal"
+    cpu_aff = (game.get("cpu_affinity") or "").strip()
     if game.get("source") == "steam" and game.get("steam_appid"):
         return {
             "action": "steam",
             "uri": f"steam://rungameid/{game['steam_appid']}",
             "exe_path": game.get("exe_path", ""),
             "run_as_admin": False,
+            "cpu_priority": cpu_prio,
+            "cpu_affinity": cpu_aff,
         }
     return {
         "action": "local",
         "exe_path": game["exe_path"],
         "args": (game.get("launch_args") or "").strip(),
         "run_as_admin": bool(game.get("run_as_admin", False)),
+        "cpu_priority": cpu_prio,
+        "cpu_affinity": cpu_aff,
     }
 
 
@@ -1631,6 +1695,437 @@ def boost_restore_apps(saved_apps: list) -> int:
     return restored
 
 
+def parse_storefront_list(raw) -> list:
+    """Parse storefront client process names (allows steam.exe while still blocking OS system processes)."""
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(x) for x in raw]
+    else:
+        tokens = re.split(r"[,;\r\n]+", str(raw or ""))
+    out = []
+    seen = set()
+    for tok in tokens:
+        name = Path(tok.strip().strip('"')).name.lower()
+        if not name:
+            continue
+        if not name.endswith(".exe"):
+            name += ".exe"
+        if name in CORE_PROTECTED_PROCESSES or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
+def close_storefront_clients(client_names: list, steam_dir: Path = None, grace_wait_sec: float = 4.0) -> list:
+    """Politely close running storefront clients after gaming (uses `steam.exe -shutdown` for Steam Cloud safety)."""
+    targets = parse_storefront_list(client_names)
+    if sys.platform != "win32" or not targets:
+        return []
+    running_names = _win32_iter_process_names()
+    running_set = {os.path.basename(n).lower() for n in running_names} if running_names is not None else None
+
+    closed = []
+    for pname in targets:
+        if running_set is not None and pname not in running_set:
+            continue
+        if running_set is None and not is_process_running_by_name(pname):
+            continue
+
+        if pname == "steam.exe":
+            sdir = steam_dir if steam_dir is not None else get_steam_path()
+            steam_exe = (sdir / "steam.exe") if sdir else None
+            if steam_exe and steam_exe.is_file():
+                try:
+                    subprocess.Popen(
+                        [str(steam_exe), "-shutdown"],
+                        cwd=str(sdir),
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    deadline = time.time() + max(1.0, float(grace_wait_sec))
+                    while time.time() < deadline and is_process_running_by_name("steam.exe"):
+                        time.sleep(0.25)
+                except Exception:
+                    pass
+            if is_process_running_by_name("steam.exe"):
+                try:
+                    subprocess.call(
+                        ["taskkill", "/F", "/IM", "steam.exe", "/T"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        timeout=4,
+                    )
+                except Exception:
+                    pass
+            if not is_process_running_by_name("steam.exe"):
+                closed.append("steam.exe")
+            continue
+
+        try:
+            rc = subprocess.call(
+                ["taskkill", "/IM", pname, "/T"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=4,
+            )
+            if rc != 0 or is_process_running_by_name(pname):
+                time.sleep(0.6)
+                if is_process_running_by_name(pname):
+                    subprocess.call(
+                        ["taskkill", "/F", "/IM", pname, "/T"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        timeout=4,
+                    )
+            if not is_process_running_by_name(pname):
+                closed.append(pname)
+        except Exception:
+            continue
+    return closed
+
+
+def parse_cpu_affinity_mask(spec: str, cpu_count: int = None) -> int:
+    """Convert a preset ('', 'all', 'even', 'first_half', 'second_half') or range string ('0-7', '0,2,4')
+    into a valid Win32 processor affinity bitmask. Returns 0 when unrestricted (All Cores) or invalid.
+    """
+    n_cpus = max(1, min(64, int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))))
+    all_mask = (1 << n_cpus) - 1
+    s = (spec or "").strip().lower()
+    if not s or s in ("all", "default", "none"):
+        return 0
+    if s in ("even", "physical", "physical_only", "no_ht"):
+        mask = 0
+        for i in range(0, n_cpus, 2):
+            mask |= (1 << i)
+        return 0 if mask == all_mask else mask
+    if s == "odd":
+        mask = 0
+        for i in range(1, n_cpus, 2):
+            mask |= (1 << i)
+        return mask if mask else 0
+    if s == "first_half":
+        half = max(1, n_cpus // 2)
+        mask = (1 << half) - 1
+        return 0 if mask == all_mask else mask
+    if s == "second_half":
+        half = max(1, n_cpus // 2)
+        mask = all_mask ^ ((1 << half) - 1)
+        return mask if mask else 0
+
+    mask = 0
+    for part in re.split(r"[,;\s]+", s):
+        if not part:
+            continue
+        if "-" in part:
+            bounds = part.split("-", 1)
+            if bounds[0].isdigit() and bounds[1].isdigit():
+                lo, hi = int(bounds[0]), int(bounds[1])
+                if lo > hi:
+                    lo, hi = hi, lo
+                for idx in range(max(0, lo), min(n_cpus - 1, hi) + 1):
+                    mask |= (1 << idx)
+        elif part.isdigit():
+            idx = int(part)
+            if 0 <= idx < n_cpus:
+                mask |= (1 << idx)
+    if mask == 0 or mask == all_mask:
+        return 0
+    return mask
+
+
+def format_cpu_affinity_summary(spec: str, cpu_count: int = None) -> str:
+    n_cpus = max(1, min(64, int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))))
+    mask = parse_cpu_affinity_mask(spec, cpu_count=n_cpus)
+    if mask == 0:
+        return f"All {n_cpus} logical CPUs"
+    cores = [i for i in range(n_cpus) if (mask & (1 << i))]
+    return f"{len(cores)}/{n_cpus} CPUs (mask 0x{mask:X})"
+
+
+def _win32_find_pids_by_name(exe_name: str) -> list:
+    """Return matching Windows PIDs for an exact executable name using CreateToolhelp32Snapshot."""
+    if sys.platform != "win32" or not exe_name:
+        return []
+    target = os.path.basename(exe_name.strip().strip('"')).lower()
+    if not target:
+        return []
+    try:
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32),
+                ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = ctypes.c_int
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32NextW.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return []
+        pids = []
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    if pe.szExeFile and os.path.basename(pe.szExeFile).lower() == target:
+                        pids.append(int(pe.th32ProcessID))
+                    if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+        finally:
+            k32.CloseHandle(snap)
+        return pids
+    except Exception:
+        return []
+
+
+def apply_process_cpu_tuning(pid: int = 0, priority_key: str = "above_normal", affinity_spec: str = "", process_handle=None) -> tuple:
+    """Apply Windows CPU Priority Class and Processor Affinity Mask to a running process handle or PID.
+    Returns (priority_ok, affinity_ok). Safely intersects affinity with GetProcessAffinityMask system mask.
+    """
+    if sys.platform != "win32":
+        return False, False
+    prio_flag = CPU_PRIORITY_FLAGS.get(priority_key, CPU_PRIORITY_FLAGS["above_normal"])
+    want_mask = parse_cpu_affinity_mask(affinity_spec)
+    if not process_handle and not pid:
+        return False, False
+
+    PROCESS_SET_INFORMATION = 0x0200
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.SetPriorityClass.restype = ctypes.c_int
+    k32.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+    k32.GetProcessAffinityMask.restype = ctypes.c_int
+    k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    k32.SetProcessAffinityMask.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+    owned_handle = None
+    hproc = process_handle
+    if not hproc:
+        owned_handle = k32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        hproc = owned_handle
+    if not hproc:
+        return False, False
+
+    prio_ok = False
+    aff_ok = False
+    try:
+        prio_ok = bool(k32.SetPriorityClass(ctypes.c_void_p(int(hproc)), ctypes.c_uint32(prio_flag)))
+        if want_mask > 0:
+            proc_m = ctypes.c_size_t(0)
+            sys_m = ctypes.c_size_t(0)
+            eff_mask = want_mask
+            if k32.GetProcessAffinityMask(ctypes.c_void_p(int(hproc)), ctypes.byref(proc_m), ctypes.byref(sys_m)):
+                if sys_m.value:
+                    eff_mask = want_mask & int(sys_m.value)
+            if eff_mask > 0:
+                aff_ok = bool(k32.SetProcessAffinityMask(ctypes.c_void_p(int(hproc)), ctypes.c_size_t(eff_mask)))
+    except Exception:
+        pass
+    finally:
+        if owned_handle:
+            k32.CloseHandle(ctypes.c_void_p(int(owned_handle)))
+    return prio_ok, aff_ok
+
+
+def parse_steam_loginusers(vdf_text: str) -> list:
+    """Parse Steam config/loginusers.vdf into a sorted list of saved local Steam accounts."""
+    if not vdf_text:
+        return []
+    tokens = re.findall(r'"([^"]*)"|(\{)|(\})', vdf_text)
+    accounts = []
+    depth = 0
+    in_users = False
+    cur_sid = ""
+    cur_rec = None
+    pending_key = None
+
+    for qstr, lbrace, rbrace in tokens:
+        if lbrace:
+            depth += 1
+            if depth == 1 and pending_key and pending_key.lower() == "users":
+                in_users = True
+            elif depth == 2 and in_users and pending_key and pending_key.isdigit():
+                cur_sid = pending_key
+                cur_rec = {
+                    "steamid": cur_sid,
+                    "account_name": "",
+                    "persona_name": "",
+                    "remember_password": False,
+                    "most_recent": False,
+                    "timestamp": 0,
+                }
+            pending_key = None
+        elif rbrace:
+            if depth == 2 and cur_rec is not None:
+                if cur_rec["account_name"]:
+                    if not cur_rec["persona_name"]:
+                        cur_rec["persona_name"] = cur_rec["account_name"]
+                    accounts.append(cur_rec)
+                cur_rec = None
+                cur_sid = ""
+            elif depth == 1:
+                in_users = False
+            depth = max(0, depth - 1)
+            pending_key = None
+        else:
+            if depth == 2 and cur_rec is not None:
+                if pending_key is None:
+                    pending_key = qstr
+                else:
+                    k_low = pending_key.lower()
+                    if k_low == "accountname":
+                        cur_rec["account_name"] = qstr.strip()
+                    elif k_low == "personaname":
+                        cur_rec["persona_name"] = qstr.strip()
+                    elif k_low == "rememberpassword":
+                        cur_rec["remember_password"] = (qstr.strip() == "1")
+                    elif k_low == "mostrecent":
+                        cur_rec["most_recent"] = (qstr.strip() == "1")
+                    elif k_low == "timestamp" and qstr.strip().isdigit():
+                        cur_rec["timestamp"] = int(qstr.strip())
+                    pending_key = None
+            else:
+                pending_key = qstr
+
+    accounts.sort(key=lambda a: (bool(a["most_recent"]), int(a["timestamp"]), a["account_name"].lower()), reverse=True)
+    return accounts
+
+
+def update_steam_loginusers_most_recent(vdf_text: str, target_account: str) -> str:
+    """Update MostRecent flags inside loginusers.vdf so target_account has '1' and all others '0'."""
+    target_low = (target_account or "").strip().lower()
+    if not vdf_text:
+        return vdf_text
+
+    def _rewrite_block(match):
+        block = match.group(0)
+        acc_m = re.search(r'"AccountName"\s+"([^"]*)"', block, flags=re.I)
+        if not acc_m:
+            return block
+        is_target = bool(target_low) and acc_m.group(1).strip().lower() == target_low
+        val = "1" if is_target else "0"
+        if re.search(r'"MostRecent"\s+"[^"]*"', block, flags=re.I):
+            return re.sub(r'("MostRecent"\s+)"[^"]*"', rf'\g<1>"{val}"', block, count=1, flags=re.I)
+        return block
+
+    return re.sub(r'"\d{10,20}"\s*\{[^{}]*\}', _rewrite_block, vdf_text)
+
+
+def get_steam_login_accounts(steam_dir: Path = None) -> list:
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if not sdir:
+        return []
+    vdf = sdir / "config" / "loginusers.vdf"
+    if not vdf.is_file():
+        return []
+    try:
+        return parse_steam_loginusers(vdf.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return []
+
+
+def get_steam_autologin_user() -> str:
+    if winreg is None:
+        return ""
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_READ)
+        val, _ = winreg.QueryValueEx(key, "AutoLoginUser")
+        winreg.CloseKey(key)
+        return str(val or "").strip()
+    except Exception:
+        return ""
+
+
+def set_steam_autologin_user(account_name: str, steam_dir: Path = None) -> bool:
+    r"""Write HKCU\Software\Valve\Steam AutoLoginUser & RememberPassword and update loginusers.vdf."""
+    acc = (account_name or "").strip()
+    reg_ok = False
+    if winreg is not None:
+        try:
+            key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_SET_VALUE)
+            winreg.SetValueEx(key, "AutoLoginUser", 0, winreg.REG_SZ, acc)
+            winreg.SetValueEx(key, "RememberPassword", 0, winreg.REG_DWORD, 1 if acc else 0)
+            winreg.CloseKey(key)
+            reg_ok = True
+        except Exception:
+            reg_ok = False
+
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if sdir:
+        vdf = sdir / "config" / "loginusers.vdf"
+        if vdf.is_file():
+            try:
+                old_txt = vdf.read_text(encoding="utf-8", errors="ignore")
+                new_txt = update_steam_loginusers_most_recent(old_txt, acc)
+                if new_txt != old_txt:
+                    tmp = vdf.with_suffix(".vdf.tmp")
+                    tmp.write_text(new_txt, encoding="utf-8")
+                    os.replace(tmp, vdf)
+            except Exception:
+                pass
+    return reg_ok
+
+
+def switch_steam_account(account_name: str, steam_dir: Path = None, relaunch: bool = True) -> tuple:
+    """Close Steam cleanly, set AutoLoginUser to `account_name`, and restart Steam."""
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if sys.platform != "win32":
+        return False, "Steam account switching is only available on Windows."
+    if not sdir or not (sdir / "steam.exe").is_file():
+        return False, "Steam installation (steam.exe) was not found."
+
+    if is_process_running_by_name("steam.exe"):
+        close_storefront_clients(["steam.exe"], steam_dir=sdir, grace_wait_sec=4.0)
+        for helper in ("steamwebhelper.exe", "gameoverlayui.exe"):
+            if is_process_running_by_name(helper):
+                try:
+                    subprocess.call(
+                        ["taskkill", "/F", "/IM", helper],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        timeout=3,
+                    )
+                except Exception:
+                    pass
+
+    if not set_steam_autologin_user(account_name, steam_dir=sdir):
+        return False, "Failed to update Windows Registry for Steam AutoLoginUser."
+
+    if relaunch:
+        try:
+            subprocess.Popen([str(sdir / "steam.exe")], cwd=str(sdir))
+        except Exception as exc:
+            return False, f"Account updated, but failed to restart Steam: {exc}"
+
+    label = account_name.strip() or "Steam Login Prompt"
+    return True, f"Switched Steam account to {label}"
+
+
 def parse_semver(tag: str) -> tuple:
     """Parse version string like 'v5.4.1' or '5.4' into a 3-tuple of ints."""
     nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))[:3]]
@@ -1971,7 +2466,7 @@ def resolve_windows_lnk(lnk_path: str) -> str:
     return ""
 
 
-def launch_elevated_and_wait(exe_path: str, args_str: str = "") -> bool:
+def launch_elevated_and_wait(exe_path: str, args_str: str = "", cpu_priority: str = "above_normal", cpu_affinity: str = "") -> bool:
     if sys.platform != "win32":
         return False
 
@@ -2006,6 +2501,7 @@ def launch_elevated_and_wait(exe_path: str, args_str: str = "") -> bool:
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
         return False
     if sei.hProcess:
+        apply_process_cpu_tuning(priority_key=cpu_priority, affinity_spec=cpu_affinity, process_handle=sei.hProcess)
         ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, 0xFFFFFFFF)
         ctypes.windll.kernel32.CloseHandle(sei.hProcess)
     return True
@@ -2502,10 +2998,11 @@ def set_windows_game_mode(enable: bool) -> bool:
 _DOMINANT_COLOR_CACHE = {}
 
 
-def compute_tile_dimensions(scale_pct) -> tuple:
-    """Compute (width, height) for FullCoverTile from live density slider (80..125%, supports smooth float easing)."""
+def compute_tile_dimensions(scale_pct, aspect: str = "landscape") -> tuple:
+    """Compute (width, height) for FullCoverTile from live density slider (80..125%) & aspect mode."""
     s = max(80.0, min(125.0, float(scale_pct if scale_pct else 100))) / 100.0
-    return int(round(286 * s)), int(round(266 * s))
+    bw, bh = TILE_ASPECT_BASE_DIMS.get(aspect, TILE_ASPECT_BASE_DIMS["landscape"])
+    return int(round(bw * s)), int(round(bh * s))
 
 
 def extract_dominant_hex_from_rgb_samples(samples) -> str:
@@ -3062,12 +3559,13 @@ if HAS_PYSIDE6:
         pm = QPixmap(path)
         return pm if not pm.isNull() else None
 
-    def get_cached_tile_cover(cover_path: str, is_missing: bool):
-        """Load and pre-scale cover once at max Showcase resolution (384x356) for instant GPU zooming."""
+    def get_cached_tile_cover(cover_path: str, is_missing: bool, aspect: str = "landscape"):
+        """Load and pre-scale cover once at crisp aspect-aware resolution for instant zooming."""
         if not cover_path or not os.path.isfile(cover_path):
             return None
+        asp = aspect if aspect in TILE_ASPECT_MODES else "landscape"
         try:
-            key = (cover_path, os.path.getmtime(cover_path), bool(is_missing))
+            key = (cover_path, os.path.getmtime(cover_path), bool(is_missing), asp)
         except OSError:
             return None
         if key in _TILE_COVER_CACHE:
@@ -3077,8 +3575,13 @@ if HAS_PYSIDE6:
         pm = load_best_pixmap(cover_path)
         if pm is None or pm.isNull():
             return None
+        target_w, target_h = {
+            "landscape": (360, 336),
+            "portrait": (272, 396),
+            "square": (310, 310),
+        }[asp]
         scaled = pm.scaled(
-            320, 298,
+            target_w, target_h,
             Qt.AspectRatioMode.KeepAspectRatioByExpanding,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -3662,7 +4165,7 @@ if HAS_PYSIDE6:
             for item in self._items:
                 sz = item.sizeHint()
                 next_x = x + sz.width() + self._h_space
-                if next_x - self._h_space > eff.right() and line_h > 0:
+                if next_x - self._h_space > eff.right() + 1 and line_h > 0:
                     x = eff.x()
                     y += line_h + self._v_space
                     next_x = x + sz.width() + self._h_space
@@ -3674,6 +4177,13 @@ if HAS_PYSIDE6:
             return y + line_h - rect.y() + m.bottom()
 
     class ModernComboBox(QComboBox):
+        def wheelEvent(self, event):
+            # Prevent accidental setting changes while scrolling Settings / Game Inspector
+            if not self.view().isVisible():
+                event.ignore()
+                return
+            super().wheelEvent(event)
+
         def paintEvent(self, event):
             super().paintEvent(event)
             p = QPainter(self)
@@ -3758,6 +4268,9 @@ if HAS_PYSIDE6:
                 self.update()
 
         def mouseReleaseEvent(self, event):
+            if not self.isEnabled():
+                event.ignore()
+                return
             self._checked = not self._checked
             _SMOOTH_CLOCK.add(self._anim_key, self._step)
             self.toggled.emit(self._checked)
@@ -3775,6 +4288,8 @@ if HAS_PYSIDE6:
         def paintEvent(self, event):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if not self.isEnabled():
+                p.setOpacity(0.42)
             p.setPen(Qt.PenStyle.NoPen)
             c_off = QColor("#2a2a40")
             c_on = QColor(self.accent)
@@ -4336,6 +4851,7 @@ if HAS_PYSIDE6:
             tile_font: str,
             slide_delay_ms: int = 0,
             tile_scale: int = 100,
+            tile_aspect: str = "landscape",
             is_loading_art: bool = False,
             parent=None,
         ):
@@ -4349,9 +4865,10 @@ if HAS_PYSIDE6:
             self.allow_reorder = allow_reorder
             self.glass_blur = int(glass_blur)
             self.tile_font = tile_font
+            self.tile_aspect = tile_aspect if tile_aspect in TILE_ASPECT_MODES else "landscape"
             self.is_loading_art = bool(is_loading_art)
 
-            tw, th = compute_tile_dimensions(tile_scale)
+            tw, th = compute_tile_dimensions(tile_scale, self.tile_aspect)
             self.setFixedSize(tw, th)
             self.setAcceptDrops(allow_reorder)
             self.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
@@ -4361,7 +4878,7 @@ if HAS_PYSIDE6:
             self._anim_key = ("tile", id(self))
             self._press_pos = None
 
-            self.cover_pm = get_cached_tile_cover(game.get("cover_path", ""), is_missing)
+            self.cover_pm = get_cached_tile_cover(game.get("cover_path", ""), is_missing, aspect=self.tile_aspect)
             self.icon_large, self.icon_badge = get_cached_tile_icon(
                 game.get("icon_path", ""),
                 game.get("exe_path", ""),
@@ -4394,21 +4911,37 @@ if HAS_PYSIDE6:
             self.is_selected = val
             self.update()
 
+        def _apply_responsive_chrome(self, tw: int):
+            compact = tw < 205
+            side_m = 10 if compact else 15
+            btn_sz = 22 if compact else 24
+            if hasattr(self, "_main_lay"):
+                self._main_lay.setContentsMargins(side_m, 12 if compact else 13, side_m, 12 if compact else 15)
+            if hasattr(self, "_top_row"):
+                self._top_row.setSpacing(2 if compact else 3)
+            if hasattr(self, "_hover_btns"):
+                for b in self._hover_btns:
+                    b.setFixedSize(btn_sz, btn_sz)
+            if hasattr(self, "title_w"):
+                new_max = max(96, tw - (side_m * 2 + 4))
+                if self.title_w.max_px != new_max:
+                    self.title_w.max_px = new_max
+                    self.title_w._apply_elided()
+
         def set_tile_dimensions(self, tw: int, th: int):
             if self.width() == tw and self.height() == th:
                 return
             self.setFixedSize(tw, th)
-            new_max = max(120, tw - 34)
-            if self.title_w.max_px != new_max:
-                self.title_w.max_px = new_max
-                self.title_w._apply_elided()
+            self._apply_responsive_chrome(tw)
 
         def _build_overlay_controls(self):
             lay = QVBoxLayout(self)
+            self._main_lay = lay
             lay.setContentsMargins(15, 13, 15, 15)
             lay.setSpacing(6)
 
             top_row = QHBoxLayout()
+            self._top_row = top_row
             top_row.setSpacing(3)
             top_row.addStretch()
 
@@ -4509,6 +5042,7 @@ if HAS_PYSIDE6:
                 )
             self.play_bar.setVisible(self.is_running or self.is_missing)
             lay.addWidget(self.play_bar)
+            self._apply_responsive_chrome(self.width())
 
         def enterEvent(self, event):
             self._hovered = True
@@ -4705,20 +5239,29 @@ if HAS_PYSIDE6:
                     QRectF(0.0, 0.0, bw, bh),
                 )
 
-            # 5) Top-left status pill
+            # 5) Top-left status pill (clamped so it never collides with top-right buttons on narrow portrait tiles)
             if (not self._hovered) or (self.width() >= 310):
                 x_cur, y_cur = int(rect.x()) + 10, int(rect.y()) + 10
+                max_pill_x = int(rect.right()) - (36 if self.game.get("favorite") else 12)
+                pills = []
                 if self.is_missing:
-                    x_cur += self._draw_pill(p, x_cur, y_cur, "MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")) + 5
+                    pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")))
                 elif self.is_running:
-                    x_cur += self._draw_pill(p, x_cur, y_cur, "● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")) + 5
+                    pills.append(("● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")))
                 elif self.is_selected:
-                    x_cur += self._draw_pill(p, x_cur, y_cur, "✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")) + 5
+                    pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
                 elif self.game.get("source") == "steam":
-                    x_cur += self._draw_pill(p, x_cur, y_cur, "Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")) + 5
+                    pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
                 v_cnt = len(self.game.get("variants") or [])
                 if v_cnt > 0:
-                    x_cur += self._draw_pill(p, x_cur, y_cur, f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")) + 5
+                    pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
+                p.setFont(self._font_pill)
+                fm_p = p.fontMetrics()
+                for p_txt, p_bg, p_fg in pills:
+                    pw_need = fm_p.horizontalAdvance(p_txt) + 14
+                    if x_cur + pw_need > max_pill_x:
+                        break
+                    x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
 
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)
@@ -5245,6 +5788,45 @@ if HAS_PYSIDE6:
             r_adm.addWidget(self._sw_adm)
             lay.addLayout(r_adm)
 
+            # Per-Game CPU Priority & Core Affinity
+            cb_ss = (
+                "QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 26px 0 10px; font-size: 12px; }"
+                "QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }"
+                "QComboBox QAbstractItemView { background: #171626; color: #e5e7eb; border: 1px solid #2c2a44; selection-background-color: #2c2848; }"
+            )
+            prio_lbl = QLabel("CPU priority")
+            prio_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
+            lay.addWidget(prio_lbl)
+            self._prio_combo = ModernComboBox()
+            self._prio_combo.setFixedHeight(32)
+            self._prio_combo.setStyleSheet(cb_ss)
+            for _pk, _pl in CPU_PRIORITY_LABELS:
+                self._prio_combo.addItem(_pl, _pk)
+            self._prio_combo.currentIndexChanged.connect(self._on_cpu_tuning_changed)
+            lay.addWidget(self._prio_combo)
+
+            aff_lbl = QLabel(f"CPU core affinity  ({os.cpu_count() or 4} logical CPUs)")
+            aff_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
+            lay.addWidget(aff_lbl)
+            self._aff_combo = ModernComboBox()
+            self._aff_combo.setFixedHeight(32)
+            self._aff_combo.setStyleSheet(cb_ss)
+            for _ak, _al in CPU_AFFINITY_PRESETS:
+                self._aff_combo.addItem(_al, _ak)
+            self._aff_combo.currentIndexChanged.connect(self._on_affinity_preset_changed)
+            lay.addWidget(self._aff_combo)
+
+            self._aff_custom_edit = QLineEdit()
+            self._aff_custom_edit.setPlaceholderText("e.g. 0-7 or 0,2,4,6")
+            self._aff_custom_edit.setStyleSheet(edit_ss)
+            self._aff_custom_edit.editingFinished.connect(self._save_args)
+            self._aff_custom_edit.hide()
+            lay.addWidget(self._aff_custom_edit)
+
+            self._aff_hint_lbl = QLabel("")
+            self._aff_hint_lbl.setStyleSheet("color: #8b8ca6; font-size: 10.5px; background: transparent;")
+            lay.addWidget(self._aff_hint_lbl)
+
             # Quick action grid
             grid = QGridLayout()
             grid.setSpacing(6)
@@ -5274,6 +5856,7 @@ if HAS_PYSIDE6:
 
         def open_for_game(self, gid: str):
             self._gid = gid
+            self._scroll.verticalScrollBar().setValue(0)
             self.refresh_content()
             self._open = True
             if self.parentWidget():
@@ -5380,7 +5963,28 @@ if HAS_PYSIDE6:
             self._sw_adm.accent = t["accent"]
             self._sw_adm.setChecked(False if is_steam else bool(g.get("run_as_admin", False)))
             self._sw_adm.setEnabled(not is_steam)
-            self._l_adm.setText("Run as administrator")
+            self._sw_adm.setCursor(Qt.CursorShape.ArrowCursor if is_steam else Qt.CursorShape.PointingHandCursor)
+            self._l_adm.setText("Run as administrator (N/A for Steam)" if is_steam else "Run as administrator")
+
+            cur_prio = g.get("cpu_priority", "above_normal")
+            p_idx = next((i for i, (k, _) in enumerate(CPU_PRIORITY_LABELS) if k == cur_prio), 1)
+            self._prio_combo.blockSignals(True)
+            self._prio_combo.setCurrentIndex(p_idx)
+            self._prio_combo.blockSignals(False)
+
+            cur_aff = (g.get("cpu_affinity") or "").strip()
+            preset_keys = [k for k, _ in CPU_AFFINITY_PRESETS if k != "custom"]
+            self._aff_combo.blockSignals(True)
+            if cur_aff in preset_keys:
+                self._aff_combo.setCurrentIndex(preset_keys.index(cur_aff))
+                self._aff_custom_edit.hide()
+                self._aff_custom_edit.setText("")
+            else:
+                self._aff_combo.setCurrentIndex(len(CPU_AFFINITY_PRESETS) - 1)
+                self._aff_custom_edit.setText(cur_aff)
+                self._aff_custom_edit.show()
+            self._aff_combo.blockSignals(False)
+            self._aff_hint_lbl.setText(f"Active affinity: {format_cpu_affinity_summary(cur_aff)}")
             self._path_lbl.setText(g.get("exe_path") or g.get("install_dir") or "")
 
         def _launch_current(self):
@@ -5415,25 +6019,52 @@ if HAS_PYSIDE6:
                 self._win.unmerge_game(self._gid)
                 self.refresh_content()
 
+        def _current_affinity_spec(self) -> str:
+            key = self._aff_combo.currentData()
+            if key == "custom":
+                return self._aff_custom_edit.text().strip()
+            return str(key or "")
+
+        def _on_affinity_preset_changed(self, idx: int):
+            is_custom = (self._aff_combo.currentData() == "custom")
+            self._aff_custom_edit.setVisible(is_custom)
+            if is_custom:
+                self._aff_custom_edit.setFocus()
+            self._on_cpu_tuning_changed()
+
+        def _on_cpu_tuning_changed(self, _idx=None):
+            if not self._gid:
+                return
+            aff = self._current_affinity_spec()
+            self._aff_hint_lbl.setText(f"Active affinity: {format_cpu_affinity_summary(aff)}")
+            self._save_args()
+
         def _save_args(self):
             if not self._gid:
                 return
             txt = self._args_edit.text().strip()
             pre_txt = self._pre_edit.text().strip()
             post_txt = self._post_edit.text().strip()
+            prio_val = str(self._prio_combo.currentData() or "above_normal")
+            aff_val = self._current_affinity_spec()
+            self._aff_hint_lbl.setText(f"Active affinity: {format_cpu_affinity_summary(aff_val)}")
             for g in self._win.data.get("games", []):
                 if g["id"] == self._gid:
                     changed = (
                         g.get("launch_args", "") != txt
                         or g.get("pre_launch_cmd", "") != pre_txt
                         or g.get("post_exit_cmd", "") != post_txt
+                        or g.get("cpu_priority", "above_normal") != prio_val
+                        or (g.get("cpu_affinity") or "") != aff_val
                     )
                     if changed:
                         g["launch_args"] = txt
                         g["pre_launch_cmd"] = pre_txt
                         g["post_exit_cmd"] = post_txt
+                        g["cpu_priority"] = prio_val
+                        g["cpu_affinity"] = aff_val
                         save_data(self._win.data, self._win.reg_path)
-                        self._win.notify("Saved launch & action settings")
+                        self._win.notify("Saved launch & CPU settings")
                     break
 
         def _on_gpu_toggled(self, val: bool):
@@ -5486,6 +6117,7 @@ if HAS_PYSIDE6:
         update_download_done = Signal(str, str)
         booster_done = Signal(str)
         gpus_detected = Signal(list)
+        steam_switch_done = Signal(bool, str)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -5527,7 +6159,9 @@ if HAS_PYSIDE6:
             self._hero_dom_color = ""
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
-            self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale)
+            self._last_applied_tile_dim = compute_tile_dimensions(
+                self._cur_tile_scale, self.data["settings"].get("tile_aspect", "landscape")
+            )
             self._zoom_save_timer = QTimer(self)
             self._zoom_save_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._zoom_save_timer.setSingleShot(True)
@@ -5576,6 +6210,7 @@ if HAS_PYSIDE6:
             self.update_check_done.connect(self._on_update_check_done)
             self.update_download_done.connect(self._on_update_download_done)
             self.booster_done.connect(lambda msg: self.notify(msg, "#22c55e") if msg else None)
+            self.steam_switch_done.connect(self._on_steam_switch_done)
 
             self._build_ui()
             self._setup_shortcuts()
@@ -6319,6 +6954,7 @@ if HAS_PYSIDE6:
             for ic, txt, cb in (
                 ("plus", "Add game", self.add_game),
                 ("steam", "Steam games", self.import_steam),
+                ("user", "Steam account", self.show_steam_account_switcher),
                 ("folder", "Game folders", self.manage_folders_dialog),
                 ("merge", "Merge duplicates", self.show_merge_duplicates_dialog),
                 ("chart", "Play time", self.show_playtime),
@@ -6442,9 +7078,11 @@ if HAS_PYSIDE6:
             self.density_slider.valueChanged.connect(self._on_tile_scale_changed)
             tb_lay.addWidget(self.density_slider)
 
+            self.btn_aspect = self._icon_button("aspect_landscape", "Switch tile shape: Landscape / Portrait / Square", self.cycle_tile_aspect)
             self.btn_grid = self._icon_button("grid", "Grid view", lambda: self.set_view("grid"))
             self.btn_list = self._icon_button("list", "List view", lambda: self.set_view("list"))
             self.btn_refresh = self._icon_button("refresh", "Refresh & check missing files", self._on_manual_refresh)
+            tb_lay.addWidget(self.btn_aspect)
             tb_lay.addWidget(self.btn_grid)
             tb_lay.addWidget(self.btn_list)
             tb_lay.addWidget(self.btn_refresh)
@@ -6746,6 +7384,14 @@ if HAS_PYSIDE6:
             self.btn_list.setStyleSheet(active_ss if self.current_view == "list" else idle_ss)
             self.btn_list.setIcon(svg_icon("list", t["btn"] if self.current_view == "list" else "#b4b6cc", 16))
             self.btn_refresh.setStyleSheet(idle_ss)
+            if hasattr(self, "btn_aspect"):
+                asp = self.data["settings"].get("tile_aspect", "landscape")
+                if asp not in TILE_ASPECT_MODES:
+                    asp = "landscape"
+                self.btn_aspect.setStyleSheet(idle_ss)
+                self.btn_aspect.setIcon(svg_icon(f"aspect_{asp}", t["btn"] if asp != "landscape" else "#b4b6cc", 16))
+                self.btn_aspect.setToolTip(f"Tile shape: {TILE_ASPECT_LABELS[asp]} (click to cycle)")
+                self.btn_aspect.setVisible(self.current_view == "grid")
 
         def _on_sort_changed(self, idx: int):
             self.data["settings"]["sort_index"] = int(idx)
@@ -6810,6 +7456,25 @@ if HAS_PYSIDE6:
             if nxt != cur:
                 self.density_slider.setValue(nxt)
 
+        def cycle_tile_aspect(self):
+            cur = self.data["settings"].get("tile_aspect", "landscape")
+            idx = TILE_ASPECT_MODES.index(cur) if cur in TILE_ASPECT_MODES else 0
+            nxt = TILE_ASPECT_MODES[(idx + 1) % len(TILE_ASPECT_MODES)]
+            self.set_tile_aspect(nxt)
+
+        def set_tile_aspect(self, mode: str, persist: bool = True):
+            if mode not in TILE_ASPECT_MODES:
+                mode = "landscape"
+            if self.data["settings"].get("tile_aspect") == mode:
+                return
+            self.sfx.play("click")
+            self.data["settings"]["tile_aspect"] = mode
+            if persist:
+                save_data(self.data, self.reg_path)
+            self._update_view_buttons()
+            self.render_games()
+            self.notify(f"Tile layout: {TILE_ASPECT_LABELS[mode]}")
+
         def _on_tile_scale_changed(self, val: int):
             v = max(80, min(125, int(val)))
             self.data["settings"]["tile_scale"] = v
@@ -6817,7 +7482,7 @@ if HAS_PYSIDE6:
             self._target_tile_scale = float(v)
             self._zoom_save_timer.start(350)
             if self.current_view == "grid" and self._tile_widgets and self._flow_wrap is not None:
-                tw, th = compute_tile_dimensions(v)
+                tw, th = compute_tile_dimensions(v, self.data["settings"].get("tile_aspect", "landscape"))
                 if (tw, th) != self._last_applied_tile_dim:
                     self._last_applied_tile_dim = (tw, th)
                     self._flow_wrap.setUpdatesEnabled(False)
@@ -7538,7 +8203,8 @@ if HAS_PYSIDE6:
                 self._flow_layout = flow
                 self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
                 self._target_tile_scale = self._cur_tile_scale
-                self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale)
+                cur_aspect = self.data["settings"].get("tile_aspect", "landscape")
+                self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale, cur_aspect)
                 for idx, g in enumerate(filtered):
                     delay = (1 + min(idx * 24, 240)) if animate_slide else 0
                     gid = g["id"]
@@ -7554,6 +8220,7 @@ if HAS_PYSIDE6:
                         tile_font=tile_font,
                         slide_delay_ms=delay,
                         tile_scale=int(self.data["settings"].get("tile_scale", 80)),
+                        tile_aspect=cur_aspect,
                         is_loading_art=(gid in self._fetching_covers),
                     )
                     self._tile_widgets[gid] = tile
@@ -7984,7 +8651,7 @@ if HAS_PYSIDE6:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
-                        self._restore_power_profile()
+                        self._restore_power_profile_async()
                         self._restore_boosted_apps(async_mode=True)
                     self._update_now_playing_bar()
                     self.render_games()
@@ -7994,7 +8661,9 @@ if HAS_PYSIDE6:
                 if hide_on_play and exe_name and self.tray:
                     self.minimize_to_tray()
                 threading.Thread(
-                    target=self._watch_steam_game, args=(gid, gname, exe_name), daemon=True
+                    target=self._watch_steam_game,
+                    args=(gid, gname, exe_name, plan["cpu_priority"], plan["cpu_affinity"]),
+                    daemon=True,
                 ).start()
                 return
 
@@ -8003,15 +8672,24 @@ if HAS_PYSIDE6:
 
             threading.Thread(
                 target=self._run_local_game,
-                args=(gid, gname, plan["exe_path"], plan["args"], plan["run_as_admin"]),
+                args=(gid, gname, plan["exe_path"], plan["args"], plan["run_as_admin"], plan["cpu_priority"], plan["cpu_affinity"]),
                 daemon=True,
             ).start()
 
-        def _run_local_game(self, gid: str, gname: str, exe_path: str, args_str: str, run_as_admin: bool):
+        def _run_local_game(
+            self,
+            gid: str,
+            gname: str,
+            exe_path: str,
+            args_str: str,
+            run_as_admin: bool,
+            cpu_priority: str = "above_normal",
+            cpu_affinity: str = "",
+        ):
             start = time.time()
             try:
                 if run_as_admin and sys.platform == "win32":
-                    ok = launch_elevated_and_wait(exe_path, args_str)
+                    ok = launch_elevated_and_wait(exe_path, args_str, cpu_priority=cpu_priority, cpu_affinity=cpu_affinity)
                     if not ok:
                         self.game_finished.emit(gid, gname, 0)
                         return
@@ -8020,18 +8698,33 @@ if HAS_PYSIDE6:
                         extra = [_unquote_win_token(tok) for tok in shlex.split(args_str, posix=False)] if args_str else []
                     except ValueError:
                         extra = args_str.split()
+                    prio_flag = CPU_PRIORITY_FLAGS.get(cpu_priority, ABOVE_NORMAL_PRIORITY_CLASS)
                     proc = subprocess.Popen(
                         [exe_path] + extra,
                         cwd=os.path.dirname(exe_path),
-                        creationflags=ABOVE_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0,
+                        creationflags=prio_flag if sys.platform == "win32" else 0,
                     )
+                    if sys.platform == "win32" and (cpu_affinity or cpu_priority != "above_normal"):
+                        apply_process_cpu_tuning(
+                            pid=proc.pid,
+                            priority_key=cpu_priority,
+                            affinity_spec=cpu_affinity,
+                            process_handle=getattr(proc, "_handle", None),
+                        )
                     proc.wait()
             except Exception:
                 self.game_finished.emit(gid, gname, 0)
                 return
             self.game_finished.emit(gid, gname, max(0, int(time.time() - start)))
 
-        def _watch_steam_game(self, gid: str, gname: str, exe_name: str):
+        def _watch_steam_game(
+            self,
+            gid: str,
+            gname: str,
+            exe_name: str,
+            cpu_priority: str = "above_normal",
+            cpu_affinity: str = "",
+        ):
             if not exe_name:
                 time.sleep(3)
                 self.game_finished.emit(gid, gname, 0)
@@ -8045,6 +8738,9 @@ if HAS_PYSIDE6:
             if not started:
                 self.game_finished.emit(gid, gname, 0)
                 return
+            if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
+                for pid in _win32_find_pids_by_name(exe_name):
+                    apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
             t0 = time.time()
             while is_process_running_by_name(exe_name):
                 time.sleep(2)
@@ -8060,6 +8756,7 @@ if HAS_PYSIDE6:
                 self._play_timer.stop()
                 self._restore_power_profile_async()
                 self._restore_boosted_apps(async_mode=True)
+                self._auto_close_storefronts_async()
             self._update_now_playing_bar()
             self.refresh_ui(f"Finished playing {gname}")
             if not self.running_sessions and self.data["settings"].get("hide_on_play", True) and not self._quitting:
@@ -8151,6 +8848,123 @@ if HAS_PYSIDE6:
                 return ""
             cnt = boost_restore_apps(saved)
             return f"  [Re-opened {cnt} app{'s' if cnt != 1 else ''}]" if cnt else ""
+
+        def _auto_close_storefronts_async(self):
+            """Gracefully close storefront clients (with a brief Steam Cloud sync grace period) after last game exits."""
+            s = self.data["settings"]
+            if not s.get("auto_close_storefronts", False) or sys.platform != "win32":
+                return
+            clients = parse_storefront_list(s.get("storefront_clients", DEFAULT_STOREFRONT_CLIENTS))
+            if not clients:
+                return
+
+            def _worker():
+                # Brief grace window so Steam Cloud / launcher sync starts before graceful shutdown
+                time.sleep(2.5)
+                if self.running_sessions or self._quitting:
+                    return
+                closed = close_storefront_clients(clients)
+                if closed:
+                    self.booster_done.emit(f"Closed storefront client(s): {', '.join(closed)}")
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_steam_switch_done(self, ok: bool, msg: str):
+            self.notify(msg, "#22c55e" if ok else "#ea580c")
+
+        def show_steam_account_switcher(self):
+            t = self._cur_theme()
+            accounts = get_steam_login_accounts()
+            active_user = get_steam_autologin_user().lower()
+            dlg = self._dark_dialog("Quick Steam Account Switcher", 520)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            intro = QLabel(
+                "Switch between local Steam accounts remembered on this PC (reads Steam's local <code>loginusers.vdf</code> "
+                "and updates <code>AutoLoginUser</code> — no passwords are stored by GamesBai Launcher)."
+            )
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+
+            def _trigger_switch(acc_name: str):
+                dlg.accept()
+                label = acc_name.strip() or "Steam Login Prompt"
+                self.notify(f"Switching Steam to {label}...")
+                def _worker():
+                    ok, msg = switch_steam_account(acc_name, relaunch=True)
+                    self.steam_switch_done.emit(ok, msg)
+                threading.Thread(target=_worker, daemon=True).start()
+
+            if not accounts:
+                empty_lbl = QLabel(
+                    r"No saved Steam accounts found in <b>Steam\config\loginusers.vdf</b>.<br>"
+                    "Make sure Steam is installed and you have signed in with <i>Remember my password</i> enabled."
+                )
+                empty_lbl.setWordWrap(True)
+                empty_lbl.setStyleSheet("color: #9ea0b8; padding: 14px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
+                lay.addWidget(empty_lbl)
+            else:
+                sc = QScrollArea()
+                sc.setWidgetResizable(True)
+                style_transparent_scroll_area(sc, t["accent"], t["btn"])
+                body = QWidget()
+                body.setStyleSheet("background: transparent;")
+                bl = QVBoxLayout(body)
+                bl.setContentsMargins(0, 0, 4, 0)
+                bl.setSpacing(8)
+                for acc in accounts:
+                    uname = acc["account_name"]
+                    pname = acc["persona_name"] or uname
+                    is_cur = (uname.lower() == active_user) if active_user else bool(acc.get("most_recent"))
+                    rem_ok = bool(acc.get("remember_password"))
+                    ts = acc.get("timestamp")
+                    seen_txt = fmt_last_played(ts) if ts else "Saved locally"
+
+                    card = QFrame()
+                    card.setStyleSheet(
+                        f"QFrame {{ background: {'#18152d' if is_cur else '#0d0c16'}; border: 1px solid {t['accent'] if is_cur else '#26253b'}; border-radius: 10px; }}"
+                    )
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 10, 12, 10)
+                    badge = "  <span style='color:#4ade80; font-size:11px; font-weight:700;'>● ACTIVE</span>" if is_cur else ""
+                    warn = "" if rem_ok else "  •  <span style='color:#fb923c;'>Password not remembered</span>"
+                    info_lbl = QLabel(
+                        f"<b>{html.escape(pname)}</b>{badge}<br>"
+                        f"<span style='color:#9ea0b8; font-size:11.5px;'>@{html.escape(uname)}  •  {html.escape(seen_txt)}{warn}</span>"
+                    )
+                    info_lbl.setWordWrap(True)
+
+                    b_sw = QPushButton("Restart" if is_cur else "Switch")
+                    b_sw.setFixedSize(82, 32)
+                    b_sw.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_sw.setStyleSheet(
+                        f"QPushButton {{ background: {'#232238' if is_cur else t['btn']}; color: {'#e5e7eb' if is_cur else '#0e0b16'}; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; }}"
+                    )
+                    b_sw.clicked.connect(lambda _, u=uname: _trigger_switch(u))
+                    cl.addWidget(info_lbl, 1)
+                    cl.addWidget(b_sw)
+                    bl.addWidget(card)
+                bl.addStretch()
+                sc.setWidget(body)
+                lay.addWidget(sc, 1)
+
+            foot = QHBoxLayout()
+            b_other = QPushButton("Sign into another account")
+            b_other.setFixedHeight(34)
+            b_other.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_other.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 9px; padding: 0 12px; font-size: 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_other.clicked.connect(lambda: _trigger_switch(""))
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(34)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.accept)
+            foot.addWidget(b_other)
+            foot.addStretch()
+            foot.addWidget(b_close)
+            lay.addLayout(foot)
+            dlg.exec()
 
         def _run_pre_launch_actions(self, game: dict):
             g_cmd = (self.data["settings"].get("global_pre_launch_cmd") or "").strip()
@@ -8601,6 +9415,20 @@ if HAS_PYSIDE6:
             blur_row.addWidget(sld_blur, 1)
             lay.addLayout(blur_row)
 
+            # 1b) Tile Aspect Ratio Switcher
+            ta_row = QHBoxLayout()
+            ta_row.addWidget(QLabel("Tile aspect ratio:"))
+            cb_tile_aspect = ModernComboBox()
+            for _ak in TILE_ASPECT_MODES:
+                cb_tile_aspect.addItem(TILE_ASPECT_LABELS[_ak], _ak)
+            cur_ta = s.get("tile_aspect", "landscape")
+            cb_tile_aspect.setCurrentIndex(TILE_ASPECT_MODES.index(cur_ta) if cur_ta in TILE_ASPECT_MODES else 0)
+            cb_tile_aspect.setFixedSize(210, 34)
+            cb_tile_aspect.setStyleSheet("QComboBox { background: #0d0c16; color: #fff; border: 1px solid #2a2842; border-radius: 8px; padding: 0 28px 0 10px; } QComboBox::drop-down { border: none; } QComboBox::down-arrow { image: none; }")
+            ta_row.addStretch()
+            ta_row.addWidget(cb_tile_aspect)
+            lay.addLayout(ta_row)
+
             # 2) Tile Font Picker
             tf_row = QHBoxLayout()
             tf_row.addWidget(QLabel("Tile font:"))
@@ -8804,6 +9632,19 @@ if HAS_PYSIDE6:
             lay.addWidget(QLabel("Apps to close while gaming (comma-separated):"))
             lay.addWidget(ed_booster_apps)
 
+            sf_row = QHBoxLayout()
+            sf_row.addWidget(QLabel("Auto-close storefront clients after game exits:"))
+            sf_row.addStretch()
+            sw_storefronts = ToggleSwitch(bool(s.get("auto_close_storefronts", False)))
+            sw_storefronts.accent = t["accent"]
+            sf_row.addWidget(sw_storefronts)
+            lay.addLayout(sf_row)
+
+            ed_storefronts = QLineEdit(", ".join(s.get("storefront_clients", DEFAULT_STOREFRONT_CLIENTS)))
+            ed_storefronts.setPlaceholderText("steam.exe, epicgameslauncher.exe, galaxyclient.exe, upc.exe")
+            lay.addWidget(QLabel("Storefront clients to close on exit (Steam shuts down gracefully):"))
+            lay.addWidget(ed_storefronts)
+
             browse_s_ss = "QPushButton { background: #1c1b2e; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 8px; font-weight: 700; } QPushButton:hover { background: #292642; }"
             def _pick_script(target_edit):
                 p, _ = QFileDialog.getOpenFileName(
@@ -8975,6 +9816,7 @@ if HAS_PYSIDE6:
 
             def _apply_settings():
                 s["glass_blur"] = int(sld_blur.value())
+                s["tile_aspect"] = str(cb_tile_aspect.currentData() or "landscape")
                 s["tile_font"] = cb_tile_font.currentText()
                 s["ui_font"] = cb_ui_font.currentFont().family()
                 s["accent_override"] = acc_state["accent"]
@@ -8996,6 +9838,8 @@ if HAS_PYSIDE6:
                 s["app_booster_enabled"] = bool(sw_booster._checked)
                 s["booster_relaunch"] = bool(sw_booster_relaunch._checked)
                 s["booster_apps"] = parse_process_list(ed_booster_apps.text())
+                s["auto_close_storefronts"] = bool(sw_storefronts._checked)
+                s["storefront_clients"] = parse_storefront_list(ed_storefronts.text())
                 s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
                 s["global_post_exit_cmd"] = ed_global_post.text().strip()
                 s["auto_check_updates"] = bool(sw_auto_upd._checked)
@@ -9213,7 +10057,8 @@ if HAS_PYSIDE6:
                 f"<b>Windows Game Mode:</b> {gm_txt}<br>"
                 f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
                 f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
-                f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Zoom:</b> {int(self.data['settings'].get('tile_scale', 80))}%<br>"
+                f"<b>Win11 Glass Backdrop:</b> {self.data['settings'].get('win11_backdrop', 'off').capitalize()}  •  <b>Tile Layout:</b> {TILE_ASPECT_LABELS.get(self.data['settings'].get('tile_aspect', 'landscape'), 'Landscape')} @ {int(self.data['settings'].get('tile_scale', 80))}%<br>"
+                f"<b>Auto-Close Storefronts:</b> {'Enabled' if self.data['settings'].get('auto_close_storefronts', False) else 'Off'}  •  <b>Steam Accounts Saved:</b> {len(get_steam_login_accounts())}<br>"
                 f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({GITHUB_REPO}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
                 f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"
                 f"<b>App Booster:</b> {'Enabled' if self.data['settings'].get('app_booster_enabled', False) else 'Off'} ({len(self.data['settings'].get('booster_apps', []))} apps)  •  <b>Merged Titles:</b> {sum(1 for g in self.data['games'] if g.get('variants'))}<br>"
@@ -9241,7 +10086,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.4.0 GamesBai Launcher test suite (30 groups)...")
+    print("Running v5.5.0 GamesBai Launcher test suite (34 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -9767,13 +10612,75 @@ def run_self_tests() -> int:
         assert _MASK_TO_ALPHA_LUT[128] == 0 and _MASK_TO_ALPHA_LUT[255] == 0
         assert bytes([0, 127, 128, 255]).translate(_MASK_TO_ALPHA_LUT) == bytes([255, 255, 0, 0])
 
+        # 31. Quick Steam Account Switcher (loginusers.vdf parser & MostRecent rewriter)
+        sample_login_vdf = """
+        "users"
+        {
+            "76561198000000001"
+            {
+                "AccountName"       "player_one"
+                "PersonaName"       "Player One"
+                "RememberPassword"  "1"
+                "MostRecent"        "0"
+                "Timestamp"         "1700000100"
+            }
+            "76561198000000002"
+            {
+                "AccountName"       "alt_smurf"
+                "PersonaName"       "Alt Account"
+                "RememberPassword"  "1"
+                "MostRecent"        "1"
+                "Timestamp"         "1700000500"
+            }
+        }
+        """
+        accs = parse_steam_loginusers(sample_login_vdf)
+        assert len(accs) == 2
+        assert accs[0]["account_name"] == "alt_smurf" and accs[0]["most_recent"] is True
+        assert accs[1]["account_name"] == "player_one" and accs[1]["remember_password"] is True
+        rewritten_vdf = update_steam_loginusers_most_recent(sample_login_vdf, "player_one")
+        accs2 = parse_steam_loginusers(rewritten_vdf)
+        assert accs2[0]["account_name"] == "player_one" and accs2[0]["most_recent"] is True
+        assert accs2[1]["account_name"] == "alt_smurf" and accs2[1]["most_recent"] is False
+
+        # 32. Tile Aspect Ratio Switcher (landscape, portrait 2:3 box art, square) + schema validation
+        assert compute_tile_dimensions(100, "landscape") == (286, 266)
+        assert compute_tile_dimensions(100, "portrait") == (216, 316)
+        assert compute_tile_dimensions(100, "square") == (246, 246)
+        pw80, ph80 = compute_tile_dimensions(80, "portrait")
+        assert pw80 < ph80 and pw80 == 173 and ph80 == 253
+        bad_asp = normalize_data_schema({"settings": {"tile_aspect": "ultrawide"}})
+        assert bad_asp["settings"]["tile_aspect"] == "landscape"
+
+        # 33. Auto-Close Storefront Clients parser (allows steam.exe while still blocking OS system processes)
+        sf_list = parse_storefront_list("steam, EpicGamesLauncher.exe, explorer.exe, csrss.exe, GamesBaiLauncher.exe, steam.exe")
+        assert sf_list == ["steam.exe", "epicgameslauncher.exe"]
+        assert fresh_d["settings"]["auto_close_storefronts"] is False
+
+        # 34. Per-Game CPU Priority & Core Affinity mask parser + launch plan integration
+        assert parse_cpu_affinity_mask("", cpu_count=16) == 0
+        assert parse_cpu_affinity_mask("all", cpu_count=16) == 0
+        assert parse_cpu_affinity_mask("first_half", cpu_count=8) == 0b00001111
+        assert parse_cpu_affinity_mask("second_half", cpu_count=8) == 0b11110000
+        assert parse_cpu_affinity_mask("even", cpu_count=8) == 0b01010101
+        assert parse_cpu_affinity_mask("0-3,6", cpu_count=8) == 0b01001111
+        assert parse_cpu_affinity_mask("0-7", cpu_count=8) == 0  # All cores -> unrestricted (0)
+        assert "4/8 CPUs" in format_cpu_affinity_summary("first_half", cpu_count=8)
+        cpu_exe = tmp_dir / "cpu_test.exe"
+        cpu_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        g_cpu = make_game_record("Tuning Test", str(cpu_exe), "local")
+        g_cpu["cpu_priority"] = "high"
+        g_cpu["cpu_affinity"] = "first_half"
+        lp_cpu = build_launch_plan(g_cpu, set())
+        assert lp_cpu["cpu_priority"] == "high" and lp_cpu["cpu_affinity"] == "first_half"
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 30 v5.4.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 34 v5.5.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
