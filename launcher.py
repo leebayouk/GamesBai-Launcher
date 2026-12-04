@@ -3130,7 +3130,7 @@ def find_riot_client_exe(hint_exe_path: str = "", programdata_dir: Path = None, 
     # 2) Relative to hint_exe_path (walk up parents looking for sibling "Riot Client\RiotClientServices.exe")
     if hint_exe_path:
         try:
-            cur = Path(hint_exe_path).resolve().parent
+            cur = Path(os.path.abspath(hint_exe_path)).parent
             for _ in range(6):
                 _push(cur / "RiotClientServices.exe")
                 _push(cur / "Riot Client" / "RiotClientServices.exe")
@@ -3190,7 +3190,7 @@ def find_valorant_install_dir(hint_exe_path: str = "", programdata_dir: Path = N
     """Resolve VALORANT's live installation directory (e.g. C:\\Riot Games\\VALORANT\\live)."""
     if hint_exe_path:
         try:
-            p = Path(hint_exe_path).resolve()
+            p = Path(os.path.abspath(hint_exe_path))
             low_name = p.name.lower()
             if low_name == "valorant.exe":
                 return str(p.parent)
@@ -4206,7 +4206,7 @@ def _is_safe_game_install_dir(folder_path: str) -> bool:
     if p.parent == p:
         return False  # Drive root like C:\ or /
     nk = norm_path_key(str(p)).rstrip("/")
-    home_k = norm_path_key(str(Path.home())).rstrip("/")
+    home_k = norm_path_key(str(Path.home().resolve())).rstrip("/")
     unsafe = {
         home_k,
         f"{home_k}/desktop",
@@ -14250,8 +14250,8 @@ def run_self_tests() -> int:
         assert "--launch-patchline=live" in val_rec["launch_args"]
         assert val_rec["watch_exe"] == VALORANT_WATCH_EXE
         assert val_rec["riot_product"] == "valorant"
-        assert norm_path_key(val_rec["icon_path"]) == norm_path_key(str(val_exe))
-        assert norm_path_key(val_rec["install_dir"]) == norm_path_key(str(val_live))
+        assert norm_path_key(val_rec["icon_path"]) == norm_path_key(str(val_exe)), f"{val_rec['icon_path']!r} != {str(val_exe)!r}"
+        assert norm_path_key(val_rec["install_dir"]) == norm_path_key(str(val_live)), f"{val_rec['install_dir']!r} != {str(val_live)!r}"
 
         # Pre-existing legacy VALORANT.exe entry still auto-redirects inside build_launch_plan()
         legacy_val = make_game_record("Valorant", str(val_exe), "local")
@@ -14332,7 +14332,7 @@ def run_self_tests() -> int:
         assert {"VALORANT", "StarBlaster", "Hades"}.issubset(desk_names), f"Unexpected desktop scan: {desk_names}"
         val_desk = next(g for g in desk_found if g["name"] == "VALORANT")
         assert val_desk["watch_exe"] == VALORANT_WATCH_EXE
-        assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe))
+        assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe)), f"{val_desk['icon_path']!r} != {str(val_exe)!r}"
 
     if winreg is not None:
         try:
