@@ -1,4 +1,4 @@
-# GamesBai Launcher (v5.3.2 — Ultra-Light 60+ FPS)
+# GamesBai Launcher (v5.3.4 — Ultra-Light 60+ FPS)
 
 A fast, ultra-low-resource Windows desktop game launcher built with **Python** and **PySide6**, designed for **0% idle CPU**, minimal RAM, and instant responsiveness—while keeping full library management, Steam & local folder import, SteamGridDB auto-artwork, Windows Game Mode & power-plan automation, and playtime tracking.
 
@@ -41,4 +41,4 @@ python launcher.py
 
 ## Automated GitHub Releases
 
-Pushing a version tag (`git tag v5.3.2 && git push origin v5.3.2`) automatically runs `.github/workflows/release.yml` on `windows-latest` to test all 22 suites, compile `GamesBaiLauncher.exe`, package `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the GitHub Release.
+Pushing a version tag (`git tag v5.3.4 && git push origin v5.3.4`) automatically runs `.github/workflows/release.yml` on `windows-latest` to test all 22 suites, compile `GamesBaiLauncher.exe`, package `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the GitHub Release.

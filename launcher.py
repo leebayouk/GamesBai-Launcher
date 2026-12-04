@@ -33,7 +33,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "5.3.2"
+APP_VERSION = "5.3.4"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -2321,7 +2321,7 @@ if HAS_PYSIDE6:
             self._fade_out = 0.0
             self._ready_to_finish = False
             self._finish_emitted = False
-            self._min_duration = 1.15
+            self._min_duration = 1.72
             self._shockwaves = []
             self._fired_entry_wave = False
             self._fired_ready_wave = False
@@ -2386,11 +2386,11 @@ if HAS_PYSIDE6:
             self._last_ts = now
             self._elapsed = now - self._start_ts
 
-            self._display_progress = exp_damp(self._display_progress, self._target_progress, 9.5, dt)
+            self._display_progress = exp_damp(self._display_progress, self._target_progress, 7.5, dt)
             if self._target_progress >= 99.5 and self._display_progress > 99.0:
                 self._display_progress = 100.0
 
-            if not self._fired_entry_wave and self._elapsed >= 0.12:
+            if not self._fired_entry_wave and self._elapsed >= 0.14:
                 self._fired_entry_wave = True
                 self._emit_wave(self.accent, 185.0)
                 self._emit_wave("#2dd4bf", 140.0)
@@ -2413,7 +2413,7 @@ if HAS_PYSIDE6:
                     self._closing = True
 
             if self._closing:
-                self._fade_out += dt * 4.5
+                self._fade_out += dt * 3.6
                 if self._fade_out >= 1.0:
                     self._timer.stop()
                     self.hide()
@@ -2433,12 +2433,12 @@ if HAS_PYSIDE6:
 
             w, h = float(self.width()), float(self.height())
             el = self._elapsed
-            enter_alpha = ease_out_cubic(min(1.0, el / 0.24))
+            enter_alpha = ease_out_cubic(min(1.0, el / 0.28))
             exit_alpha = 1.0 - ease_out_cubic(min(1.0, self._fade_out))
             master_alpha = max(0.0, min(1.0, enter_alpha * exit_alpha))
             p.setOpacity(master_alpha)
 
-            card_scale = 0.94 + 0.06 * ease_out_cubic(min(1.0, el / 0.30))
+            card_scale = 0.94 + 0.06 * ease_out_cubic(min(1.0, el / 0.34))
             if self._closing:
                 card_scale += 0.03 * ease_out_cubic(min(1.0, self._fade_out))
             p.translate(w / 2.0, h / 2.0)
@@ -2474,7 +2474,7 @@ if HAS_PYSIDE6:
                 p.drawEllipse(QPointF(cx, cy), sw["r"], sw["r"])
 
             # Orbital rings + elastic logo badge
-            logo_t = ease_out_back(min(1.0, max(0.0, (el - 0.03) / 0.42)))
+            logo_t = ease_out_back(min(1.0, max(0.0, (el - 0.04) / 0.46)))
             p.save()
             p.translate(cx, cy)
             p.scale(max(0.01, logo_t), max(0.01, logo_t))
@@ -2505,8 +2505,8 @@ if HAS_PYSIDE6:
             p.restore()
 
             # Clean Brand Title Reveal ("GamesBai Launcher")
-            title_t = ease_out_cubic(min(1.0, max(0.0, (el - 0.14) / 0.36)))
-            div_t = ease_out_cubic(min(1.0, max(0.0, (el - 0.22) / 0.34)))
+            title_t = ease_out_cubic(min(1.0, max(0.0, (el - 0.18) / 0.40)))
+            div_t = ease_out_cubic(min(1.0, max(0.0, (el - 0.28) / 0.38)))
 
             p.save()
             p.setOpacity(master_alpha * title_t)
@@ -7443,7 +7443,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v5.3.2 GamesBai Launcher Ultra-Light 60+ FPS + Sound test suite (22 groups)...")
+    print("Running v5.3.4 GamesBai Launcher Ultra-Light 60+ FPS + Sound test suite (22 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -7777,7 +7777,7 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 22 v5.3.2 ULTRA-LIGHT 60+ FPS AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 22 v5.3.4 ULTRA-LIGHT 60+ FPS AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
@@ -7828,8 +7828,8 @@ def main():
     if splash:
         win.sfx.play("intro")
         splash.set_progress(62)
-        splash.schedule_stage(260, 88)
-        splash.schedule_finish(540)
+        splash.schedule_stage(480, 88)
+        splash.schedule_finish(1050)
         splash.intro_finished.connect(win.reveal_animated)
     elif start_hidden and win.tray:
         win.hide()
