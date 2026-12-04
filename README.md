@@ -1,4 +1,4 @@
-# GamesBai Launcher (v5.3.4 — Ultra-Light 60+ FPS)
+# GamesBai Launcher (v5.3.4 — Ultra-Light)
 
 A fast, ultra-low-resource Windows desktop game launcher built with **Python** and **PySide6**, designed for **0% idle CPU**, minimal RAM, and instant responsiveness—while keeping full library management, Steam & local folder import, SteamGridDB auto-artwork, Windows Game Mode & power-plan automation, and playtime tracking.
 
