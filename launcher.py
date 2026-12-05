@@ -18185,9 +18185,10 @@ def run_self_tests() -> int:
                 assert _cls.type is not None, f"Bare except at line {_cls.lineno}"
 
         # 93. _enable_win32_privilege uses use_last_error=True + ctypes.get_last_error() (no clobbered GetLastError)
-        assert 'ctypes.WinDLL("advapi32", use_last_error=True)' in _src_full
-        assert "ctypes.get_last_error()" in _src_full
-        assert "k32.GetLastError" not in _src_full
+        _src_prod = _src_full.split("def run_self_tests(", 1)[0]
+        assert 'ctypes.WinDLL("advapi32", use_last_error=True)' in _src_prod
+        assert "ctypes.get_last_error()" in _src_prod
+        assert "GetLastError" not in _src_prod
 
         # 94. XboxControllerPoller declares explicit 64-bit ctypes argtypes/restype on XInput
         assert "XInputGetState.argtypes" in _src_full and "XInputGetState.restype" in _src_full

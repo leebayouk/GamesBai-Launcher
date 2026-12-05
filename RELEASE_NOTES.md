@@ -1,15 +1,14 @@
-### What's New in v6.5.0
+### What's New in v6.5.1
 
-* **64-Bit Windows Native API Hardening**
-  - Added explicit `argtypes` and `restype` signatures across all 64-bit Win32 `ctypes` calls (`GetDC`, `ReleaseDC`, `GetCurrentProcess`, `SetProcessWorkingSetSize`, `DwmSetWindowAttribute`, `ShellExecuteW`, `ShellExecuteExW`, `WaitForSingleObject`, `CloseHandle`, `DeleteObject`, `GetObjectW`, `GetDIBits`, `DestroyIcon`, and `IsUserAnAdmin`) to prevent 32-bit handle truncation and GDI handle leaks on 64-bit Windows.
-* **VALORANT & Multi-Game Wrapper Graphics Fix**
-  - Added `resolve_graphics_target_exe()` so **Game Inspector** toggles (High-Performance GPU, Win11 Auto HDR, Optimizations for Windowed Games) and auto-launch GPU rules always target `VALORANT-Win64-Shipping.exe` instead of `RiotClientServices.exe`.
-* **Smarter Steam & Manual FPS HUD Lifecycle**
-  - Persists auto-detected Steam `.exe` paths immediately and resyncs FPS HUD process targets on launch.
-  - Auto-releases manually pinned (`Ctrl+Alt+F`) FPS overlays once an untracked external game exits so background polling drops cleanly to 0% idle CPU.
-* **Qt6 Raster & Zero-Rebuild List View Optimizations**
-  - Upgraded `to_grayscale()` and high-DPI `.exe` icon extraction to `QImage.Format.Format_ARGB32_Premultiplied` for faster Qt6 Raster blitting.
-  - Cached `FullCoverTile` rounded clip paths and bottom gradients across hover animation frames.
-  - Added in-place `GameListRow.set_selected()` and auto-scroll so **List View** keyboard, Xbox controller, and `Ctrl+Click` / `Shift+Click` selection perform zero DOM rebuilds.
-* **Clean Teardown & 92-Group Automated Test Suite**
-  - Unified `closeEvent()` and `quit_app()` into an idempotent `_cleanup_before_exit()` routine that deterministically closes the native FPS HUD HWND, removed 9 dead unused symbols, and expanded `--self-test` to **92 automated test groups**.
+* **Win32 Privilege & XInput 64-Bit Reliability Fixes**
+  - Migrated `_enable_win32_privilege()` to `ctypes.WinDLL("advapi32", use_last_error=True)` with `ctypes.set_last_error(0)` / `ctypes.get_last_error()` so Windows thread-local `LastError` cannot be clobbered between FFI calls during Standby RAM privilege checks.
+  - Declared explicit 64-bit `argtypes` and `restype` signatures on `XboxControllerPoller` (`XInputGetState` and `XInputGetBatteryInformation`).
+* **Watch-Process "Stop Tracking" & Background Thread Safety**
+  - Guarded `terminate_wrapper_pid_gracefully()` on both standard and elevated `use_watch` launch paths so clicking **Stop Tracking** clears `PLAYING` status without ever closing the user's open game launcher.
+  - Replaced blocking `proc.wait()` calls in `_run_local_game()` with interruptible poll loops so watcher threads exit immediately on **Stop Tracking** or app quit.
+* **Settings FPS HUD Preview & Manual Pin Preservation**
+  - Fixed hiding or closing Settings FPS Preview from wiping out an active in-game FPS HUD session; preview now ends cleanly via `_end_preview()` and restores saved config without clobbering active manual `Ctrl+Alt+F` pins.
+* **Shortcut, Relocation, Selection & Diagnostics Fixes**
+  - Added shared `resolve_steam_acf_details()` and `apply_riot_shortcut_metadata()` helpers so drag-and-drop and **Add Game** `.url`/`.lnk` shortcuts resolve Steam install paths/executables and Riot product watch binaries consistently with Desktop auto-detect.
+  - Fixed `relocate_game_exe()` to preserve VALORANT/Riot routing, apply GPU preferences via `resolve_graphics_target_exe()`, reset stale install sizes, and refresh icon caches.
+  - Cleared stale multi-select highlight borders when right-clicking an unselected game, cached `is_win32_etw_permitted()` to prevent UI-thread stalls, fixed VALORANT GPU rule counting and `Ctrl+Alt+F` hotkey status in **Diagnose**, and expanded `--self-test` to **98 automated test groups**.
