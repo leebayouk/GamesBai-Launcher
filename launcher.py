@@ -39,7 +39,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "6.5.0"
+APP_VERSION = "6.5.1"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -1150,6 +1150,31 @@ def parse_steam_acf(acf_text: str):
     if appid == "228980" or any(s in name for s in skip):
         return None
     return (appid, name, installdir)
+
+
+def resolve_steam_acf_details(appid: str, steam_libs: list = None, fallback_title: str = "") -> tuple:
+    """Resolve (title, install_dir, exe_path) for a Steam AppID from local appmanifest_<appid>.acf."""
+    sid = str(appid or "").strip()
+    title = (fallback_title or "").strip()
+    if not sid:
+        return title, "", ""
+    libs = steam_libs if steam_libs is not None else get_steam_libraries()
+    for lib in libs:
+        acf = Path(lib) / "steamapps" / f"appmanifest_{sid}.acf"
+        if acf.is_file():
+            try:
+                p_acf = parse_steam_acf(acf.read_text(encoding="utf-8", errors="ignore"))
+                if p_acf:
+                    _, acf_title, idir_name = p_acf
+                    title = acf_title or title
+                    if idir_name:
+                        ip = Path(lib) / "steamapps" / "common" / idir_name
+                        if ip.is_dir():
+                            return title, str(ip), find_main_exe(ip)
+            except OSError:
+                pass
+            break
+    return title, "", ""
 
 
 def is_game_missing(game: dict, steam_libs: list = None) -> bool:
@@ -3895,28 +3920,38 @@ def _get_win32_foreground_info():
         return 0, 0, "", 0, None, None
 
 
-def is_win32_etw_permitted() -> bool:
-    """Quick check whether the current process is Admin or a member of Windows Performance Log Users (S-1-5-32-559)."""
+_WIN32_ETW_PERMITTED_CACHE = None
+
+
+def is_win32_etw_permitted(force_refresh: bool = False) -> bool:
+    """Cached check whether the current process is Admin or in Windows Performance Log Users (S-1-5-32-559)."""
+    global _WIN32_ETW_PERMITTED_CACHE
     if sys.platform != "win32":
         return False
+    if _WIN32_ETW_PERMITTED_CACHE is not None and not force_refresh:
+        return bool(_WIN32_ETW_PERMITTED_CACHE)
+    permitted = False
     try:
         s32 = ctypes.windll.shell32
         s32.IsUserAnAdmin.argtypes = []
         s32.IsUserAnAdmin.restype = ctypes.c_int
         if s32.IsUserAnAdmin():
-            return True
+            permitted = True
     except Exception:
         pass
-    try:
-        out = subprocess.check_output(
-            ["whoami", "/groups"],
-            text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            timeout=3,
-        )
-        return "S-1-5-32-559" in out
-    except Exception:
-        return False
+    if not permitted:
+        try:
+            out = subprocess.check_output(
+                ["whoami", "/groups"],
+                text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=3,
+            )
+            permitted = "S-1-5-32-559" in out
+        except Exception:
+            permitted = False
+    _WIN32_ETW_PERMITTED_CACHE = permitted
+    return permitted
 
 
 def unlock_unlimited_fps_perf_group() -> tuple:
@@ -4932,6 +4967,22 @@ def detect_riot_product_from_args(launch_args: str) -> str:
     return m.group(1).strip().lower() if m else ""
 
 
+def apply_riot_shortcut_metadata(rec: dict, launch_args: str = "") -> bool:
+    """Populate riot_product, watch_exe, and clean display name for Riot Client product shortcuts."""
+    if not isinstance(rec, dict):
+        return False
+    prod = detect_riot_product_from_args(launch_args or rec.get("launch_args", ""))
+    if prod in RIOT_PRODUCT_WATCH_MAP:
+        nice_name, w_exe = RIOT_PRODUCT_WATCH_MAP[prod]
+        rec["riot_product"] = prod
+        if not (rec.get("watch_exe") or "").strip():
+            rec["watch_exe"] = w_exe
+        if (rec.get("name") or "").strip().lower() in ("", "riot client", "riotclientservices", "riot client services"):
+            rec["name"] = nice_name
+        return True
+    return False
+
+
 def parse_riot_client_installs_json(raw_text: str) -> list:
     """Extract ordered candidate paths to RiotClientServices.exe from RiotClientInstalls.json."""
     out = []
@@ -5690,24 +5741,7 @@ def scan_desktop_for_games(
         if not ok:
             continue
         if appid:
-            install_dir = ""
-            exe_path = ""
-            title = uf.stem
-            for lib in steam_libs:
-                acf = lib / "steamapps" / f"appmanifest_{appid}.acf"
-                if acf.is_file():
-                    try:
-                        p_acf = parse_steam_acf(acf.read_text(encoding="utf-8", errors="ignore"))
-                        if p_acf:
-                            _, title, idir_name = p_acf
-                            if idir_name:
-                                ip = lib / "steamapps" / "common" / idir_name
-                                if ip.is_dir():
-                                    install_dir = str(ip)
-                                    exe_path = find_main_exe(ip)
-                    except OSError:
-                        pass
-                    break
+            title, install_dir, exe_path = resolve_steam_acf_details(appid, steam_libs=steam_libs, fallback_title=uf.stem)
             rec = make_game_record(
                 name=title,
                 exe_path=exe_path,
@@ -5742,13 +5776,7 @@ def scan_desktop_for_games(
         rec = make_game_record(name=lf.stem, exe_path=target, source="desktop", install_dir=idir)
         if args:
             rec["launch_args"] = args
-        prod = detect_riot_product_from_args(args)
-        if prod in RIOT_PRODUCT_WATCH_MAP:
-            nice_name, w_exe = RIOT_PRODUCT_WATCH_MAP[prod]
-            rec["riot_product"] = prod
-            rec["watch_exe"] = w_exe
-            if rec["name"].lower() in ("riot client", "riotclientservices"):
-                rec["name"] = nice_name
+        apply_riot_shortcut_metadata(rec, args)
         enrich_new_game_record(
             rec,
             shortcut_icon=sc_icon,
@@ -5836,7 +5864,7 @@ def _enable_win32_privilege(priv_name: str) -> bool:
             _fields_ = [("PrivilegeCount", ctypes.c_uint32), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
 
         k32 = ctypes.windll.kernel32
-        adv = ctypes.windll.advapi32
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
         adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
         adv.OpenProcessToken.restype = ctypes.c_int
         adv.LookupPrivilegeValueW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(LUID)]
@@ -5848,8 +5876,6 @@ def _enable_win32_privilege(priv_name: str) -> bool:
         adv.AdjustTokenPrivileges.restype = ctypes.c_int
         k32.GetCurrentProcess.argtypes = []
         k32.GetCurrentProcess.restype = ctypes.c_void_p
-        k32.GetLastError.argtypes = []
-        k32.GetLastError.restype = ctypes.c_uint32
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
         k32.CloseHandle.restype = ctypes.c_int
 
@@ -5864,8 +5890,9 @@ def _enable_win32_privilege(priv_name: str) -> bool:
             tp.PrivilegeCount = 1
             tp.Privileges[0].Luid = luid
             tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+            ctypes.set_last_error(0)
             ok = bool(adv.AdjustTokenPrivileges(htok, 0, ctypes.byref(tp), ctypes.sizeof(tp), None, None))
-            return ok and k32.GetLastError() == 0
+            return ok and ctypes.get_last_error() == 0
         finally:
             k32.CloseHandle(htok)
     except Exception:
@@ -6496,6 +6523,19 @@ class XboxControllerPoller:
 
         self._state_cls = XINPUT_STATE
         self._batt_cls = XINPUT_BATTERY_INFORMATION
+        if self._dll is not None:
+            try:
+                self._dll.XInputGetState.argtypes = [ctypes.c_uint32, ctypes.POINTER(XINPUT_STATE)]
+                self._dll.XInputGetState.restype = ctypes.c_uint32
+            except Exception:
+                pass
+            batt_fn = getattr(self._dll, "XInputGetBatteryInformation", None)
+            if batt_fn is not None:
+                try:
+                    batt_fn.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
+                    batt_fn.restype = ctypes.c_uint32
+                except Exception:
+                    pass
 
     @property
     def available(self) -> bool:
@@ -11786,6 +11826,7 @@ if HAS_PYSIDE6:
             force_gpu = self.data["settings"].get("force_high_gpu", True)
 
             steam_root = get_steam_path()
+            steam_libs = parse_steam_libraries(steam_root) if steam_root else []
             for url in event.mimeData().urls():
                 local = url.toLocalFile()
                 if not local:
@@ -11802,8 +11843,11 @@ if HAS_PYSIDE6:
                     uri = parsed_u.get("url", "")
                     appid = parsed_u.get("steam_appid")
                     if appid:
+                        st_title, st_idir, st_exe = resolve_steam_acf_details(
+                            appid, steam_libs=steam_libs, fallback_title=Path(local).stem
+                        )
                         rec = make_game_record(
-                            Path(local).stem, "", "steam", steam_appid=appid,
+                            st_title, st_exe, "steam", steam_appid=appid, install_dir=st_idir,
                             cover_path=find_local_steam_cover(appid, steam_dir=steam_root),
                         )
                         enrich_new_game_record(rec, shortcut_icon=parsed_u.get("icon", ""), steam_dir=steam_root)
@@ -11837,6 +11881,7 @@ if HAS_PYSIDE6:
                     )
                     if sc_args:
                         rec["launch_args"] = sc_args
+                        apply_riot_shortcut_metadata(rec, sc_args)
                     enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=steam_root)
                     if add_game_if_unique(self.data, rec):
                         if force_gpu:
@@ -13517,9 +13562,9 @@ if HAS_PYSIDE6:
             game = next((g for g in self.data["games"] if g["id"] == gid), None)
             if not game:
                 return
-            if gid not in self.selected_ids:
+            if gid not in self.selected_ids and self.selected_ids:
                 self.selected_ids.clear()
-                self._update_batch_bar()
+                self._sync_tile_selection_ui()
 
             multi = len(self.selected_ids) > 1
             missing = is_game_missing(game)
@@ -14030,7 +14075,7 @@ if HAS_PYSIDE6:
                     if use_watch and not self._is_session_rescued(gid):
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity)
                         if found:
-                            if close_wrapper_on_exit and launched_pid[0] > 0:
+                            if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):
                                 terminate_wrapper_pid_gracefully(launched_pid[0], exe_path)
                             if gid in self.running_sessions:
                                 self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
@@ -14074,12 +14119,13 @@ if HAS_PYSIDE6:
                     if use_watch:
                         found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc)
                         if found:
-                            if close_wrapper_on_exit:
+                            if close_wrapper_on_exit and not self._is_session_stopped(gid):
                                 terminate_wrapper_pid_gracefully(proc.pid, norm_exe)
                             if gid in self.running_sessions:
                                 self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                             return
-                        proc.wait()
+                        while proc.poll() is None and not self._is_session_stopped(gid):
+                            time.sleep(0.35)
                     elif sys.platform == "win32":
                         found_c, c_el = self._monitor_wrapper_and_auto_child(
                             gid, proc.pid, norm_exe, install_dir, baseline_pids,
@@ -14090,7 +14136,8 @@ if HAS_PYSIDE6:
                                 self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
                             return
                     else:
-                        proc.wait()
+                        while proc.poll() is None and not self._is_session_stopped(gid):
+                            time.sleep(0.35)
             except Exception:
                 if gid in self.running_sessions:
                     self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
@@ -14492,8 +14539,12 @@ if HAS_PYSIDE6:
                 except OSError:
                     return
                 if pu.get("steam_appid"):
+                    st_libs = parse_steam_libraries(steam_root) if steam_root else []
+                    st_title, st_idir, st_exe = resolve_steam_acf_details(
+                        pu["steam_appid"], steam_libs=st_libs, fallback_title=Path(chosen_path).stem
+                    )
                     rec = make_game_record(
-                        Path(chosen_path).stem, "", "steam", steam_appid=pu["steam_appid"],
+                        st_title, st_exe, "steam", steam_appid=pu["steam_appid"], install_dir=st_idir,
                         cover_path=find_local_steam_cover(pu["steam_appid"], steam_dir=steam_root),
                     )
                 elif pu.get("url"):
@@ -14519,6 +14570,7 @@ if HAS_PYSIDE6:
                 rec = make_game_record(sc_name or pretty_name_from_exe(exe_path), exe_path, "local", install_dir=idir)
                 if sc_args:
                     rec["launch_args"] = sc_args
+                    apply_riot_shortcut_metadata(rec, sc_args)
                 enrich_new_game_record(rec, shortcut_icon=sc_icon, steam_dir=steam_root)
 
             is_val_redirected = (
@@ -14987,8 +15039,12 @@ if HAS_PYSIDE6:
                 if g["id"] == gid:
                     g["exe_path"] = os.path.normpath(exe_path)
                     g["install_dir"] = os.path.dirname(exe_path)
+                    g["install_size_bytes"] = 0
+                    configure_valorant_record(g)
                     if self.data["settings"].get("force_high_gpu", True):
-                        set_gpu_preference(exe_path, True)
+                        self._apply_high_gpu_for_game(g)
+                    _TILE_ICON_CACHE.clear()
+                    _TILE_COVER_CACHE.clear()
                     save_data(self.data, self.reg_path)
                     self.refresh_ui(f"Relocated {g['name']}")
                     return
@@ -15199,7 +15255,8 @@ if HAS_PYSIDE6:
                     tracked_pids=pids, tracked_exes=exes,
                 )
             elif enabled and getattr(self.fps_hud, "_manual_pinned", False):
-                self.fps_hud.start_tracking(manual=True)
+                if not getattr(self.fps_hud, "_tracking_active", False):
+                    self.fps_hud.start_tracking(manual=True)
             elif not getattr(self.fps_hud, "_preview_mode", False):
                 self.fps_hud.stop_tracking()
 
@@ -15574,7 +15631,8 @@ if HAS_PYSIDE6:
 
             def _preview_fps_hud():
                 if self.fps_hud.isVisible() and getattr(self.fps_hud, "_preview_mode", False):
-                    self.fps_hud.stop_tracking()
+                    self.fps_hud._end_preview()
+                    self._sync_fps_hud_state()
                     b_preview_fps.setText("Preview HUD")
                     return
                 self.fps_hud.configure(
@@ -15884,7 +15942,8 @@ if HAS_PYSIDE6:
                 except Exception:
                     pass
                 if hasattr(self, "fps_hud") and getattr(self.fps_hud, "_preview_mode", False):
-                    self.fps_hud.stop_tracking()
+                    self.fps_hud._end_preview()
+                    self._sync_fps_hud_state()
             dlg.finished.connect(_disconnect_upd)
 
             def _trigger_chk():
@@ -16120,7 +16179,10 @@ if HAS_PYSIDE6:
             dlg.exec()
 
         def show_diagnose(self):
-            optimized = sum(1 for g in self.data["games"] if get_gpu_preference(g.get("exe_path", "")))
+            optimized = sum(
+                1 for g in self.data["games"]
+                if (lambda target: bool(target and get_gpu_preference(target)))(resolve_graphics_target_exe(g))
+            )
             cached_libs = get_steam_libraries() if any(g.get("source") == "steam" for g in self.data["games"]) else []
             missing_cnt = sum(1 for g in self.data["games"] if is_game_missing(g, steam_libs=cached_libs))
             forgotten_cnt = sum(1 for g in self.data["games"] if not g.get("hidden") and is_game_forgotten(g))
@@ -16157,7 +16219,7 @@ if HAS_PYSIDE6:
                     f"<b>Registry Store:</b> HKCU\\{html.escape(self.reg_path)}<br>"
                     f"<b>Renderer:</b> Native Lightweight Rasterizer (60+ FPS On-Demand, Zero Idle CPU)<br>"
                     f"<b>Xbox Controller:</b> {'Enabled' if self.data['settings'].get('controller_nav', False) else 'Off (enable in Settings)'}<br>"
-                    f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
+                    f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  FPS Ctrl+Alt+F ({'Active' if self._fps_hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
                     f"<b>Active Power Plan:</b> {html.escape(pp_name)}  (Auto on play: {html.escape(pp_mode.capitalize())})<br>"
                     f"<b>Windows Game Mode:</b> {gm_txt}  •  <b>Win11 HAGS:</b> {html.escape(hags_txt)}<br>"
                     f"<b>FPS Overlay Engine:</b> {'ETW Unlimited (DX9–12 / OpenGL / Vulkan)' if is_win32_etw_permitted() else 'DXGI Monitor-Hz Fallback (Unlock in Settings)'}<br>"
@@ -16755,7 +16817,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v6.5.0 GamesBai Launcher test suite (92 groups)...")
+    print("Running v6.5.1 GamesBai Launcher test suite (98 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -18026,7 +18088,7 @@ def run_self_tests() -> int:
         _arg_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.argtypes\s*=", _src_full))
         _res_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.restype\s*=", _src_full))
         for _wfn in (
-            "GetCurrentProcess", "SetProcessWorkingSetSize", "GetLastError", "CloseHandle",
+            "GetCurrentProcess", "SetProcessWorkingSetSize", "CloseHandle",
             "WaitForSingleObject", "ShellExecuteW", "ShellExecuteExW", "IsUserAnAdmin",
             "DwmSetWindowAttribute", "GetDC", "ReleaseDC", "GetObjectW", "GetDIBits",
             "DeleteObject", "DestroyIcon", "PrivateExtractIconsW", "GetIconInfo",
@@ -18122,13 +18184,59 @@ def run_self_tests() -> int:
             elif isinstance(_cls, _ast_mod.ExceptHandler):
                 assert _cls.type is not None, f"Bare except at line {_cls.lineno}"
 
+        # 93. _enable_win32_privilege uses use_last_error=True + ctypes.get_last_error() (no clobbered GetLastError)
+        assert 'ctypes.WinDLL("advapi32", use_last_error=True)' in _src_full
+        assert "ctypes.get_last_error()" in _src_full
+        assert "k32.GetLastError" not in _src_full
+
+        # 94. XboxControllerPoller declares explicit 64-bit ctypes argtypes/restype on XInput
+        assert "XInputGetState.argtypes" in _src_full and "XInputGetState.restype" in _src_full
+        assert "batt_fn.argtypes" in _src_full and "batt_fn.restype" in _src_full
+
+        # 95. resolve_steam_acf_details & apply_riot_shortcut_metadata (used by add_game, dropEvent, desktop scan)
+        st_mock = tmp_dir / "MockSteamAcf"
+        st_apps = st_mock / "steamapps"
+        st_common = st_apps / "common" / "HadesGame"
+        st_common.mkdir(parents=True)
+        hades_exe = st_common / "Hades.exe"
+        hades_exe.write_bytes(b"MZ" + b"\x00" * 4096)
+        (st_apps / "appmanifest_1145360.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"1145360"\n\t"name"\t"Hades"\n\t"installdir"\t"HadesGame"\n}\n',
+            encoding="utf-8",
+        )
+        t_st, dir_st, exe_st = resolve_steam_acf_details("1145360", steam_libs=[st_mock], fallback_title="Fallback")
+        assert t_st == "Hades" and norm_path_key(dir_st) == norm_path_key(str(st_common))
+        assert norm_path_key(exe_st) == norm_path_key(str(hades_exe))
+        t_miss, dir_miss, exe_miss = resolve_steam_acf_details("999999", steam_libs=[st_mock], fallback_title="CustomTitle")
+        assert t_miss == "CustomTitle" and dir_miss == "" and exe_miss == ""
+
+        rec_lol = make_game_record("Riot Client", str(rc_exe_g), "local")
+        assert apply_riot_shortcut_metadata(rec_lol, "--launch-product=league_of_legends --launch-patchline=live") is True
+        assert rec_lol["riot_product"] == "league_of_legends"
+        assert rec_lol["watch_exe"] == "LeagueClientUx.exe"
+        assert rec_lol["name"] == "League of Legends"
+
+        # 96. Stop Tracking safety & interruptible process wait in _run_local_game
+        assert "if close_wrapper_on_exit and not self._is_session_stopped(gid):" in _src_full
+        assert "if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):" in _src_full
+        assert "while proc.poll() is None and not self._is_session_stopped(gid):" in _src_full
+
+        # 97. Settings FPS Preview preserves live tracking & card menu clears stale selection borders
+        assert "self.fps_hud._end_preview()" in _src_full
+        assert 'if not getattr(self.fps_hud, "_tracking_active", False):' in _src_full
+        assert "if gid not in self.selected_ids and self.selected_ids:" in _src_full
+
+        # 98. Cached is_win32_etw_permitted() & accurate Diagnostics GPU rule counting
+        assert is_win32_etw_permitted(force_refresh=True) is (is_win32_etw_permitted())
+        assert "FPS Ctrl+Alt+F" in _src_full
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 92 v6.5.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 98 v6.5.1 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 

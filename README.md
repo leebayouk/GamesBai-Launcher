@@ -9,7 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-92%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-98%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 [⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v640) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
@@ -128,7 +128,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **92 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **95 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -138,7 +138,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v6.5.0 && git push origin v6.5.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **92 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v6.5.0 && git push origin v6.5.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **95 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 
