@@ -39,7 +39,7 @@ except ImportError:
 
 APP_NAME = "GamesBaiLauncher"
 APP_DISPLAY_NAME = "GamesBai Launcher"
-APP_VERSION = "6.5.1"
+APP_VERSION = "6.6.0"
 TARGET_FPS = 100
 FRAME_INTERVAL_MS = 10
 SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
@@ -462,16 +462,279 @@ def set_windows_high_res_timer(enable: bool) -> bool:
     return False
 
 
+
+# Module-level Win32 ctypes structures & thread-safe once-initialized API cache.
+# Prevents multi-thread ctypes.ArgumentError races (from redefining local Structure classes
+# and mutating global ctypes.windll argtypes on hot polling threads) and cuts per-tick FFI overhead.
+class _WIN32_PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32),
+        ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+class _WIN32_FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+
+class _WIN32_MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_uint32),
+        ("dwMemoryLoad", ctypes.c_uint32),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+class _WIN32_LUID(ctypes.Structure):
+    _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_long)]
+
+
+class _WIN32_LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", _WIN32_LUID), ("Attributes", ctypes.c_uint32)]
+
+
+class _WIN32_TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", ctypes.c_uint32), ("Privileges", _WIN32_LUID_AND_ATTRIBUTES * 1)]
+
+
+class _WIN32_SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("fMask", ctypes.c_uint32),
+        ("hwnd", ctypes.c_void_p),
+        ("lpVerb", ctypes.c_wchar_p),
+        ("lpFile", ctypes.c_wchar_p),
+        ("lpParameters", ctypes.c_wchar_p),
+        ("lpDirectory", ctypes.c_wchar_p),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", ctypes.c_void_p),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", ctypes.c_wchar_p),
+        ("hkeyClass", ctypes.c_void_p),
+        ("dwHotKey", ctypes.c_uint32),
+        ("hIconOrMonitor", ctypes.c_void_p),
+        ("hProcess", ctypes.c_void_p),
+    ]
+
+
+class _WIN32_PDH_FMT_COUNTERVALUE(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_uint32), ("_pad", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
+
+
+class _WIN32_PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _WIN32_PDH_FMT_COUNTERVALUE)]
+
+
+class _WIN32_ICONINFO(ctypes.Structure):
+    _fields_ = [
+        ("fIcon", ctypes.c_int),
+        ("xHotspot", ctypes.c_uint32),
+        ("yHotspot", ctypes.c_uint32),
+        ("hbmMask", ctypes.c_void_p),
+        ("hbmColor", ctypes.c_void_p),
+    ]
+
+
+class _WIN32_BITMAP(ctypes.Structure):
+    _fields_ = [
+        ("bmType", ctypes.c_long),
+        ("bmWidth", ctypes.c_long),
+        ("bmHeight", ctypes.c_long),
+        ("bmWidthBytes", ctypes.c_long),
+        ("bmPlanes", ctypes.c_ushort),
+        ("bmBitsPixel", ctypes.c_ushort),
+        ("bmBits", ctypes.c_void_p),
+    ]
+
+
+class _WIN32_BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", ctypes.c_uint32),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", ctypes.c_ushort),
+        ("biBitCount", ctypes.c_ushort),
+        ("biCompression", ctypes.c_uint32),
+        ("biSizeImage", ctypes.c_uint32),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", ctypes.c_uint32),
+        ("biClrImportant", ctypes.c_uint32),
+    ]
+
+
+class _WIN32_XINPUT_GAMEPAD(ctypes.Structure):
+    _fields_ = [
+        ("wButtons", ctypes.c_uint16),
+        ("bLeftTrigger", ctypes.c_uint8),
+        ("bRightTrigger", ctypes.c_uint8),
+        ("sThumbLX", ctypes.c_int16),
+        ("sThumbLY", ctypes.c_int16),
+        ("sThumbRX", ctypes.c_int16),
+        ("sThumbRY", ctypes.c_int16),
+    ]
+
+
+class _WIN32_XINPUT_STATE(ctypes.Structure):
+    _fields_ = [("dwPacketNumber", ctypes.c_uint32), ("Gamepad", _WIN32_XINPUT_GAMEPAD)]
+
+
+class _WIN32_XINPUT_BATTERY_INFORMATION(ctypes.Structure):
+    _fields_ = [("BatteryType", ctypes.c_uint8), ("BatteryLevel", ctypes.c_uint8)]
+
+
+_WIN32_API_LOCK = threading.Lock()
+_WIN32_API_CACHE = {}
+
+
+def _get_win32_api(group: str):
+    """Return a cached, thread-safely prototyped Win32 DLL handle/tuple for `group`."""
+    cached = _WIN32_API_CACHE.get(group)
+    if cached is not None or sys.platform != "win32":
+        return cached
+    with _WIN32_API_LOCK:
+        cached = _WIN32_API_CACHE.get(group)
+        if cached is not None:
+            return cached
+        if group == "kernel32_proc":
+            k32 = ctypes.windll.kernel32
+            k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+            k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+            k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_PROCESSENTRY32W)]
+            k32.Process32FirstW.restype = ctypes.c_int
+            k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_PROCESSENTRY32W)]
+            k32.Process32NextW.restype = ctypes.c_int
+            k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k32.OpenProcess.restype = ctypes.c_void_p
+            k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            k32.GetExitCodeProcess.restype = ctypes.c_int
+            k32.QueryFullProcessImageNameW.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32),
+            ]
+            k32.QueryFullProcessImageNameW.restype = ctypes.c_int
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetPriorityClass.restype = ctypes.c_int
+            k32.GetProcessAffinityMask.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t),
+            ]
+            k32.GetProcessAffinityMask.restype = ctypes.c_int
+            k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            k32.SetProcessAffinityMask.restype = ctypes.c_int
+            k32.GetProcessId.argtypes = [ctypes.c_void_p]
+            k32.GetProcessId.restype = ctypes.c_uint32
+            k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.WaitForSingleObject.restype = ctypes.c_uint32
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+            val = k32
+        elif group == "kernel32_sys":
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.argtypes = []
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+            k32.SetProcessWorkingSetSize.restype = ctypes.c_int
+            k32.GetSystemTimes.argtypes = [
+                ctypes.POINTER(_WIN32_FILETIME), ctypes.POINTER(_WIN32_FILETIME), ctypes.POINTER(_WIN32_FILETIME),
+            ]
+            k32.GetSystemTimes.restype = ctypes.c_int
+            k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_WIN32_MEMORYSTATUSEX)]
+            k32.GlobalMemoryStatusEx.restype = ctypes.c_int
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+            val = k32
+        elif group == "user32_fg":
+            u32 = ctypes.windll.user32
+            u32.GetForegroundWindow.argtypes = []
+            u32.GetForegroundWindow.restype = ctypes.c_void_p
+            u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+            u32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            u32.MonitorFromWindow.restype = ctypes.c_void_p
+            u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_MONITORINFO)]
+            u32.GetMonitorInfoW.restype = ctypes.c_int
+            u32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_RECT)]
+            u32.GetWindowRect.restype = ctypes.c_int
+            val = u32
+        elif group == "user32_hud":
+            u32 = ctypes.windll.user32
+            g32 = ctypes.windll.gdi32
+            get_fn = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+            set_fn = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+            get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            get_fn.restype = ctypes.c_ssize_t
+            set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            set_fn.restype = ctypes.c_ssize_t
+            u32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
+            u32.SetLayeredWindowAttributes.restype = ctypes.c_int
+            g32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+            g32.CreateRoundRectRgn.restype = ctypes.c_void_p
+            g32.DeleteObject.argtypes = [ctypes.c_void_p]
+            g32.DeleteObject.restype = ctypes.c_int
+            u32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+            u32.SetWindowRgn.restype = ctypes.c_int
+            u32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            u32.GetWindow.restype = ctypes.c_void_p
+            u32.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+            ]
+            u32.SetWindowPos.restype = ctypes.c_int
+            u32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            u32.SetForegroundWindow.restype = ctypes.c_int
+            val = (u32, g32, get_fn, set_fn)
+        elif group == "gdi32_icon":
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            user32.PrivateExtractIconsW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint),
+                ctypes.c_uint, ctypes.c_uint,
+            ]
+            user32.PrivateExtractIconsW.restype = ctypes.c_uint
+            user32.GetIconInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_ICONINFO)]
+            user32.GetIconInfo.restype = ctypes.c_int
+            user32.DestroyIcon.argtypes = [ctypes.c_void_p]
+            user32.DestroyIcon.restype = ctypes.c_int
+            user32.GetDC.argtypes = [ctypes.c_void_p]
+            user32.GetDC.restype = ctypes.c_void_p
+            user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            user32.ReleaseDC.restype = ctypes.c_int
+            gdi32.GetObjectW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+            gdi32.GetObjectW.restype = ctypes.c_int
+            gdi32.GetDIBits.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+            ]
+            gdi32.GetDIBits.restype = ctypes.c_int
+            gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+            gdi32.DeleteObject.restype = ctypes.c_int
+            val = (user32, gdi32)
+        else:
+            return None
+        _WIN32_API_CACHE[group] = val
+        return val
+
+
 def trim_windows_working_set() -> bool:
     """Ask Windows to trim unused working-set RAM when GamesBai Launcher is minimized to tray."""
     if sys.platform != "win32":
         return False
     try:
-        k32 = ctypes.windll.kernel32
-        k32.GetCurrentProcess.argtypes = []
-        k32.GetCurrentProcess.restype = ctypes.c_void_p
-        k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
-        k32.SetProcessWorkingSetSize.restype = ctypes.c_int
+        k32 = _get_win32_api("kernel32_sys")
         handle = k32.GetCurrentProcess()
         return bool(k32.SetProcessWorkingSetSize(ctypes.c_void_p(handle), ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
     except Exception:
@@ -2265,38 +2528,14 @@ def _win32_find_pids_by_name(exe_name: str) -> list:
     try:
         TH32CS_SNAPPROCESS = 0x00000002
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", ctypes.c_uint32),
-                ("cntUsage", ctypes.c_uint32),
-                ("th32ProcessID", ctypes.c_uint32),
-                ("th32DefaultHeapID", ctypes.c_size_t),
-                ("th32ModuleID", ctypes.c_uint32),
-                ("cntThreads", ctypes.c_uint32),
-                ("th32ParentProcessID", ctypes.c_uint32),
-                ("pcPriClassBase", ctypes.c_long),
-                ("dwFlags", ctypes.c_uint32),
-                ("szExeFile", ctypes.c_wchar * 260),
-            ]
-
-        k32 = ctypes.windll.kernel32
-        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32FirstW.restype = ctypes.c_int
-        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32NextW.restype = ctypes.c_int
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
-
+        k32 = _get_win32_api("kernel32_proc")
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
             return []
         pids = []
         try:
-            pe = PROCESSENTRY32W()
-            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            pe = _WIN32_PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(_WIN32_PROCESSENTRY32W)
             if k32.Process32FirstW(snap, ctypes.byref(pe)):
                 while True:
                     if pe.szExeFile and os.path.basename(pe.szExeFile).lower() == target:
@@ -2323,17 +2562,7 @@ def apply_process_cpu_tuning(pid: int = 0, priority_key: str = "above_normal", a
 
     PROCESS_SET_INFORMATION = 0x0200
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    k32 = ctypes.windll.kernel32
-    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-    k32.OpenProcess.restype = ctypes.c_void_p
-    k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    k32.SetPriorityClass.restype = ctypes.c_int
-    k32.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
-    k32.GetProcessAffinityMask.restype = ctypes.c_int
-    k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    k32.SetProcessAffinityMask.restype = ctypes.c_int
-    k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    k32.CloseHandle.restype = ctypes.c_int
+    k32 = _get_win32_api("kernel32_proc")
 
     owned_handle = None
     hproc = process_handle
@@ -3778,6 +4007,20 @@ def resolve_fps_overlay_color(color_key: str, theme_accent: str = "#a855f7") -> 
     return cfg[1] if cfg[1] else (theme_accent or "#a855f7")
 
 
+def compute_stable_hud_width(target_w: int, current_w: int, bucket: int = 8, shrink_threshold: int = 18) -> int:
+    """Bucketize FPS HUD width with shrink hysteresis so digit fluctuations (99 <-> 100 FPS)
+    never churn Win32 SetWindowRgn / GDI region handles on every tick.
+    """
+    b = max(1, int(bucket))
+    snapped = ((max(64, int(target_w)) + b - 1) // b) * b
+    cur = int(current_w or 0)
+    if cur <= 0 or snapped > cur:
+        return snapped
+    if (cur - snapped) >= max(b, int(shrink_threshold)):
+        return snapped
+    return cur
+
+
 def compute_hud_corner_pos(corner: str, screen_rect: tuple, hud_w: int, hud_h: int, margin: int = 16) -> tuple:
     """Compute (x, y) top-left position for the FPS HUD inside `screen_rect = (sx, sy, sw, sh)`."""
     sx, sy, sw, sh = screen_rect
@@ -3844,13 +4087,8 @@ def _read_win32_system_times():
     if sys.platform != "win32":
         return None
     try:
-        class FILETIME(ctypes.Structure):
-            _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
-
-        idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
-        k32 = ctypes.windll.kernel32
-        k32.GetSystemTimes.argtypes = [ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME)]
-        k32.GetSystemTimes.restype = ctypes.c_int
+        idle, kernel, user = _WIN32_FILETIME(), _WIN32_FILETIME(), _WIN32_FILETIME()
+        k32 = _get_win32_api("kernel32_sys")
         if k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
             return (
                 (idle.dwHighDateTime << 32) | idle.dwLowDateTime,
@@ -3870,17 +4108,7 @@ def _get_win32_foreground_info():
     if sys.platform != "win32":
         return 0, 0, "", 0, None, None
     try:
-        u32 = ctypes.windll.user32
-        u32.GetForegroundWindow.argtypes = []
-        u32.GetForegroundWindow.restype = ctypes.c_void_p
-        u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-        u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
-        u32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        u32.MonitorFromWindow.restype = ctypes.c_void_p
-        u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_MONITORINFO)]
-        u32.GetMonitorInfoW.restype = ctypes.c_int
-        u32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN32_RECT)]
-        u32.GetWindowRect.restype = ctypes.c_int
+        u32 = _get_win32_api("user32_fg")
 
         fg = u32.GetForegroundWindow()
         if not fg:
@@ -4542,12 +4770,6 @@ class _Win32GpuPdhReader:
             PDH_FMT_DOUBLE = 0x00000200
             PDH_MORE_DATA = 0x800007D2
 
-            class PDH_FMT_COUNTERVALUE(ctypes.Structure):
-                _fields_ = [("CStatus", ctypes.c_uint32), ("_pad", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
-
-            class PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
-                _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", PDH_FMT_COUNTERVALUE)]
-
             if self._pdh.PdhCollectQueryData(self._query) != 0:
                 return self._last_pct
             if not self._primed:
@@ -4567,7 +4789,7 @@ class _Win32GpuPdhReader:
             )
             if rc2 != 0:
                 return self._last_pct
-            arr = ctypes.cast(raw_buf, ctypes.POINTER(PDH_FMT_COUNTERVALUE_ITEM_W))
+            arr = ctypes.cast(raw_buf, ctypes.POINTER(_WIN32_PDH_FMT_COUNTERVALUE_ITEM_W))
             rows = []
             for i in range(int(item_cnt.value)):
                 item = arr[i]
@@ -4735,15 +4957,7 @@ def _win32_query_process_path(pid: int) -> str:
         return ""
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     try:
-        k32 = ctypes.windll.kernel32
-        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-        k32.OpenProcess.restype = ctypes.c_void_p
-        k32.QueryFullProcessImageNameW.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)
-        ]
-        k32.QueryFullProcessImageNameW.restype = ctypes.c_int
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
+        k32 = _get_win32_api("kernel32_proc")
         h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
         if not h:
             return ""
@@ -4766,39 +4980,15 @@ def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
     try:
         TH32CS_SNAPPROCESS = 0x00000002
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", ctypes.c_uint32),
-                ("cntUsage", ctypes.c_uint32),
-                ("th32ProcessID", ctypes.c_uint32),
-                ("th32DefaultHeapID", ctypes.c_size_t),
-                ("th32ModuleID", ctypes.c_uint32),
-                ("cntThreads", ctypes.c_uint32),
-                ("th32ParentProcessID", ctypes.c_uint32),
-                ("pcPriClassBase", ctypes.c_long),
-                ("dwFlags", ctypes.c_uint32),
-                ("szExeFile", ctypes.c_wchar * 260),
-            ]
-
-        k32 = ctypes.windll.kernel32
-        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32FirstW.restype = ctypes.c_int
-        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32NextW.restype = ctypes.c_int
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
-
+        k32 = _get_win32_api("kernel32_proc")
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
             return []
         rows = []
         excl = resolve_paths_exclude if resolve_paths_exclude is not None else None
         try:
-            pe = PROCESSENTRY32W()
-            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            pe = _WIN32_PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(_WIN32_PROCESSENTRY32W)
             if k32.Process32FirstW(snap, ctypes.byref(pe)):
                 while True:
                     pid = int(pe.th32ProcessID)
@@ -4823,13 +5013,7 @@ def _win32_is_pid_running(pid: int) -> bool:
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     STILL_ACTIVE = 259
     try:
-        k32 = ctypes.windll.kernel32
-        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-        k32.OpenProcess.restype = ctypes.c_void_p
-        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-        k32.GetExitCodeProcess.restype = ctypes.c_int
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
+        k32 = _get_win32_api("kernel32_proc")
         h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
         if not h:
             return False
@@ -5815,24 +5999,9 @@ def get_windows_memory_status() -> dict:
     if sys.platform != "win32":
         return {"ok": False, "total_bytes": 0, "avail_bytes": 0, "used_pct": 0}
     try:
-        class MEMORYSTATUSEX(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_uint32),
-                ("dwMemoryLoad", ctypes.c_uint32),
-                ("ullTotalPhys", ctypes.c_uint64),
-                ("ullAvailPhys", ctypes.c_uint64),
-                ("ullTotalPageFile", ctypes.c_uint64),
-                ("ullAvailPageFile", ctypes.c_uint64),
-                ("ullTotalVirtual", ctypes.c_uint64),
-                ("ullAvailVirtual", ctypes.c_uint64),
-                ("ullAvailExtendedVirtual", ctypes.c_uint64),
-            ]
-
-        ms = MEMORYSTATUSEX()
-        ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-        k32 = ctypes.windll.kernel32
-        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
-        k32.GlobalMemoryStatusEx.restype = ctypes.c_int
+        ms = _WIN32_MEMORYSTATUSEX()
+        ms.dwLength = ctypes.sizeof(_WIN32_MEMORYSTATUSEX)
+        k32 = _get_win32_api("kernel32_sys")
         if k32.GlobalMemoryStatusEx(ctypes.byref(ms)):
             return {
                 "ok": True,
@@ -5854,39 +6023,26 @@ def _enable_win32_privilege(priv_name: str) -> bool:
         TOKEN_QUERY = 0x0008
         SE_PRIVILEGE_ENABLED = 0x00000002
 
-        class LUID(ctypes.Structure):
-            _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_long)]
-
-        class LUID_AND_ATTRIBUTES(ctypes.Structure):
-            _fields_ = [("Luid", LUID), ("Attributes", ctypes.c_uint32)]
-
-        class TOKEN_PRIVILEGES(ctypes.Structure):
-            _fields_ = [("PrivilegeCount", ctypes.c_uint32), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
-
-        k32 = ctypes.windll.kernel32
+        k32 = _get_win32_api("kernel32_sys")
         adv = ctypes.WinDLL("advapi32", use_last_error=True)
         adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
         adv.OpenProcessToken.restype = ctypes.c_int
-        adv.LookupPrivilegeValueW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(LUID)]
+        adv.LookupPrivilegeValueW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(_WIN32_LUID)]
         adv.LookupPrivilegeValueW.restype = ctypes.c_int
         adv.AdjustTokenPrivileges.argtypes = [
-            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(TOKEN_PRIVILEGES),
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(_WIN32_TOKEN_PRIVILEGES),
             ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p,
         ]
         adv.AdjustTokenPrivileges.restype = ctypes.c_int
-        k32.GetCurrentProcess.argtypes = []
-        k32.GetCurrentProcess.restype = ctypes.c_void_p
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
 
         htok = ctypes.c_void_p(0)
         if not adv.OpenProcessToken(ctypes.c_void_p(k32.GetCurrentProcess()), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(htok)):
             return False
         try:
-            luid = LUID()
+            luid = _WIN32_LUID()
             if not adv.LookupPrivilegeValueW(None, priv_name, ctypes.byref(luid)):
                 return False
-            tp = TOKEN_PRIVILEGES()
+            tp = _WIN32_TOKEN_PRIVILEGES()
             tp.PrivilegeCount = 1
             tp.Privileges[0].Luid = luid
             tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
@@ -6314,27 +6470,8 @@ def launch_elevated_and_wait(
     if sys.platform != "win32":
         return False
 
-    class SHELLEXECUTEINFOW(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", ctypes.c_uint32),
-            ("fMask", ctypes.c_uint32),
-            ("hwnd", ctypes.c_void_p),
-            ("lpVerb", ctypes.c_wchar_p),
-            ("lpFile", ctypes.c_wchar_p),
-            ("lpParameters", ctypes.c_wchar_p),
-            ("lpDirectory", ctypes.c_wchar_p),
-            ("nShow", ctypes.c_int),
-            ("hInstApp", ctypes.c_void_p),
-            ("lpIDList", ctypes.c_void_p),
-            ("lpClass", ctypes.c_wchar_p),
-            ("hkeyClass", ctypes.c_void_p),
-            ("dwHotKey", ctypes.c_uint32),
-            ("hIconOrMonitor", ctypes.c_void_p),
-            ("hProcess", ctypes.c_void_p),
-        ]
-
-    sei = SHELLEXECUTEINFOW()
-    sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+    sei = _WIN32_SHELLEXECUTEINFOW()
+    sei.cbSize = ctypes.sizeof(_WIN32_SHELLEXECUTEINFOW)
     sei.fMask = 0x00000040
     sei.lpVerb = "runas"
     sei.lpFile = exe_path
@@ -6350,13 +6487,7 @@ def launch_elevated_and_wait(
     if not ok_exec:
         return False
     if sei.hProcess:
-        k32 = ctypes.windll.kernel32
-        k32.GetProcessId.argtypes = [ctypes.c_void_p]
-        k32.GetProcessId.restype = ctypes.c_uint32
-        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        k32.WaitForSingleObject.restype = ctypes.c_uint32
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
+        k32 = _get_win32_api("kernel32_proc")
         hproc = ctypes.c_void_p(int(sei.hProcess))
         try:
             pid = int(k32.GetProcessId(hproc) or 0)
@@ -6377,38 +6508,14 @@ def _win32_iter_process_names():
     try:
         TH32CS_SNAPPROCESS = 0x00000002
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", ctypes.c_uint32),
-                ("cntUsage", ctypes.c_uint32),
-                ("th32ProcessID", ctypes.c_uint32),
-                ("th32DefaultHeapID", ctypes.c_size_t),
-                ("th32ModuleID", ctypes.c_uint32),
-                ("cntThreads", ctypes.c_uint32),
-                ("th32ParentProcessID", ctypes.c_uint32),
-                ("pcPriClassBase", ctypes.c_long),
-                ("dwFlags", ctypes.c_uint32),
-                ("szExeFile", ctypes.c_wchar * 260),
-            ]
-
-        k32 = ctypes.windll.kernel32
-        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32FirstW.restype = ctypes.c_int
-        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-        k32.Process32NextW.restype = ctypes.c_int
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
-
+        k32 = _get_win32_api("kernel32_proc")
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == INVALID_HANDLE_VALUE:
             return None
         names = []
         try:
-            pe = PROCESSENTRY32W()
-            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            pe = _WIN32_PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(_WIN32_PROCESSENTRY32W)
             if k32.Process32FirstW(snap, ctypes.byref(pe)):
                 while True:
                     if pe.szExeFile:
@@ -6504,35 +6611,18 @@ class XboxControllerPoller:
                 except OSError:
                     continue
 
-        class XINPUT_GAMEPAD(ctypes.Structure):
-            _fields_ = [
-                ("wButtons", ctypes.c_uint16),
-                ("bLeftTrigger", ctypes.c_uint8),
-                ("bRightTrigger", ctypes.c_uint8),
-                ("sThumbLX", ctypes.c_int16),
-                ("sThumbLY", ctypes.c_int16),
-                ("sThumbRX", ctypes.c_int16),
-                ("sThumbRY", ctypes.c_int16),
-            ]
-
-        class XINPUT_STATE(ctypes.Structure):
-            _fields_ = [("dwPacketNumber", ctypes.c_uint32), ("Gamepad", XINPUT_GAMEPAD)]
-
-        class XINPUT_BATTERY_INFORMATION(ctypes.Structure):
-            _fields_ = [("BatteryType", ctypes.c_uint8), ("BatteryLevel", ctypes.c_uint8)]
-
-        self._state_cls = XINPUT_STATE
-        self._batt_cls = XINPUT_BATTERY_INFORMATION
+        self._state_cls = _WIN32_XINPUT_STATE
+        self._batt_cls = _WIN32_XINPUT_BATTERY_INFORMATION
         if self._dll is not None:
             try:
-                self._dll.XInputGetState.argtypes = [ctypes.c_uint32, ctypes.POINTER(XINPUT_STATE)]
+                self._dll.XInputGetState.argtypes = [ctypes.c_uint32, ctypes.POINTER(_WIN32_XINPUT_STATE)]
                 self._dll.XInputGetState.restype = ctypes.c_uint32
             except Exception:
                 pass
             batt_fn = getattr(self._dll, "XInputGetBatteryInformation", None)
             if batt_fn is not None:
                 try:
-                    batt_fn.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
+                    batt_fn.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(_WIN32_XINPUT_BATTERY_INFORMATION)]
                     batt_fn.restype = ctypes.c_uint32
                 except Exception:
                     pass
@@ -7050,68 +7140,7 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
     if sys.platform != "win32" or not exe_path or not os.path.isfile(exe_path):
         return None
     try:
-        user32 = ctypes.windll.user32
-        gdi32 = ctypes.windll.gdi32
-
-        class ICONINFO(ctypes.Structure):
-            _fields_ = [
-                ("fIcon", ctypes.c_int),
-                ("xHotspot", ctypes.c_uint32),
-                ("yHotspot", ctypes.c_uint32),
-                ("hbmMask", ctypes.c_void_p),
-                ("hbmColor", ctypes.c_void_p),
-            ]
-
-        class BITMAP(ctypes.Structure):
-            _fields_ = [
-                ("bmType", ctypes.c_long),
-                ("bmWidth", ctypes.c_long),
-                ("bmHeight", ctypes.c_long),
-                ("bmWidthBytes", ctypes.c_long),
-                ("bmPlanes", ctypes.c_ushort),
-                ("bmBitsPixel", ctypes.c_ushort),
-                ("bmBits", ctypes.c_void_p),
-            ]
-
-        class BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [
-                ("biSize", ctypes.c_uint32),
-                ("biWidth", ctypes.c_long),
-                ("biHeight", ctypes.c_long),
-                ("biPlanes", ctypes.c_ushort),
-                ("biBitCount", ctypes.c_ushort),
-                ("biCompression", ctypes.c_uint32),
-                ("biSizeImage", ctypes.c_uint32),
-                ("biXPelsPerMeter", ctypes.c_long),
-                ("biYPelsPerMeter", ctypes.c_long),
-                ("biClrUsed", ctypes.c_uint32),
-                ("biClrImportant", ctypes.c_uint32),
-            ]
-
-        user32.PrivateExtractIconsW.argtypes = [
-            ctypes.c_wchar_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint),
-            ctypes.c_uint, ctypes.c_uint,
-        ]
-        user32.PrivateExtractIconsW.restype = ctypes.c_uint
-        user32.GetIconInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(ICONINFO)]
-        user32.GetIconInfo.restype = ctypes.c_int
-        user32.DestroyIcon.argtypes = [ctypes.c_void_p]
-        user32.DestroyIcon.restype = ctypes.c_int
-        user32.GetDC.argtypes = [ctypes.c_void_p]
-        user32.GetDC.restype = ctypes.c_void_p
-        user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        user32.ReleaseDC.restype = ctypes.c_int
-        gdi32.GetObjectW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-        gdi32.GetObjectW.restype = ctypes.c_int
-        gdi32.GetDIBits.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
-        ]
-        gdi32.GetDIBits.restype = ctypes.c_int
-        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
-        gdi32.DeleteObject.restype = ctypes.c_int
-
+        user32, gdi32 = _get_win32_api("gdi32_icon")
         for sz in preferred_sizes:
             hicon = ctypes.c_void_p(0)
             icon_id = ctypes.c_uint(0)
@@ -7120,19 +7149,19 @@ def extract_windows_exe_icon_rgba(exe_path: str, preferred_sizes=(256, 128, 64, 
             )
             if count == 0 or not hicon.value:
                 continue
-            ii = ICONINFO()
+            ii = _WIN32_ICONINFO()
             hdc = None
             try:
                 if not user32.GetIconInfo(hicon, ctypes.byref(ii)) or not ii.hbmColor:
                     continue
-                bmp = BITMAP()
-                if gdi32.GetObjectW(ii.hbmColor, ctypes.sizeof(BITMAP), ctypes.byref(bmp)) == 0:
+                bmp = _WIN32_BITMAP()
+                if gdi32.GetObjectW(ii.hbmColor, ctypes.sizeof(_WIN32_BITMAP), ctypes.byref(bmp)) == 0:
                     continue
                 bw, bh = int(bmp.bmWidth), abs(int(bmp.bmHeight))
                 if bw <= 0 or bh <= 0:
                     continue
-                bmi = BITMAPINFOHEADER()
-                bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+                bmi = _WIN32_BITMAPINFOHEADER()
+                bmi.biSize = ctypes.sizeof(_WIN32_BITMAPINFOHEADER)
                 bmi.biWidth = bw
                 bmi.biHeight = -bh  # Top-down DIB
                 bmi.biPlanes = 1
@@ -8132,9 +8161,13 @@ if HAS_PYSIDE6:
 
         def __init__(self, size: int = 40, clickable: bool = False, parent=None):
             super().__init__(parent)
-            self.setFixedSize(int(size), int(size))
+            sz = int(size)
+            self.setFixedSize(sz, sz)
             self.accent = "#a855f7"
             self._clickable = bool(clickable)
+            self._pad_w = int(sz * 0.7)
+            self._pad_h = int(sz * 0.48)
+            self._pad_pm = svg_pixmap("brand_pad", "#ffffff", self._pad_w, self._pad_h)
             if self._clickable:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -8154,9 +8187,7 @@ if HAS_PYSIDE6:
             p.setPen(QPen(QBrush(grad), 1.8))
             p.setBrush(QColor("#221b42"))
             p.drawRoundedRect(QRectF(1.5, 1.5, self.width() - 3, self.height() - 3), 11, 11)
-            pw = int(self.width() * 0.7)
-            ph = int(self.height() * 0.48)
-            p.drawPixmap((self.width() - pw) // 2, (self.height() - ph) // 2, svg_pixmap("brand_pad", "#ffffff", pw, ph))
+            p.drawPixmap((self.width() - self._pad_w) // 2, (self.height() - self._pad_h) // 2, self._pad_pm)
 
     class EmptyHeroCircle(QWidget):
         def __init__(self, parent=None):
@@ -8835,6 +8866,8 @@ if HAS_PYSIDE6:
             self._clip_cache_path = None
             self._dark_grad_h = -1.0
             self._dark_grad_brush = None
+            self._card_grad_key = None
+            self._card_grad_brush = None
 
             # Covers are shown only in the Featured Hero banner; game tiles stay icon-focused
             self.cover_pm = None
@@ -9120,16 +9153,20 @@ if HAS_PYSIDE6:
                 if self.is_missing:
                     p.fillRect(rect, QColor(20, 20, 24, 130))
             else:
-                grad = QLinearGradient(0, 0, w, h)
-                if self.is_missing:
-                    grad.setColorAt(0.0, QColor("#2a2a30"))
-                    grad.setColorAt(1.0, QColor("#18181d"))
-                else:
-                    c1 = QColor(accent_hex)
-                    c1.setAlpha(95 if not custom_col else 185)
-                    grad.setColorAt(0.0, c1)
-                    grad.setColorAt(1.0, QColor(self.theme["card"]))
-                p.fillRect(rect, QBrush(grad))
+                cg_key = (w, h, accent_hex, bool(custom_col), self.is_missing, self.theme["card"])
+                if self._card_grad_key != cg_key or self._card_grad_brush is None:
+                    grad = QLinearGradient(0, 0, w, h)
+                    if self.is_missing:
+                        grad.setColorAt(0.0, QColor("#2a2a30"))
+                        grad.setColorAt(1.0, QColor("#18181d"))
+                    else:
+                        c1 = QColor(accent_hex)
+                        c1.setAlpha(95 if not custom_col else 185)
+                        grad.setColorAt(0.0, c1)
+                        grad.setColorAt(1.0, QColor(self.theme["card"]))
+                    self._card_grad_key = cg_key
+                    self._card_grad_brush = QBrush(grad)
+                p.fillRect(rect, self._card_grad_brush)
 
                 if self.icon_large is not None:
                     ic_cx = rect.x() + rect.width() * 0.5
@@ -10316,6 +10353,18 @@ if HAS_PYSIDE6:
 
             self._font_fps = _make_smooth_hud_font(13, QFont.Weight.DemiBold)
             self._font_stats = _make_smooth_hud_font(12, QFont.Weight.Medium)
+            self._fm_fps = QFontMetrics(self._font_fps)
+            self._fm_stats = QFontMetrics(self._font_stats)
+            self._hud_color_q = QColor(self._color_hex)
+            self._hud_bg_opaque = QColor(10, 11, 16)
+            self._hud_bg_alpha = QColor(10, 11, 16, 188)
+            self._hud_border_dwm_pen = QPen(QColor(255, 255, 255, 34), 1.0)
+            self._hud_border_sw_pen = QPen(QColor(255, 255, 255, 28), 1.0)
+            self._hud_sep_pen = QPen(QColor(255, 255, 255, 42), 1.0)
+            self._hud_stats_col = QColor("#d1d5db")
+            self._disp_fps_txt = "-- FPS"
+            self._disp_stats_txt = ""
+            self._disp_fps_w = 56.0
 
             self._timer = QTimer(self)
             self._timer.setTimerType(Qt.TimerType.CoarseTimer)
@@ -10335,10 +10384,11 @@ if HAS_PYSIDE6:
         def configure(self, corner: str, color_hex: str, show_stats: bool = True, **_ignored):
             self._corner = corner if corner in FPS_OVERLAY_CORNERS else "top_left"
             self._color_hex = color_hex or "#ff8c00"
+            self._hud_color_q = QColor(self._color_hex)
             self._show_stats = bool(show_stats)
             self._monitor.set_collect_stats(self._show_stats)
             self._last_render_sig = None
-            self._recalc_size()
+            self._recalc_size(force_exact=True)
             if self.isVisible():
                 self._reposition(force=True)
                 self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
@@ -10367,16 +10417,18 @@ if HAS_PYSIDE6:
                 stats_txt = ""
             return fps_txt, stats_txt
 
-        def _recalc_size(self):
-            fps_txt, stats_txt = self._format_display_parts(self._stats)
-            fm_f = QFontMetrics(self._font_fps)
-            fps_w = max(50, fm_f.horizontalAdvance(fps_txt))
+        def _recalc_size(self, parts: tuple = None, force_exact: bool = False):
+            fps_txt, stats_txt = parts if parts is not None else self._format_display_parts(self._stats)
+            self._disp_fps_txt = fps_txt
+            self._disp_stats_txt = stats_txt
+            fps_w = max(56, self._fm_fps.horizontalAdvance(fps_txt))
+            self._disp_fps_w = float(fps_w)
             if self._show_stats and stats_txt:
-                fm_s = QFontMetrics(self._font_stats)
-                st_w = fm_s.horizontalAdvance(stats_txt)
-                w = int(12 + fps_w + 18 + st_w + 12)
+                st_w = self._fm_stats.horizontalAdvance(stats_txt)
+                raw_w = int(12 + fps_w + 18 + st_w + 12)
             else:
-                w = int(12 + fps_w + 12)
+                raw_w = int(12 + fps_w + 12)
+            w = compute_stable_hud_width(raw_w, 0 if force_exact else self.width(), bucket=8, shrink_threshold=18)
             h = 28
             if self.width() != w or self.height() != h:
                 self.setFixedSize(w, h)
@@ -10392,8 +10444,7 @@ if HAS_PYSIDE6:
                 hwnd = int(self.winId())
                 if not hwnd:
                     return
-                u32 = ctypes.windll.user32
-                g32 = ctypes.windll.gdi32
+                u32, g32, get_fn, set_fn = _get_win32_api("user32_hud")
                 GWL_EXSTYLE = -20
                 WS_EX_TOPMOST = 0x00000008
                 WS_EX_LAYERED = 0x00080000
@@ -10402,13 +10453,6 @@ if HAS_PYSIDE6:
                 WS_EX_TOOLWINDOW = 0x00000080
                 LWA_ALPHA = 0x00000002
 
-                get_fn = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
-                set_fn = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
-                get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
-                get_fn.restype = ctypes.c_ssize_t
-                set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-                set_fn.restype = ctypes.c_ssize_t
-
                 req_bits = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
                 cur_style = int(get_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
                 style_changed = False
@@ -10416,8 +10460,6 @@ if HAS_PYSIDE6:
                     set_fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_ssize_t(cur_style | req_bits))
                     style_changed = True
                 if self._use_native_dwm_alpha and (force_style or style_changed):
-                    u32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
-                    u32.SetLayeredWindowAttributes.restype = ctypes.c_int
                     u32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 222, LWA_ALPHA)
 
                 # Native hardware rounded pill clip (physical pixels)
@@ -10429,12 +10471,6 @@ if HAS_PYSIDE6:
                 ph = max(1, int(round(self.height() * dpr)))
                 if self._use_native_dwm_alpha and (force_style or self._last_rgn_size != (pw, ph)):
                     rad = max(8, int(round(16 * dpr)))
-                    g32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-                    g32.CreateRoundRectRgn.restype = ctypes.c_void_p
-                    g32.DeleteObject.argtypes = [ctypes.c_void_p]
-                    g32.DeleteObject.restype = ctypes.c_int
-                    u32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
-                    u32.SetWindowRgn.restype = ctypes.c_int
                     hrgn = g32.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, rad, rad)
                     if hrgn:
                         if u32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(hrgn), 1):
@@ -10445,8 +10481,6 @@ if HAS_PYSIDE6:
                 # Active Z-order guard: check if ANY window jumped above our HUD
                 need_raise = force_topmost or style_changed
                 if not need_raise:
-                    u32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-                    u32.GetWindow.restype = ctypes.c_void_p
                     prev_w = u32.GetWindow(ctypes.c_void_p(hwnd), 3)  # GW_HWNDPREV
                     if prev_w:
                         need_raise = True
@@ -10456,11 +10490,6 @@ if HAS_PYSIDE6:
                     SWP_FLAGS = 0x0001 | 0x0002 | 0x0010 | 0x0040 | 0x0200  # NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW|NOOWNERZORDER
                     if style_changed:
                         SWP_FLAGS |= 0x0020  # SWP_FRAMECHANGED
-                    u32.SetWindowPos.argtypes = [
-                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
-                    ]
-                    u32.SetWindowPos.restype = ctypes.c_int
                     u32.SetWindowPos(ctypes.c_void_p(hwnd), HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
             except Exception:
                 pass
@@ -10543,25 +10572,30 @@ if HAS_PYSIDE6:
             self._tracking_active = True
             self._paused_for_alt_tab = False
             self._focus_miss_streak = 0
+            fg_info = _get_win32_foreground_info()
             if manual:
                 self._manual_pinned = True
-                fg_info = _get_win32_foreground_info()
                 if fg_info[1] > 4 and fg_info[1] != self._self_pid:
                     self._pinned_pid = fg_info[1]
                     self._pinned_exe = fg_info[2]
+            elif tracked_pids or tracked_exes:
+                # Clear any prior manual Ctrl+Alt+F pin so HUD exits cleanly when this tracked game finishes
+                self._manual_pinned = False
+                self._pinned_pid = 0
+                self._pinned_exe = ""
             if tracked_pids or tracked_exes:
                 self.set_tracked_targets(pids=tracked_pids, exe_names=tracked_exes)
 
             self._recalc_size()
-            fg_info = _get_win32_foreground_info()
             in_game = self._is_game_currently_focused(fg_info)
             if in_game:
                 self._reposition(force=True, fg_info=fg_info)
                 if not self._monitor.is_active():
                     self._monitor.set_collect_stats(self._show_stats)
                     self._monitor.reset()
-                    self._reposition(force=True, fg_info=fg_info)
+                    self._reposition(force=False, fg_info=fg_info)
                     self._stats = self._monitor.sample()
+                    self._recalc_size()
                 self._last_render_sig = None
                 self.show()
                 self._apply_win32_overlay_flags(force_style=True, force_topmost=True)
@@ -10595,6 +10629,7 @@ if HAS_PYSIDE6:
             self._preview_timer.start(max(1500, int(duration_ms)))
 
         def _end_preview(self):
+            self._preview_timer.stop()
             if self._preview_mode:
                 self._preview_mode = False
                 if not self._tracking_active and not self._manual_pinned:
@@ -10649,7 +10684,8 @@ if HAS_PYSIDE6:
                         and (self._focus_miss_streak % 3 == 0)
                     ):
                         p_alive = _win32_is_pid_running(self._pinned_pid) if self._pinned_pid else False
-                        e_alive = is_process_running_by_name(self._pinned_exe) if self._pinned_exe else False
+                        # Short-circuit: skip full Toolhelp32 process snapshot whenever pinned PID is still alive
+                        e_alive = True if p_alive else (is_process_running_by_name(self._pinned_exe) if self._pinned_exe else False)
                         if should_release_manual_hud_pin(
                             self._manual_pinned, False, self._pinned_pid, self._pinned_exe, p_alive, e_alive
                         ):
@@ -10674,8 +10710,9 @@ if HAS_PYSIDE6:
                 self._apply_win32_overlay_flags(force_style=False, force_topmost=(self._tick_count % 3 == 0))
 
             self._stats = self._monitor.sample()
-            self._recalc_size()
-            sig = self._format_display_parts(self._stats) + (self._color_hex, self.width())
+            parts = self._format_display_parts(self._stats)
+            self._recalc_size(parts=parts)
+            sig = parts + (self._color_hex, self.width())
             if returning or sig != self._last_render_sig:
                 self._last_render_sig = sig
                 self.update()
@@ -10686,33 +10723,32 @@ if HAS_PYSIDE6:
             p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
             w, h = float(self.width()), float(self.height())
-            col = QColor(self._color_hex)
-
             if self._use_native_dwm_alpha:
                 # Native hardware DWM alpha pill (clipped to exact rounded rect by SetWindowRgn)
-                p.fillRect(self.rect(), QColor(10, 11, 16))
-                p.setPen(QPen(QColor(255, 255, 255, 34), 1.0))
+                p.fillRect(self.rect(), self._hud_bg_opaque)
+                p.setPen(self._hud_border_dwm_pen)
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8, 8)
             else:
-                p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
-                p.setBrush(QColor(10, 11, 16, 188))
+                p.setPen(self._hud_border_sw_pen)
+                p.setBrush(self._hud_bg_alpha)
                 p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8, 8)
 
-            fps_txt, stats_txt = self._format_display_parts(self._stats)
+            fps_txt = self._disp_fps_txt
+            stats_txt = self._disp_stats_txt
+            fps_w = self._disp_fps_w
 
             p.setFont(self._font_fps)
-            p.setPen(col)
-            fps_w = float(max(50, p.fontMetrics().horizontalAdvance(fps_txt)))
+            p.setPen(self._hud_color_q)
             p.drawText(QRectF(12.0, 0.0, fps_w + 4.0, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fps_txt)
 
             if self._show_stats and stats_txt:
                 sep_x = 12.0 + fps_w + 9.0
-                p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+                p.setPen(self._hud_sep_pen)
                 p.drawLine(QPointF(sep_x, 7.0), QPointF(sep_x, h - 7.0))
 
                 p.setFont(self._font_stats)
-                p.setPen(QColor("#d1d5db"))
+                p.setPen(self._hud_stats_col)
                 p.drawText(
                     QRectF(sep_x + 9.0, 0.0, w - (sep_x + 19.0), h),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -11460,6 +11496,7 @@ if HAS_PYSIDE6:
                 return
             self._cleaned_up = True
             self._quitting = True
+            self.running_sessions.clear()
             self._clear_resize_cursor()
             self._set_hi_res_timer(False)
             self._stop_all_timers()
@@ -11506,14 +11543,7 @@ if HAS_PYSIDE6:
                 try:
                     hwnd = int(self.winId())
                     apply_windows_backdrop(hwnd, self.data["settings"].get("win11_backdrop", "off"))
-                    u32 = ctypes.windll.user32
-                    u32.SetWindowPos.argtypes = [
-                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
-                    ]
-                    u32.SetWindowPos.restype = ctypes.c_int
-                    u32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-                    u32.SetForegroundWindow.restype = ctypes.c_int
+                    u32 = _get_win32_api("user32_hud")[0]
                     SWP_FLAGS = 0x0001 | 0x0002 | 0x0040  # NOSIZE | NOMOVE | SHOWWINDOW
                     u32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), 0, 0, 0, 0, SWP_FLAGS)
                     u32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-2), 0, 0, 0, 0, SWP_FLAGS)
@@ -11566,7 +11596,8 @@ if HAS_PYSIDE6:
             self.tray = QSystemTrayIcon(app_brand_icon(), self)
             self.tray.setToolTip(APP_DISPLAY_NAME)
 
-            menu = QMenu()
+            menu = QMenu(self)
+            self._tray_menu = menu
             menu.setStyleSheet("""
                 QMenu { background: #171626; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 10px; padding: 6px; }
                 QMenu::item { padding: 7px 18px; border-radius: 6px; font-size: 13px; }
@@ -11757,21 +11788,27 @@ if HAS_PYSIDE6:
                 return
             targets = []
             names = []
+            now_r = time.time()
             for gid, sess in list(self.running_sessions.items()):
                 sess["rescued"] = True
-                names.append(sess.get("name", "Game"))
+                gname_r = sess.get("name", "Game")
+                names.append(gname_r)
                 exe_cands = []
                 if sess.get("watch_exe"):
                     exe_cands.append(sess["watch_exe"])
                 if sess.get("exe_name"):
                     exe_cands.append(sess["exe_name"])
-                targets.append((int(sess.get("pid", 0)), exe_cands))
+                el_r = max(0, int(now_r - float(sess.get("start", now_r))))
+                targets.append((gid, gname_r, el_r, int(sess.get("pid", 0)), exe_cands))
 
             def _worker():
                 any_killed = False
-                for pid, exes in targets:
+                for r_gid, r_name, r_el, pid, exes in targets:
                     if force_terminate_game_process(pid=pid, exe_names=exes):
                         any_killed = True
+                    # Idempotent finish emit ensures PLAYING clears immediately even if watcher had no exe/PID
+                    if r_gid in self.running_sessions:
+                        self.game_finished.emit(r_gid, r_name, r_el, True)
                 if any_killed:
                     self.booster_done.emit(f"Frozen-Game Rescue closed: {', '.join(names)}")
                 else:
@@ -13237,15 +13274,26 @@ if HAS_PYSIDE6:
             self._flow_wrap = None
             self._flow_layout = None
             all_games = self.data.get("games", [])
-            visible = [g for g in all_games if not g.get("hidden")]
-            hidden = [g for g in all_games if g.get("hidden")]
+            now_ts = time.time()
+            vis_cnt = hid_cnt = fav_cnt = rec_cnt = fgt_cnt = 0
+            for g in all_games:
+                if g.get("hidden"):
+                    hid_cnt += 1
+                else:
+                    vis_cnt += 1
+                    if g.get("favorite"):
+                        fav_cnt += 1
+                    if g.get("last_played"):
+                        rec_cnt += 1
+                    if is_game_forgotten(g, now_ts=now_ts):
+                        fgt_cnt += 1
 
-            self.nav_all.set_count(len(visible))
-            self.nav_fav.set_count(sum(1 for g in visible if g.get("favorite")))
-            self.nav_rec.set_count(sum(1 for g in visible if g.get("last_played")))
-            self.nav_fgt.set_count(sum(1 for g in visible if is_game_forgotten(g)))
-            self.nav_hid.set_count(len(hidden))
-            self.footer_count_lbl.setText(f"{len(visible)} game{'' if len(visible) == 1 else 's'}")
+            self.nav_all.set_count(vis_cnt)
+            self.nav_fav.set_count(fav_cnt)
+            self.nav_rec.set_count(rec_cnt)
+            self.nav_fgt.set_count(fgt_cnt)
+            self.nav_hid.set_count(hid_cnt)
+            self.footer_count_lbl.setText(f"{vis_cnt} game{'' if vis_cnt == 1 else 's'}")
 
             # Single-pass missing-file evaluation (avoids repeated disk & Steam VDF lookups per game)
             needs_steam_libs = any(
@@ -14160,8 +14208,8 @@ if HAS_PYSIDE6:
             started = False
             for _ in range(45):
                 if self._is_session_stopped(gid):
-                    if gid in self.running_sessions:
-                        self.game_finished.emit(gid, gname, 0, True)
+                    if not self._quitting and gid in self.running_sessions:
+                        self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                     return
                 if is_process_running_by_name(exe_name):
                     started = True
@@ -15626,6 +15674,7 @@ if HAS_PYSIDE6:
                     b_preview_fps.setText("Preview HUD")
                 except RuntimeError:
                     pass
+                self._sync_fps_hud_state()
 
             self.fps_hud.preview_ended.connect(_on_preview_auto_end)
 
@@ -16817,7 +16866,7 @@ if HAS_PYSIDE6:
 # =============================================================================
 
 def run_self_tests() -> int:
-    print("Running v6.5.1 GamesBai Launcher test suite (98 groups)...")
+    print("Running v6.6.0 GamesBai Launcher test suite (104 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -18231,13 +18280,52 @@ def run_self_tests() -> int:
         assert is_win32_etw_permitted(force_refresh=True) is (is_win32_etw_permitted())
         assert "FPS Ctrl+Alt+F" in _src_full
 
+        # 99. Zero per-call Win32 ctypes.Structure definitions inside hot functions (prevents multi-thread ArgumentError race)
+        _nested_ctypes_structs = []
+        for _fn_node in _ast_mod.walk(_tree_self):
+            if isinstance(_fn_node, _ast_mod.FunctionDef) and _fn_node.name != "run_self_tests":
+                for _sub in _ast_mod.walk(_fn_node):
+                    if isinstance(_sub, _ast_mod.ClassDef):
+                        _nested_ctypes_structs.append((_fn_node.name, _sub.name))
+        assert _nested_ctypes_structs == [], f"Nested ctypes Structures inside functions: {_nested_ctypes_structs}"
+        assert "def _get_win32_api(" in _src_prod
+
+        # 100. compute_stable_hud_width() prevents GDI region churn on small FPS/GPU digit jitter
+        assert compute_stable_hud_width(211, 0) == 216
+        assert compute_stable_hud_width(214, 216) == 216       # minor change -> stable
+        assert compute_stable_hud_width(204, 216) == 216       # minor shrink (<18px) -> stable
+        assert compute_stable_hud_width(220, 216) == 224       # grows immediately -> no clipping
+        assert compute_stable_hud_width(84, 224) == 88         # large shrink (>=18px) -> compacts
+
+        # 101. FpsHudOverlay optimizations: pre-cached QFontMetrics, cached paint colors, stale pin clear & PID short-circuit
+        assert "self._fm_fps = QFontMetrics(self._font_fps)" in _src_prod
+        assert "self._preview_timer.stop()" in _src_prod
+        assert "self._manual_pinned = False" in _src_prod
+        assert "e_alive = True if p_alive else" in _src_prod
+
+        # 102. BrandLogo & FullCoverTile painter caching + 4 MB QPixmapCache cap + aboutToQuit teardown hook
+        _src_main = _src_full.split("def main():", 1)[1]
+        assert "self._pad_pm = svg_pixmap(" in _src_prod
+        assert "self._card_grad_brush = QBrush(grad)" in _src_prod
+        assert "QPixmapCache.setCacheLimit(4096)" in _src_main
+        assert "app.aboutToQuit.connect(win._cleanup_before_exit)" in _src_main
+
+        # 103. Tray QMenu parented + _cleanup_before_exit clears running_sessions + rescue_frozen_games idempotent finish
+        assert "menu = QMenu(self)" in _src_prod and "self._tray_menu = menu" in _src_prod
+        assert "self.running_sessions.clear()" in _src_prod
+        assert "self.game_finished.emit(r_gid, r_name, r_el, True)" in _src_prod
+
+        # 104. _watch_steam_game() stop-tracking rescued guard & Settings auto-end HUD sync
+        assert "if not self._quitting and gid in self.running_sessions:" in _src_prod
+        assert "self._sync_fps_hud_state()" in _src_prod
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 98 v6.5.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 104 v6.6.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
 
 
@@ -18262,7 +18350,7 @@ def main():
 
     ensure_data_dirs()
     app = QApplication(sys.argv)
-    QPixmapCache.setCacheLimit(8192)  # Cap Qt internal raster cache to 8 MB for ultra-low RAM
+    QPixmapCache.setCacheLimit(4096)  # Cap Qt internal raster cache to 4 MB (custom LRU caches cover tiles/icons)
     app.setWindowIcon(app_brand_icon())
     app.setQuitOnLastWindowClosed(False)
 
@@ -18284,6 +18372,7 @@ def main():
         splash.set_progress(24)
 
     win = MainWindow(initial_data=preview_data)
+    app.aboutToQuit.connect(win._cleanup_before_exit)
     if splash:
         win.sfx.play("intro")
         splash.set_progress(62)
