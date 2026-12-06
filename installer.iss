@@ -1,7 +1,7 @@
 [Setup]
 AppId={{A7F3C9B2-4E1D-4A89-9C3E-8B2F1D5E6A01}
 AppName=GamesBai Launcher
-AppVersion=6.6.0
+AppVersion=6.7.0
 AppPublisher=GamesBai Launcher
 DefaultDirName={autopf}\GamesBai Launcher
 DefaultGroupName=GamesBai Launcher
