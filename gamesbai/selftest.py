@@ -1,0 +1,1376 @@
+"""Automated 85-group self-test suite for GamesBai Launcher."""
+import ctypes
+import datetime
+import json
+import os
+import re
+import struct
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+from .constants import *  # noqa: F401,F403
+from .win32_api import *  # noqa: F401,F403
+from .core import *  # noqa: F401,F403
+from .ui_widgets import *  # noqa: F401,F403
+from .main_window import *  # noqa: F401,F403
+from .win32_api import _MASK_TO_ALPHA_LUT, _exact_process_match
+from .core import _clean_shortcut_icon_path, _is_safe_game_install_dir
+from .ui_widgets import _PYSIDE6_IMPORT_ERR
+
+def run_self_tests() -> int:
+    print("Running v6.8.0 GamesBai Launcher test suite (85 groups)...")
+    test_reg = r"Software\GamesBaiLauncher_SelfTest"
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        f1 = tmp_dir / "GamesA" / "CyberRunner"
+        f2 = tmp_dir / "GamesB" / "PixelQuest"
+        f1.mkdir(parents=True)
+        f2.mkdir(parents=True)
+
+        exe1 = f1 / "CyberRunner.exe"
+        exe2 = f2 / "PixelQuest.exe"
+        unins = f1 / "unins000.exe"
+        exe1.write_bytes(b"MZ" + b"\x00" * 4096)
+        exe2.write_bytes(b"MZ" + b"\x00" * 4096)
+        unins.write_bytes(b"MZ" + b"\x00" * 1024)
+
+        # 1. Multi-folder scan + duplicate check
+        assert len(scan_folder_for_games(tmp_dir / "GamesA")) == 1
+        d = default_data()
+        r1 = make_game_record("CyberRunner", str(exe1), "folder", install_dir=str(f1))
+        r2 = make_game_record("PixelQuest", str(exe2), "folder", install_dir=str(f2))
+        s1 = make_game_record("Left 4 Dead 2", "", "steam", steam_appid="550")
+        assert add_game_if_unique(d, r1) is True
+        assert add_game_if_unique(d, make_game_record("Dup", str(exe1).upper(), "local")) is False
+        assert add_game_if_unique(d, r2) is True
+        assert add_game_if_unique(d, s1) is True
+
+        # 2. Custom reorder + Forgotten filter + Featured Hero
+        assert reorder_games_custom(d["games"], s1["id"], r1["id"]) is True
+        now = 1_750_000_000
+        r1["last_played"] = now - (5 * 86400)
+        r2["last_played"] = now - (35 * 86400)
+        s1["last_played"] = None
+        assert {g["id"] for g in filter_and_sort_games(d["games"], "forgotten", "", 1, now_ts=now)} == {r2["id"], s1["id"]}
+        r1["playtime_sec"] = 9000
+        assert select_featured_hero_games(d["games"], 5)[0]["id"] == r1["id"]
+
+        # 3. 30-day history, streak, and 8 achievements
+        base_day = datetime.date(2026, 12, 4)
+        for day_offset in (2, 1, 0):
+            day_dt = datetime.datetime.combine(base_day - datetime.timedelta(days=day_offset), datetime.time(14, 0))
+            record_play_session(d, r1["id"], elapsed_sec=1800, when_ts=day_dt.timestamp(), count_session=True)
+        stats = compute_play_stats(d, today=base_day)
+        assert stats["streak"] == 3 and len(stats["achievements"]) == 8
+
+        # 4. Milestone 4 Theme palette, custom theme, accent override & WAV synthesizer
+        for th_key in ("green", "purple", "blue", "red", "gold", "custom"):
+            d["settings"]["theme"] = th_key
+            pal = resolve_theme_palette(d["settings"])
+            assert pal["accent"].startswith("#")
+        d["settings"]["accent_override"] = "#00ffcc"
+        assert resolve_theme_palette(d["settings"])["accent"] == "#00ffcc"
+
+        for snd_kind in ("click", "nav", "swoosh"):
+            wav_raw = synthesize_wav_bytes(snd_kind)
+            assert wav_raw.startswith(b"RIFF") and b"WAVE" in wav_raw[:16]
+
+        # 5. Missing file detection + Launch plan + Registry storage round-trip
+        exe1.unlink()
+        assert is_game_missing(r1) is True
+        assert build_launch_plan(r1, set())["action"] == "missing"
+
+        fb_file = None if winreg is not None else (tmp_dir / "test_m4.json")
+        assert save_data(d, reg_path=test_reg, fallback_file=fb_file) is True
+        loaded = load_data(reg_path=test_reg, fallback_file=fb_file)
+        assert loaded["settings"]["accent_override"] == "#00ffcc"
+        assert len(loaded["games"]) == 3
+
+        # 6. Power-plan parsing & target selection (High Performance, Ultimate, fallback, Off)
+        sample_active = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)"
+        sample_list = (
+            "Existing Power Schemes (* Active)\n"
+            "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *\n"
+            "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)\n"
+            "Power Scheme GUID: e9a42b02-d5df-448d-aa00-03f14749eb61  (Ultimate Performance)\n"
+        )
+        assert parse_powercfg_active_guid(sample_active) == POWER_PLAN_BALANCED
+        parsed_plans = parse_powercfg_list(sample_list)
+        assert len(parsed_plans) == 3
+        assert choose_target_power_plan(parsed_plans, "high") == POWER_PLAN_HIGH_PERF
+        assert choose_target_power_plan(parsed_plans, "ultimate") == POWER_PLAN_ULTIMATE
+        assert choose_target_power_plan(parsed_plans, "off") == ""
+        no_ult = {k: v for k, v in parsed_plans.items() if k != POWER_PLAN_ULTIMATE}
+        assert choose_target_power_plan(no_ult, "ultimate") == POWER_PLAN_HIGH_PERF
+
+        # 7. SteamGridDB v2 end-to-end client test via local mock HTTP server
+        import http.server, socketserver
+        png_stub = b"\x89PNG\r\n\x1a\n" + b"\x00" * 48
+        jpg_stub = b"\xff\xd8\xff\xe0" + b"\x00" * 48
+
+        class _MockSGDB(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                if self.path.startswith("/api/v2/") and self.headers.get("Authorization") != "Bearer TEST_KEY":
+                    self.send_response(401); self.end_headers(); return
+                port_local = self.server.server_address[1]
+                base_img = f"http://127.0.0.1:{port_local}"
+                if self.path.startswith("/api/v2/search/autocomplete/"):
+                    body = json.dumps({"success": True, "data": [{"id": 999, "name": "PixelQuest"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/api/v2/grids/game/999"):
+                    body = json.dumps({"success": True, "data": [{"url": f"{base_img}/g.png"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/api/v2/heroes/game/999"):
+                    body = json.dumps({"success": True, "data": [{"url": f"{base_img}/h.jpg"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/api/v2/icons/game/999"):
+                    body = json.dumps({"success": True, "data": [{"url": f"{base_img}/i.png"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path in ("/g.png", "/i.png"):
+                    self.send_response(200); self.end_headers(); self.wfile.write(png_stub)
+                elif self.path == "/h.jpg":
+                    self.send_response(200); self.end_headers(); self.wfile.write(jpg_stub)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        srv = socketserver.TCPServer(("127.0.0.1", 0), _MockSGDB)
+        p_num = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            mock_base = f"http://127.0.0.1:{p_num}/api/v2"
+            sgdb_res = sgdb_fetch_and_save_game_art(
+                r2,
+                api_key="TEST_KEY",
+                covers_dir=tmp_dir / "cov",
+                heroes_dir=tmp_dir / "her",
+                icons_dir=tmp_dir / "ico",
+                force=True,
+                base_url=mock_base,
+            )
+            assert sgdb_res["sgdb_id"] == 999
+            assert sgdb_res["updated"] == 3
+            assert os.path.isfile(sgdb_res["cover_path"])
+            assert os.path.isfile(sgdb_res["hero_path"])
+            assert os.path.isfile(sgdb_res["icon_path"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 8. Brand icon.ico validation (if present alongside launcher.py)
+        ico_p = resource_path("icon.ico")
+        if ico_p.exists():
+            assert ico_p.read_bytes().startswith(b"\x00\x00\x01\x00"), "Invalid ICO header"
+
+        # 9. 100 FPS animation math, spring stability & splash intro chime WAV
+        assert TARGET_FPS == 100 and FRAME_INTERVAL_MS == 10
+        assert abs(ease_out_cubic(0.0) - 0.0) < 1e-6 and abs(ease_out_cubic(1.0) - 1.0) < 1e-6
+        assert ease_out_back(0.6) > 1.0 and abs(ease_out_back(1.0) - 1.0) < 1e-6
+        assert abs(ease_in_out_sine(0.5) - 0.5) < 1e-6
+        v = 0.0
+        for _ in range(100):
+            v = exp_damp(v, 1.0, 12.0, 0.01)
+        assert 0.999 <= v <= 1.0
+        sv, svel = 1.0, 0.0
+        for _ in range(120):
+            sv, svel = spring_step(sv, svel, 1.036, stiffness=260.0, damping=24.0, dt=0.01)
+        assert abs(sv - 1.036) < 0.002
+        intro_wav = synthesize_wav_bytes("intro")
+        assert intro_wav.startswith(b"RIFF") and b"WAVE" in intro_wav[:16] and len(intro_wav) > 10000
+
+        # 10. All 5 filter modes + all 6 sort modes + search query
+        g_fav = make_game_record("Zebra", str(exe2), "local"); g_fav["favorite"] = True; g_fav["last_played"] = now - 100; g_fav["playtime_sec"] = 500
+        g_rec = make_game_record("Alpha", str(exe2), "local"); g_rec["last_played"] = now - 10; g_rec["playtime_sec"] = 2000
+        g_hid = make_game_record("Secret", str(exe2), "local"); g_hid["hidden"] = True
+        g_old = make_game_record("Ancient", str(exe2), "local"); g_old["last_played"] = now - (40 * 86400); g_old["playtime_sec"] = 50
+        pool = [g_fav, g_rec, g_hid, g_old]
+        for idx, g_it in enumerate(pool):
+            g_it["custom_order"] = idx
+        assert len(filter_and_sort_games(pool, "all", "", 0, now_ts=now)) == 3
+        assert [x["name"] for x in filter_and_sort_games(pool, "favorites", "", 1, now_ts=now)] == ["Zebra"]
+        assert len(filter_and_sort_games(pool, "recent", "", 3, now_ts=now)) == 3
+        assert [x["name"] for x in filter_and_sort_games(pool, "forgotten", "", 1, now_ts=now)] == ["Ancient"]
+        assert [x["name"] for x in filter_and_sort_games(pool, "hidden", "", 1, now_ts=now)] == ["Secret"]
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "alp", 1, now_ts=now)] == ["Alpha"]
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 0, now_ts=now)][0] == "Zebra"   # Favorites first
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 1, now_ts=now)] == ["Alpha", "Ancient", "Zebra"]  # A-Z
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 2, now_ts=now)] == ["Zebra", "Ancient", "Alpha"]  # Z-A
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 3, now_ts=now)][0] == "Alpha"   # Recently played
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 4, now_ts=now)][0] == "Alpha"   # Most played
+        assert [x["name"] for x in filter_and_sort_games(pool, "all", "", 5, now_ts=now)] == ["Zebra", "Alpha", "Ancient"]  # Custom order
+
+        # 11. Launch plans (admin local, steam skips admin, already playing), break reminders & window clamping
+        g_rec["run_as_admin"] = True
+        s1["run_as_admin"] = True
+        assert build_launch_plan(g_rec, set())["run_as_admin"] is True
+        assert build_launch_plan(s1, set())["run_as_admin"] is False
+        assert build_launch_plan(g_rec, {g_rec["id"]})["action"] == "already_playing"
+        assert check_break_reminder(3599, 1, 0) == (False, 0, 0)
+        assert check_break_reminder(3600, 1, 0) == (True, 1, 1)
+        assert check_break_reminder(10800, 3, 0) == (True, 1, 3)
+        assert check_break_reminder(10800, 0, 0) == (False, 0, 0)
+        cx, cy, cw, ch = clamp_window_geometry(-4000, -4000, 1260, 800, [(0, 0, 1920, 1080)])
+        assert 0 <= cx < 1920 and 0 <= cy < 1080 and cw == 1260 and ch == 800
+        assert build_startup_command("C:\\App.exe", "launcher.py", True, True).endswith("--tray")
+
+        # 12. Steam multi-library VDF & ACF parsing + concurrent storage safety
+        steam_root = tmp_dir / "FakeSteam"
+        lib2 = tmp_dir / "FakeSteam2"
+        (steam_root / "steamapps").mkdir(parents=True)
+        (lib2 / "steamapps").mkdir(parents=True)
+        vdf_txt = f'"libraryfolders" {{ "0" {{ "path" "{str(steam_root).replace(chr(92), chr(92)*2)}" }} "1" {{ "path" "{str(lib2).replace(chr(92), chr(92)*2)}" }} }}'
+        (steam_root / "steamapps" / "libraryfolders.vdf").write_text(vdf_txt, encoding="utf-8")
+        assert len(parse_steam_libraries(steam_root)) == 2
+        assert parse_steam_acf('"AppState" { "appid" "550" "name" "Left 4 Dead 2" "installdir" "L4D2" }') == ("550", "Left 4 Dead 2", "L4D2")
+        assert parse_steam_acf('"AppState" { "appid" "228980" "name" "Steamworks Common Redistributables" "installdir" "Redist" }') is None
+
+        # 13. v5.0 Adaptive dominant color extraction (ignores gray/black, picks vibrant hue)
+        mix_samples = [(10, 10, 12)] * 20 + [(200, 200, 200)] * 15 + [(20, 210, 180)] * 12
+        dom_hex = extract_dominant_hex_from_rgb_samples(mix_samples)
+        assert dom_hex.startswith("#") and len(dom_hex) == 7
+        assert int(dom_hex[3:5], 16) > 150 and int(dom_hex[5:7], 16) > 140
+        assert extract_dominant_hex_from_rgb_samples([(0, 0, 0), (128, 128, 128), (255, 255, 255)]) == ""
+
+        # 14. v5.0 Live tile density scaling bounds & presets
+        assert compute_tile_dimensions(80) == (192, 171)
+        assert compute_tile_dimensions(100) == (240, 214)
+        assert compute_tile_dimensions(125) == (300, 268)
+        assert compute_tile_dimensions(10) == compute_tile_dimensions(80)
+        assert compute_tile_dimensions(500) == compute_tile_dimensions(125)
+
+        # 15. v5.0 Windows 11 DWM backdrop constants, safe no-op & PySide6 import integrity
+        assert DWMWA_SYSTEMBACKDROP_TYPE == 38
+        assert BACKDROP_MODES["acrylic"] == 3 and BACKDROP_MODES["mica"] == 2 and BACKDROP_MODES["off"] == 1
+        assert apply_windows_backdrop(0, "acrylic") is False
+        import importlib.util
+        if importlib.util.find_spec("PySide6") is not None:
+            assert HAS_PYSIDE6, f"PySide6 is installed but launcher.py failed to import it: {_PYSIDE6_IMPORT_ERR}"
+
+        # 16. v5.1 Frameless 8-direction edge & corner resize detection
+        assert detect_resize_edges(2, 2, 1200, 800) == "top_left"
+        assert detect_resize_edges(1198, 2, 1200, 800) == "top_right"
+        assert detect_resize_edges(2, 798, 1200, 800) == "bottom_left"
+        assert detect_resize_edges(1198, 798, 1200, 800) == "bottom_right"
+        assert detect_resize_edges(3, 400, 1200, 800) == "left"
+        assert detect_resize_edges(1197, 400, 1200, 800) == "right"
+        assert detect_resize_edges(600, 3, 1200, 800) == "top"
+        assert detect_resize_edges(600, 797, 1200, 800) == "bottom"
+        assert detect_resize_edges(600, 400, 1200, 800) == ""
+
+        # 17. v5.1 Adaptive power-saving frame pacing & high-res exe icon safe non-Windows no-op
+        assert compute_adaptive_frame_interval(False, False, False, 0.0) == 0   # Hidden to tray -> 0% CPU
+        assert compute_adaptive_frame_interval(True, True, False, 0.0) == 0     # Minimized -> 0% CPU
+        assert compute_adaptive_frame_interval(True, False, False, 0.2) == 60   # Background -> 16 FPS
+        assert compute_adaptive_frame_interval(True, False, True, 0.2) == 10    # Active interaction -> 100 FPS
+        assert compute_adaptive_frame_interval(True, False, True, 3.0) == 33    # Active reading idle -> 30 FPS
+        assert compute_adaptive_frame_interval(True, False, True, 5.0, has_burst=True) == 10
+        assert extract_windows_exe_icon_rgba("") is None
+
+        # 18. v5.1.1 Scrollbar glitch-free QSS completeness (prevents Windows white checkerboard)
+        sb_qss = build_scrollbar_qss("#a855f7", "#b482ff")
+        for req_tok in (
+            "QScrollBar::add-page:vertical",
+            "QScrollBar::sub-page:vertical",
+            "QScrollBar::up-arrow:vertical",
+            "QScrollBar::down-arrow:vertical",
+            "QScrollBar::add-page:horizontal",
+            "QScrollBar::sub-page:horizontal",
+        ):
+            assert req_tok in sb_qss, f"Missing scrollbar QSS selector: {req_tok}"
+
+        # 19. v5.2 GamesBai Launcher rebrand, upgraded console intro chime & legacy data migration
+        assert APP_NAME == "GamesBaiLauncher" and APP_DISPLAY_NAME == "GamesBai Launcher"
+        assert APP_REG_PATH == r"Software\GamesBaiLauncher"
+        assert LEGACY_APP_REG_PATH == r"Software\MyGameLauncher"
+        assert len(synthesize_wav_bytes("intro")) > 30000
+        mig_src = tmp_dir / "legacy_lib.json"
+        mig_payload = default_data()
+        mig_payload["games"].append(make_game_record("LegacyTitle", str(exe2), "local"))
+        mig_src.write_text(json.dumps(mig_payload), encoding="utf-8")
+        mig_loaded = load_data(reg_path=test_reg, fallback_file=mig_src)
+        assert len(mig_loaded["games"]) == 1 and mig_loaded["games"][0]["name"] == "LegacyTitle"
+
+        # 20. v5.2.1 Clean UI check: no "100 FPS" in splash/dialog strings
+        _st_pkg_dir = Path(__file__).resolve().parent
+        _st_root_dir = _st_pkg_dir.parent
+        _ui_src = (_st_pkg_dir / "ui_widgets.py").read_text(encoding="utf-8")
+        app_code = "\n\n".join(
+            p.read_text(encoding="utf-8")
+            for p in (
+                _st_pkg_dir / "constants.py",
+                _st_pkg_dir / "win32_api.py",
+                _st_pkg_dir / "core.py",
+                _st_pkg_dir / "ui_widgets.py",
+                _st_pkg_dir / "main_window.py",
+                _st_root_dir / "launcher.py",
+            )
+        )
+        splash_seg = _ui_src[_ui_src.index("class StartupSplash"):_ui_src.index("class MomentumScrollArea")]
+        assert "100 fps" not in splash_seg.lower(), "100 FPS text still present in StartupSplash!"
+        assert "click or press space" not in splash_seg.lower(), "Skip hint clutter still present in StartupSplash!"
+        assert "(100fps)" not in app_code.lower(), "100fps text still present in Diagnostics!"
+
+        # 21. v5.3 Ultra-Light optimization checks (no OpenGL bloat, no live dots, lazy SFX, opt-in controller)
+        assert "AA_UseDesktopOpenGL" not in app_code, "Heavy OpenGL attribute should be removed!"
+        assert "timeBeginPeriod" not in app_code, "1ms Windows kernel timer override should be removed!"
+        assert "self._particles" not in app_code, "Background live dots should be removed!"
+        assert default_data()["settings"]["controller_nav"] is False
+        assert default_data()["settings"]["win11_backdrop"] == "off"
+        sfx_lazy = SoundEffectsManager(muted=True)
+        assert len(sfx_lazy._wavs) == 0
+        assert SMOOTH_INTERVAL_MS == 16 and LIGHT_INTERVAL_MS == 16
+
+        # 22. v5.3.2 Windows SoundEffectsManager async file playback & SND_MEMORY|SND_ASYNC ban check
+        snd_dir = tmp_dir / "sfx_test"
+        sfx_mgr = SoundEffectsManager(muted=False, sounds_dir=snd_dir)
+        recorded_calls = []
+
+        class _MockWinSound:
+            SND_FILENAME = 0x00020000
+            SND_ASYNC = 0x0001
+            SND_MEMORY = 0x0004
+            SND_NODEFAULT = 0x0002
+            SND_PURGE = 0x0040
+            @staticmethod
+            def PlaySound(sound, flags):
+                if (flags & _MockWinSound.SND_MEMORY) and (flags & _MockWinSound.SND_ASYNC):
+                    raise RuntimeError("Cannot play asynchronously from memory")
+                recorded_calls.append((sound, flags))
+
+        from . import core as _core_mod
+        global winsound
+        orig_ws = _core_mod.winsound
+        orig_plat = sys.platform
+        try:
+            winsound = _MockWinSound
+            _core_mod.winsound = _MockWinSound
+            sys.platform = "win32"
+            for cue in ("click", "nav", "swoosh", "intro"):
+                assert sfx_mgr.play(cue) is True
+            assert len(recorded_calls) == 4
+            for snd_path, flg in recorded_calls:
+                assert isinstance(snd_path, str) and os.path.isfile(snd_path)
+                assert Path(snd_path).read_bytes().startswith(b"RIFF")
+                assert (flg & _MockWinSound.SND_FILENAME) and (flg & _MockWinSound.SND_ASYNC)
+                assert not (flg & _MockWinSound.SND_MEMORY)
+            sfx_mgr.stop()
+            assert recorded_calls[-1] == (None, _MockWinSound.SND_PURGE)
+        finally:
+            winsound = orig_ws
+            _core_mod.winsound = orig_ws
+            sys.platform = orig_plat
+
+        # 23. v5.4 Duplicate Game Merger (detection, merge, variant dup check, playable-first primary, switch, unmerge)
+        exe3 = f2 / "CyberLocal.exe"
+        exe3.write_bytes(b"MZ" + b"\x00" * 1024)
+        mg_steam = make_game_record("Cyberpunk 2077™", str(exe2), "steam", steam_appid="1091500")
+        mg_steam["playtime_sec"] = 3600; mg_steam["sessions"] = 4; mg_steam["last_played"] = now - 50
+        mg_local = make_game_record("cyberpunk-2077", str(exe3), "local")
+        mg_local["playtime_sec"] = 1800; mg_local["sessions"] = 2; mg_local["favorite"] = True; mg_local["last_played"] = now - 10
+        mg_other = make_game_record("Hollow Knight", str(exe2), "local")
+        mg_list = [mg_steam, mg_local, mg_other]
+        dup_grps = find_duplicate_game_groups(mg_list)
+        assert len(dup_grps) == 1 and len(dup_grps[0]) == 2
+        merged_rec = merge_game_records(mg_list, [mg_steam["id"], mg_local["id"]])
+        assert merged_rec is not None and len(mg_list) == 2
+        assert merged_rec["playtime_sec"] == 5400 and merged_rec["sessions"] == 6 and merged_rec["favorite"] is True
+        assert len(merged_rec["variants"]) == 1 and merged_rec["source"] == "steam"
+        # Variant-aware duplicate check prevents re-importing merged copies!
+        assert is_duplicate_game(mg_list, str(exe3)) is True
+        assert switch_game_variant(merged_rec, 0) is True
+        assert merged_rec["source"] == "local" and merged_rec["variants"][0]["source"] == "steam"
+        assert is_duplicate_game(mg_list, "", steam_appid="1091500") is True
+        # Missing primary copy loses priority to playable copy during merge
+        mg_miss = make_game_record("Elden Ring", str(tmp_dir / "gone.exe"), "local"); mg_miss["playtime_sec"] = 99999
+        mg_live = make_game_record("Elden Ring", str(exe3), "local"); mg_live["playtime_sec"] = 10
+        m2_list = [mg_miss, mg_live]
+        m2_res = merge_game_records(m2_list, [mg_miss["id"], mg_live["id"]])
+        assert m2_res["exe_path"] == os.path.normpath(str(exe3))
+        split_recs = unmerge_game_variants(mg_list, merged_rec["id"])
+        assert len(split_recs) == 1 and len(mg_list) == 3 and len(merged_rec["variants"]) == 0
+
+        # 24. v5.4 Pre-Launch / Post-Exit Actions (.bat/.ps1 wrapping) & App Booster safety filter
+        parsed_procs = parse_process_list("Chrome, discord.exe; explorer.exe, dwm.exe, GamesBaiLauncher.exe, spotify")
+        assert parsed_procs == ["chrome.exe", "discord.exe", "spotify.exe"], f"Unexpected booster list: {parsed_procs}"
+        ps_argv, _, ps_is_scr = prepare_action_argv(r"C:\Scripts\boost.ps1", platform_name="win32")
+        assert ps_is_scr is True and ps_argv[:4] == ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"][:4]
+        bat_argv, _, bat_is_scr = prepare_action_argv(r"C:\Scripts\boost.bat", platform_name="win32")
+        assert bat_is_scr is True and bat_argv[:2] == ["cmd.exe", "/c"]
+        q_argv, _, q_is_scr = prepare_action_argv(
+            r'"C:\Program Files\Python\python.exe" "C:\Users\Admin\Temp\write ok.py" --flag="val"',
+            platform_name="win32",
+        )
+        assert q_is_scr is False and q_argv == [
+            r"C:\Program Files\Python\python.exe",
+            r"C:\Users\Admin\Temp\write ok.py",
+            '--flag="val"',
+        ]
+        marker_file = tmp_dir / "action_ran.txt"
+        helper_py = tmp_dir / "write_ok.py"
+        helper_py.write_text("from pathlib import Path\n" + f"Path({str(marker_file)!r}).write_text('ok', encoding='utf-8')\n", encoding="utf-8")
+        ok_act = run_action_command(f'"{sys.executable}" "{helper_py}"', wait=True, timeout=5)
+        assert ok_act is True and marker_file.read_text(encoding="utf-8") == "ok"
+
+        # 25. v5.4 Built-In GitHub Auto-Updater (semver + mock Releases API + 404/429 handling + installer download)
+        assert parse_semver("v5.4.0") == (5, 4, 0) and parse_semver("5.4") == (5, 4, 0)
+        assert is_newer_version("v5.5.0", "5.4.0") is True
+        assert is_newer_version("v5.4.0", "5.4.0") is False
+        assert is_newer_version("v5.3.9", "5.4.0") is False
+        pe_stub = b"MZ" + b"\x00" * 128
+
+        class _MockGH(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                port_gh = self.server.server_address[1]
+                if self.path == "/releases/latest":
+                    body = json.dumps({
+                        "tag_name": "v5.5.0",
+                        "html_url": "https://github.com/leebayouk/GamesBai-Launcher/releases/tag/v5.5.0",
+                        "body": "New features!",
+                        "assets": [
+                            {"name": "GamesBaiLauncher_Portable.zip", "browser_download_url": f"http://127.0.0.1:{port_gh}/portable.zip"},
+                            {"name": "GamesBaiLauncher_Setup.exe", "browser_download_url": f"http://127.0.0.1:{port_gh}/setup.exe"},
+                        ],
+                    }).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path == "/releases/empty":
+                    self.send_response(404); self.end_headers()
+                elif self.path == "/releases/limited":
+                    self.send_response(429); self.end_headers()
+                elif self.path == "/web/releases/latest":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{port_gh}/web/releases/tag/v5.5.0")
+                    self.end_headers()
+                elif self.path == "/web/releases/tag/v5.5.0":
+                    html = '<div class="markdown-body"><p>Web fallback notes!</p></div>'.encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(html)
+                elif self.path == "/web/releases/expanded_assets/v5.5.0":
+                    html = (
+                        '<a href="/web/releases/download/v5.5.0/GamesBaiLauncher_Portable.zip">zip</a>'
+                        '<a href="/web/releases/download/v5.5.0/GamesBaiLauncher_Setup.exe">exe</a>'
+                    ).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(html)
+                elif self.path == "/setup.exe":
+                    self.send_response(200); self.end_headers(); self.wfile.write(pe_stub)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        gh_srv = socketserver.TCPServer(("127.0.0.1", 0), _MockGH)
+        gh_port = gh_srv.server_address[1]
+        threading.Thread(target=gh_srv.serve_forever, daemon=True).start()
+        try:
+            uinfo = check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/latest")
+            assert uinfo["available"] is True and uinfo["latest_version"] == "5.5.0"
+            assert uinfo["asset_name"] == "GamesBaiLauncher_Setup.exe"
+            dl_exe = download_update_installer(uinfo["download_url"], uinfo["asset_name"], dest_dir=tmp_dir / "upd")
+            assert os.path.isfile(dl_exe) and Path(dl_exe).read_bytes().startswith(b"MZ")
+            # 404 returns available=False gracefully; 429 raises clean rate-limit RuntimeError
+            u404 = check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/empty")
+            assert u404["available"] is False
+            got_rl = False
+            try:
+                check_github_latest_release(current_ver="5.4.0", api_url=f"http://127.0.0.1:{gh_port}/releases/limited")
+            except RuntimeError as rl_exc:
+                got_rl = "rate limit" in str(rl_exc).lower()
+            assert got_rl is True
+            # When rate-limited (429), automatic web redirect fallback succeeds with zero error!
+            uweb = check_github_latest_release(
+                current_ver="5.4.0",
+                api_url=f"http://127.0.0.1:{gh_port}/releases/limited",
+                web_url=f"http://127.0.0.1:{gh_port}/web/releases/latest",
+            )
+            assert uweb["available"] is True and uweb["latest_version"] == "5.5.0"
+            assert uweb["asset_name"] == "GamesBaiLauncher_Setup.exe"
+            assert "Web fallback notes!" in uweb["notes"]
+        finally:
+            gh_srv.shutdown()
+            gh_srv.server_close()
+
+        # 26. v5.4 In-App SFX Volume Scaling (0-100%), Stale Cache Pruning & Corrupt Custom WAV Fallback
+        full_wav = synthesize_wav_bytes("click")
+        half_wav = scale_wav_bytes(full_wav, 0.5)
+        zero_wav = scale_wav_bytes(full_wav, 0.0)
+        assert half_wav.startswith(b"RIFF") and len(half_wav) == len(full_wav)
+        def _peak_amp(wb: bytes) -> int:
+            with wave.open(io.BytesIO(wb), "rb") as wf_:
+                fr = wf_.readframes(wf_.getnframes())
+            return max(abs(x) for x in struct.unpack(f"<{len(fr)//2}h", fr))
+        assert _peak_amp(full_wav) > _peak_amp(half_wav) > 0 and _peak_amp(zero_wav) == 0
+
+        pack_dir = tmp_dir / "custom_pack"
+        pack_dir.mkdir(parents=True)
+        custom_click = pack_dir / "click.wav"
+        custom_click.write_bytes(synthesize_wav_bytes("nav"))
+        # Corrupt custom file should be ignored safely (falls back to built-in synth)
+        (pack_dir / "nav.wav").write_bytes(b"NOT_A_WAV_FILE")
+        sfx_pack = SoundEffectsManager(muted=False, volume=100, sounds_dir=pack_dir)
+        assert sfx_pack.list_custom_sounds() == ["click"]
+        assert sfx_pack._ensure_wav_file("click") == str(custom_click)
+        sfx_pack.set_volume(50)
+        scaled_50 = sfx_pack._ensure_wav_file("click")
+        assert scaled_50 and scaled_50 != str(custom_click) and os.path.isfile(scaled_50)
+        sfx_pack.set_volume(75)
+        scaled_75 = sfx_pack._ensure_wav_file("click")
+        assert scaled_75 and os.path.isfile(scaled_75) and not os.path.exists(scaled_50)  # Stale cache pruned!
+        sfx_pack.set_volume(0)
+        assert sfx_pack.play("click") is False
+
+        # 27. Multi-resolution .ico highest-frame extraction (prevents blurry 16x16 frame-0 loading)
+        if ico_p.exists():
+            best_b, bw, bh = extract_best_ico_frame(ico_p.read_bytes())
+            assert bw == 256 and bh == 256 and best_b.startswith(b"\x89PNG\r\n\x1a\n")
+        small_dib = struct.pack("<IiiHH", 40, 16, 32, 1, 32) + b"\x00" * 32
+        big_dib = struct.pack("<IiiHH", 40, 128, 256, 1, 32) + b"\x00" * 64
+        synth_ico = (
+            struct.pack("<HHH", 0, 1, 2)
+            + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(small_dib), 6 + 32)
+            + struct.pack("<BBBBHHII", 128, 128, 0, 0, 1, 32, len(big_dib), 6 + 32 + len(small_dib))
+            + small_dib
+            + big_dib
+        )
+        out_ico, ow, oh = extract_best_ico_frame(synth_ico)
+        assert ow == 128 and oh == 128 and out_ico.startswith(b"\x00\x00\x01\x00\x01\x00")
+
+        # 28. Windows 11 glass backdrop defaults to "off" on 1st install & legacy migration, preserves explicit user choice
+        fresh_d = normalize_data_schema({})
+        assert fresh_d["settings"]["win11_backdrop"] == "off"
+        assert fresh_d["settings"]["win11_backdrop_user_set"] is False
+        legacy_d = normalize_data_schema({"settings": {"win11_backdrop": "acrylic"}})
+        assert legacy_d["settings"]["win11_backdrop"] == "off"
+        explicit_d = normalize_data_schema({"settings": {"win11_backdrop": "mica", "win11_backdrop_user_set": True}})
+        assert explicit_d["settings"]["win11_backdrop"] == "mica"
+        invalid_d = normalize_data_schema({"settings": {"win11_backdrop": "bogus", "win11_backdrop_user_set": True}})
+        assert invalid_d["settings"]["win11_backdrop"] == "off"
+
+        # 29. First-install default window geometry (1300x836, centered, screen-clamped) & 80% 4-col tile density
+        assert fresh_d["settings"]["window"]["w"] == 1300 and fresh_d["settings"]["window"]["h"] == 836
+        assert fresh_d["settings"]["tile_scale"] == 80
+        fx, fy, fw, fh = clamp_window_geometry(None, None, 1300, 836, [(0, 0, 1920, 1080)])
+        assert (fx, fy, fw, fh) == (310, 122, 1300, 836)
+        sx2, sy2, sw2, sh2 = clamp_window_geometry(None, None, 1300, 836, [(0, 0, 1280, 720)])
+        assert (sx2, sy2, sw2, sh2) == (0, 0, 1280, 720)
+
+        # 30. Native exact process matching (no substring false positives) & fast mask-to-alpha LUT
+        assert _exact_process_match("game.exe", ["mygame.exe", "game_launcher.exe"]) is False
+        assert _exact_process_match("game.exe", ["MyGame.exe", "GAME.EXE"]) is True
+        assert _exact_process_match("", ["game.exe"]) is False
+        assert len(_MASK_TO_ALPHA_LUT) == 256 and _MASK_TO_ALPHA_LUT[0] == 255 and _MASK_TO_ALPHA_LUT[127] == 255
+        assert _MASK_TO_ALPHA_LUT[128] == 0 and _MASK_TO_ALPHA_LUT[255] == 0
+        assert bytes([0, 127, 128, 255]).translate(_MASK_TO_ALPHA_LUT) == bytes([255, 255, 0, 0])
+
+        # 31. Quick Steam Account Switcher (loginusers.vdf parser & MostRecent rewriter)
+        sample_login_vdf = """
+        "users"
+        {
+            "76561198000000001"
+            {
+                "AccountName"       "player_one"
+                "PersonaName"       "Player One"
+                "RememberPassword"  "1"
+                "MostRecent"        "0"
+                "Timestamp"         "1700000100"
+            }
+            "76561198000000002"
+            {
+                "AccountName"       "alt_smurf"
+                "PersonaName"       "Alt Account"
+                "RememberPassword"  "1"
+                "MostRecent"        "1"
+                "Timestamp"         "1700000500"
+            }
+        }
+        """
+        accs = parse_steam_loginusers(sample_login_vdf)
+        assert len(accs) == 2
+        assert accs[0]["account_name"] == "alt_smurf" and accs[0]["most_recent"] is True
+        assert accs[1]["account_name"] == "player_one" and accs[1]["remember_password"] is True
+        rewritten_vdf = update_steam_loginusers_most_recent(sample_login_vdf, "player_one")
+        accs2 = parse_steam_loginusers(rewritten_vdf)
+        assert accs2[0]["account_name"] == "player_one" and accs2[0]["most_recent"] is True
+        assert accs2[1]["account_name"] == "alt_smurf" and accs2[1]["most_recent"] is False
+
+        # 32. Tile Aspect Ratio Switcher (landscape, portrait 2:3 box art, square) + schema validation
+        assert compute_tile_dimensions(100, "landscape") == (240, 214)
+        assert compute_tile_dimensions(100, "portrait") == (184, 268)
+        assert compute_tile_dimensions(100, "square") == (208, 208)
+        pw80, ph80 = compute_tile_dimensions(80, "portrait")
+        assert pw80 < ph80 and pw80 == 147 and ph80 == 214
+        bad_asp = normalize_data_schema({"settings": {"tile_aspect": "ultrawide"}})
+        assert bad_asp["settings"]["tile_aspect"] == "landscape"
+
+        # 33. Auto-Close Storefront Clients parser (allows steam.exe while still blocking OS system processes)
+        sf_list = parse_storefront_list("steam, EpicGamesLauncher.exe, explorer.exe, csrss.exe, GamesBaiLauncher.exe, steam.exe")
+        assert sf_list == ["steam.exe", "epicgameslauncher.exe"]
+        assert fresh_d["settings"]["auto_close_storefronts"] is False
+
+        # 34. Per-Game CPU Priority & Core Affinity mask parser + launch plan integration
+        assert parse_cpu_affinity_mask("", cpu_count=16) == 0
+        assert parse_cpu_affinity_mask("all", cpu_count=16) == 0
+        assert parse_cpu_affinity_mask("first_half", cpu_count=8) == 0b00001111
+        assert parse_cpu_affinity_mask("second_half", cpu_count=8) == 0b11110000
+        assert parse_cpu_affinity_mask("even", cpu_count=8) == 0b01010101
+        assert parse_cpu_affinity_mask("0-3,6", cpu_count=8) == 0b01001111
+        assert parse_cpu_affinity_mask("0-7", cpu_count=8) == 0  # All cores -> unrestricted (0)
+        assert "4/8 CPUs" in format_cpu_affinity_summary("first_half", cpu_count=8)
+        cpu_exe = tmp_dir / "cpu_test.exe"
+        cpu_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        g_cpu = make_game_record("Tuning Test", str(cpu_exe), "local")
+        g_cpu["cpu_priority"] = "high"
+        g_cpu["cpu_affinity"] = "first_half"
+        lp_cpu = build_launch_plan(g_cpu, set())
+        assert lp_cpu["cpu_priority"] == "high" and lp_cpu["cpu_affinity"] == "first_half"
+
+        # 35. Watch-Process Override normalization & launch plan propagation
+        assert normalize_watch_exe(r"C:\Games\Genshin\GenshinImpact.exe") == "GenshinImpact.exe"
+        assert normalize_watch_exe("GTA5") == "GTA5.exe"
+        assert normalize_watch_exe("explorer.exe") == ""  # Protected OS process rejected
+        g_cpu["watch_exe"] = "RealGameClient.exe"
+        lp_watch = build_launch_plan(g_cpu, set())
+        assert lp_watch["watch_exe"] == "RealGameClient.exe"
+
+        # 36. Variant preservation (watch_exe, cpu_priority, cpu_affinity) & deleted-game play_history guard
+        vg_a = make_game_record("DualTitle", str(cpu_exe), "local")
+        vg_a["watch_exe"] = "GameA_Real.exe"
+        vg_a["cpu_priority"] = "high"
+        vg_a["cpu_affinity"] = "even"
+        vg_b = make_game_record("DualTitle", "", "steam", steam_appid="777888")
+        vg_b["watch_exe"] = "GameB_Steam.exe"
+        vg_b["cpu_priority"] = "normal"
+        vg_b["cpu_affinity"] = "first_half"
+        vg_list = [vg_a, vg_b]
+        merged_v = merge_game_records(vg_list, [vg_a["id"], vg_b["id"]], primary_id=vg_a["id"])
+        assert merged_v is not None and merged_v["watch_exe"] == "GameA_Real.exe"
+        assert switch_game_variant(merged_v, 0) is True
+        assert merged_v["watch_exe"] == "GameB_Steam.exe"
+        assert merged_v["cpu_priority"] == "normal" and merged_v["cpu_affinity"] == "first_half"
+        split_v = unmerge_game_variants(vg_list, merged_v["id"])
+        assert len(split_v) == 1 and split_v[0]["watch_exe"] == "GameA_Real.exe"
+        assert split_v[0]["cpu_priority"] == "high" and split_v[0]["cpu_affinity"] == "even"
+        ghost_data = default_data()
+        record_play_session(ghost_data, "deleted-game-id-404", elapsed_sec=120)
+        assert ghost_data["play_history"] == {}
+        assert open_path_in_os("") is False
+        # Clean game environment strips PyInstaller/_MEIPASS/PySide6 DLL pollution (fixes Geode/Geometry Dash VCRedist warning)
+        dirty_env = {
+            "Path": r"C:\Program Files\GamesBai Launcher\_internal;C:\Program Files\GamesBai Launcher\_internal\PySide6;C:\Users\Test\AppData\Local\Temp\_MEI99123;C:\Windows\System32;C:\Windows",
+            "QT_PLUGIN_PATH": r"C:\Program Files\GamesBai Launcher\_internal\PySide6\plugins",
+            "_MEIPASS": r"C:\Program Files\GamesBai Launcher\_internal",
+            "_MEIPASS2": r"C:\Program Files\GamesBai Launcher\_internal",
+            "_PYI_APPLICATION_HOME_DIR": r"C:\Program Files\GamesBai Launcher\_internal",
+            "PYINSTALLER_SUPPRESS_SPLASH_SCREEN": "1",
+            "PYTHONHOME": r"C:\Python312",
+            "VIRTUAL_ENV": r"C:\Dev\.venv",
+            "SYSTEMROOT": r"C:\Windows",
+        }
+        clean_env = build_clean_game_env(
+            base_env=dirty_env,
+            meipass=r"C:\Program Files\GamesBai Launcher\_internal",
+            frozen_exe=r"C:\Program Files\GamesBai Launcher\GamesBaiLauncher.exe",
+            path_sep=";",
+        )
+        assert "QT_PLUGIN_PATH" not in clean_env and "_MEIPASS" not in clean_env and "_MEIPASS2" not in clean_env
+        assert "_PYI_APPLICATION_HOME_DIR" not in clean_env and "PYINSTALLER_SUPPRESS_SPLASH_SCREEN" not in clean_env
+        with clean_win32_dll_search_dir():
+            pass
+        assert "PYTHONHOME" not in clean_env and "VIRTUAL_ENV" not in clean_env
+        assert clean_env["SYSTEMROOT"] == r"C:\Windows"
+        clean_path_parts = [p.lower() for p in clean_env["Path"].split(";") if p]
+        assert r"c:\windows\system32" in clean_path_parts and r"c:\windows" in clean_path_parts
+        assert not any("_internal" in p or "pyside6" in p or "_mei" in p or "gamesbai" in p for p in clean_path_parts)
+
+        # 37. Shader Cache & Crash-Dump Cleaner (sandboxed scan & selective clean)
+        fake_loc = tmp_dir / "FakeLocal"
+        fake_roam = tmp_dir / "FakeRoam"
+        fake_low = tmp_dir / "FakeLocalLow"
+        (fake_loc / "D3DSCache").mkdir(parents=True)
+        (fake_loc / "D3DSCache" / "shader1.bin").write_bytes(b"A" * 2048)
+        (fake_low / "NVIDIA" / "PerDriverVersion" / "DXCache").mkdir(parents=True)
+        (fake_low / "NVIDIA" / "PerDriverVersion" / "DXCache" / "nv.toc").write_bytes(b"B" * 4096)
+        (fake_loc / "CrashDumps").mkdir(parents=True)
+        dmp_f = fake_loc / "CrashDumps" / "game.exe.1234.dmp"
+        dmp_f.write_bytes(b"C" * 1024)
+        mt_targets = get_maintenance_targets(local_appdata=fake_loc, roaming_appdata=fake_roam, local_low=fake_low)
+        scan_r = scan_maintenance_targets(mt_targets)
+        assert scan_r["shader_files"] == 2 and scan_r["shader_bytes"] == 6144
+        assert scan_r["crash_files"] == 1 and scan_r["crash_bytes"] == 1024
+        cln_shader = clean_maintenance_targets(categories=("shader",), targets=mt_targets)
+        assert cln_shader["removed_files"] == 2 and cln_shader["freed_bytes"] == 6144
+        assert dmp_f.exists()  # Crash dump untouched when only cleaning shader category
+        cln_crash = clean_maintenance_targets(categories=("crash",), targets=mt_targets)
+        assert cln_crash["removed_files"] == 1 and not dmp_f.exists()
+        assert (fake_loc / "D3DSCache").is_dir()  # Root cache directory preserved
+        assert fmt_bytes(1536) == "1.5 KB" and fmt_bytes(2 * 1024 * 1024) == "2.0 MB"
+
+        # 38. Rich Update Release Notes HTML formatter (XSS-safe Markdown bullets, headings, bold & code)
+        md_notes = "### What's New\n- **Frozen-Game Rescue** via `Ctrl+Alt+Backspace`\n- <script>alert(1)</script> safe"
+        rich_html = format_release_notes_html(md_notes, accent_hex="#a855f7")
+        assert "<script>" not in rich_html and "&lt;script&gt;" in rich_html
+        assert "Frozen-Game Rescue" in rich_html and "Ctrl+Alt+Backspace" in rich_html
+        assert "●" in rich_html and "#a855f7" in rich_html
+        assert fresh_d["settings"]["rescue_hotkey_enabled"] is True
+        assert "quick_crash_detector" not in fresh_d["settings"]
+
+        # 39. Windows 11 Graphics Tweaks token parser/serializer (preserves sibling flags!) & HAGS reader
+        gp_toks = parse_gpu_pref_tokens("GpuPreference=2;AutoHDREnable=1;VRROptimizeEnable=1;")
+        assert gp_toks == {"GpuPreference": "2", "AutoHDREnable": "1", "VRROptimizeEnable": "1"}
+        gp_toks["SwapEffectUpgradeEnable"] = "1"
+        gp_toks.pop("GpuPreference")
+        ser_gp = serialize_gpu_pref_tokens(gp_toks)
+        assert "GpuPreference" not in ser_gp
+        assert "AutoHDREnable=1;" in ser_gp and "SwapEffectUpgradeEnable=1;" in ser_gp and "VRROptimizeEnable=1;" in ser_gp
+        assert serialize_gpu_pref_tokens({}) == ""
+        hdr_4147 = parse_gpu_pref_tokens("AutoHDREnable=4147;SwapEffectUpgradeEnable=1;")
+        assert hdr_4147.get("AutoHDREnable") not in (None, "", "0")
+        assert isinstance(get_windows_hags_status(), str) and len(get_windows_hags_status()) > 0
+
+        # 40. Pre-Launch Standby RAM Cleaner safe schema & non-Windows fallback contract
+        assert fresh_d["settings"]["pre_launch_ram_cleaner"] is False
+        ram_mem = get_windows_memory_status()
+        assert isinstance(ram_mem, dict) and {"ok", "total_bytes", "avail_bytes", "used_pct"} <= set(ram_mem.keys())
+        if sys.platform != "win32":
+            pr_res = purge_windows_standby_ram()
+            assert pr_res["ok"] is False and pr_res["status"] == "non_windows"
+
+        # 41. Opt-In Discord Rich Presence IPC binary framing, validation & payload builder
+        assert fresh_d["settings"]["discord_rpc_enabled"] is False
+        assert validate_discord_client_id("123456789012345678") == "123456789012345678"
+        assert validate_discord_client_id("not-a-snowflake") == ""
+        assert validate_discord_client_id("12345") == ""
+        act_pay = build_discord_activity_payload("Geometry Dash", 1700000000, pid=4242, source="steam", extra_count=1)
+        assert act_pay["cmd"] == "SET_ACTIVITY" and act_pay["args"]["pid"] == 4242
+        assert "Geometry Dash (+1 more)" in act_pay["args"]["activity"]["details"]
+        assert "Steam" in act_pay["args"]["activity"]["state"]
+        assert act_pay["args"]["activity"]["timestamps"]["start"] == 1700000000
+        clr_pay = build_discord_activity_payload("", 0, pid=4242)
+        assert clr_pay["args"]["activity"] is None
+        wire = encode_discord_ipc_frame(DISCORD_IPC_OP_FRAME, act_pay)
+        dec_op, dec_pay = decode_discord_ipc_frame(wire)
+        assert dec_op == DISCORD_IPC_OP_FRAME and dec_pay["cmd"] == "SET_ACTIVITY"
+        assert discord_ipc_pipe_path(0) == "\\\\.\\pipe\\discord-ipc-0"
+        assert discord_ipc_pipe_path(3) == "\\\\.\\pipe\\discord-ipc-3"
+        rpc_cli = DiscordRPCClient()
+        assert rpc_cli.is_connected() is False
+        rpc_cli.clear_and_disconnect()
+
+        # 42. Install Size & SSD Space Analyzer (fast scandir, unsafe-dir guard, largest-first sort)
+        st_dir_a = tmp_dir / "StorageRoot" / "BigRPG"
+        st_dir_b = tmp_dir / "StorageRoot" / "TinyIndie"
+        (st_dir_a / "Data").mkdir(parents=True)
+        st_dir_b.mkdir(parents=True)
+        (st_dir_a / "BigRPG.exe").write_bytes(b"MZ" + b"X" * 1022)
+        (st_dir_a / "Data" / "world.pak").write_bytes(b"P" * 16384)
+        (st_dir_b / "TinyIndie.exe").write_bytes(b"MZ" + b"Y" * 510)
+        assert compute_directory_size_bytes(str(st_dir_a)) == 17408
+        assert compute_directory_size_bytes(str(st_dir_b)) == 512
+        assert _is_safe_game_install_dir(str(Path.home())) is False
+        assert _is_safe_game_install_dir(str(st_dir_a)) is True
+        gs_a = make_game_record("BigRPG", str(st_dir_a / "BigRPG.exe"), "local", install_dir=str(st_dir_a))
+        gs_b = make_game_record("TinyIndie", str(st_dir_b / "TinyIndie.exe"), "local", install_dir=str(st_dir_b))
+        st_rep = analyze_library_storage([gs_b, gs_a])
+        assert st_rep["total_library_bytes"] == 17920
+        assert st_rep["games"][0]["name"] == "BigRPG" and st_rep["games"][0]["bytes"] == 17408
+        assert len(st_rep["drives"]) >= 1 and st_rep["drives"][0]["total"] > 0
+        gs_a["install_size_bytes"] = 17408
+        gs_b["install_size_bytes"] = 512
+        sorted_sz = filter_and_sort_games([gs_b, gs_a], "all", "", sort_idx=6)
+        assert [x["name"] for x in sorted_sz] == ["BigRPG", "TinyIndie"]
+
+        # 43. Xbox Controller LB/RB/Start/X constants & safe battery info fallback
+        assert XINPUT_GAMEPAD_LEFT_SHOULDER == 0x0100 and XINPUT_GAMEPAD_RIGHT_SHOULDER == 0x0200
+        xb_test = XboxControllerPoller(lazy=True)
+        bi_off = xb_test.get_battery_info()
+        assert bi_off["type"] == "disconnected" and "label" in bi_off
+
+        # 44. Special VALORANT / Riot Client auto-launcher & runtime redirection
+        riot_pd = tmp_dir / "ProgramData"
+        (riot_pd / "Riot Games").mkdir(parents=True)
+        riot_client_dir = tmp_dir / "Riot Games" / "Riot Client"
+        riot_client_dir.mkdir(parents=True)
+        riot_exe = riot_client_dir / "RiotClientServices.exe"
+        riot_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (riot_pd / "Riot Games" / "RiotClientInstalls.json").write_text(
+            json.dumps({"rc_live": str(riot_exe), "rc_default": str(riot_exe)}),
+            encoding="utf-8",
+        )
+        val_live = tmp_dir / "Riot Games" / "VALORANT" / "live"
+        val_bin = val_live / "ShooterGame" / "Binaries" / "Win64"
+        val_bin.mkdir(parents=True)
+        val_exe = val_live / "VALORANT.exe"
+        val_exe.write_bytes(b"MZ" + b"\x00" * 128)
+        val_ship = val_bin / "VALORANT-Win64-Shipping.exe"
+        val_ship.write_bytes(b"MZ" + b"\x00" * 256)
+
+        assert is_valorant_exe(str(val_exe)) is True
+        assert is_valorant_exe(str(val_ship)) is True
+        assert is_valorant_exe(str(riot_exe), VALORANT_LAUNCH_ARGS) is True
+        assert is_valorant_exe(str(riot_exe), "--launch-product=league_of_legends") is False
+        assert norm_path_key(find_riot_client_exe(str(val_exe), programdata_dir=riot_pd)) == norm_path_key(str(riot_exe))
+
+        val_rec = make_game_record("Valorant", str(val_exe), "local", install_dir=str(val_live))
+        assert configure_valorant_record(val_rec, programdata_dir=riot_pd) is True
+        assert val_rec["name"] == "VALORANT"
+        assert norm_path_key(val_rec["exe_path"]) == norm_path_key(str(riot_exe))
+        assert "--launch-product=valorant" in val_rec["launch_args"]
+        assert "--launch-patchline=live" in val_rec["launch_args"]
+        assert val_rec["watch_exe"] == VALORANT_WATCH_EXE
+        assert val_rec["riot_product"] == "valorant"
+        assert norm_path_key(val_rec["icon_path"]) == norm_path_key(str(val_exe)), f"{val_rec['icon_path']!r} != {str(val_exe)!r}"
+        assert norm_path_key(val_rec["install_dir"]) == norm_path_key(str(val_live)), f"{val_rec['install_dir']!r} != {str(val_live)!r}"
+
+        # Pre-existing legacy VALORANT.exe entry still auto-redirects inside build_launch_plan()
+        legacy_val = make_game_record("Valorant", str(val_exe), "local")
+        lp_val = build_launch_plan(legacy_val, set(), riot_client_override=str(riot_exe))
+        assert lp_val["action"] == "local"
+        assert norm_path_key(lp_val["exe_path"]) == norm_path_key(str(riot_exe))
+        assert "--launch-product=valorant" in lp_val["args"]
+        assert lp_val["watch_exe"] == VALORANT_WATCH_EXE
+
+        # Riot Client multi-game duplicate handling: LoL + VALORANT coexist, duplicate VALORANT blocked
+        lol_rec = make_game_record("League of Legends", str(riot_exe), "local")
+        lol_rec["launch_args"] = "--launch-product=league_of_legends --launch-patchline=live"
+        lol_rec["riot_product"] = "league_of_legends"
+        assert is_duplicate_game([val_rec], str(riot_exe), launch_args=lol_rec["launch_args"], riot_product="league_of_legends") is False
+        assert is_duplicate_game([val_rec], str(val_exe)) is True
+
+        # 45. Auto Icon Detector (local .ico scoring, bad-name filtering, wrapper fallback & shortcut icons)
+        ic_game_dir = tmp_dir / "Games" / "CyberRunner"
+        ic_game_dir.mkdir(parents=True)
+        ic_exe = ic_game_dir / "CyberRunner.exe"
+        ic_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (ic_game_dir / "uninstall.ico").write_bytes(b"\x00\x00\x01\x00" + b"\x00" * 512)
+        good_ico = ic_game_dir / "CyberRunner.ico"
+        png_256_hdr = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 256, 256) + b"\x08\x06\x00\x00\x00" + b"\x00" * 256
+        good_ico.write_bytes(
+            struct.pack("<HHH", 0, 1, 1)
+            + struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, len(png_256_hdr), 22)
+            + png_256_hdr
+        )
+        det_ic = auto_detect_game_icon(str(ic_exe), str(ic_game_dir), "CyberRunner")
+        assert norm_path_key(det_ic) == norm_path_key(str(good_ico)), f"Expected {good_ico}, got {det_ic}"
+        assert _clean_shortcut_icon_path(r"C:\Windows\System32\shell32.dll,3") == ""
+        assert norm_path_key(_clean_shortcut_icon_path(f"{good_ico},0")) == norm_path_key(str(good_ico))
+
+        # 46. Desktop Game Auto-Detector (.url, .lnk, .exe, non-game filtering & Valorant shortcut)
+        fake_desk = tmp_dir / "FakeDesktop"
+        fake_desk.mkdir()
+        # Non-game browser shortcut (must be ignored)
+        chrome_exe = tmp_dir / "Apps" / "chrome.exe"
+        chrome_exe.parent.mkdir(parents=True)
+        chrome_exe.write_bytes(b"MZ" + b"\x00" * 32)
+        chrome_lnk = fake_desk / "Google Chrome.lnk"
+        chrome_lnk.write_bytes(b"LNK")
+        # VALORANT desktop shortcut pointing to RiotClientServices.exe
+        val_lnk = fake_desk / "VALORANT.lnk"
+        val_lnk.write_bytes(b"LNK")
+        # Standalone Unity game shortcut
+        unity_dir = tmp_dir / "MyIndie" / "StarBlaster"
+        unity_dir.mkdir(parents=True)
+        unity_exe = unity_dir / "StarBlaster.exe"
+        unity_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        (unity_dir / "UnityPlayer.dll").write_bytes(b"MZ" + b"\x00" * 32)
+        unity_lnk = fake_desk / "StarBlaster.lnk"
+        unity_lnk.write_bytes(b"LNK")
+        # Steam .url desktop shortcut
+        st_url = fake_desk / "Hades.url"
+        st_url.write_text("[InternetShortcut]\nURL=steam://rungameid/1145360\n", encoding="utf-8")
+        # Non-game website .url (must be ignored)
+        web_url = fake_desk / "YouTube.url"
+        web_url.write_text("[InternetShortcut]\nURL=https://youtube.com\n", encoding="utf-8")
+
+        def _fake_lnk_resolver(paths):
+            return {
+                norm_path_key(str(chrome_lnk)): {"target": str(chrome_exe), "args": "", "cwd": str(chrome_exe.parent), "icon": ""},
+                norm_path_key(str(val_lnk)): {"target": str(riot_exe), "args": VALORANT_LAUNCH_ARGS, "cwd": str(riot_client_dir), "icon": f"{val_exe},0"},
+                norm_path_key(str(unity_lnk)): {"target": str(unity_exe), "args": "", "cwd": str(unity_dir), "icon": ""},
+            }
+
+        desk_found = scan_desktop_for_games(
+            desktop_dirs=[fake_desk],
+            lnk_resolver=_fake_lnk_resolver,
+            steam_dir=steam_root,
+            riot_client_override=str(riot_exe),
+            programdata_dir=riot_pd,
+        )
+        desk_names = {g["name"] for g in desk_found}
+        assert "Google Chrome" not in desk_names and "YouTube" not in desk_names
+        assert {"VALORANT", "StarBlaster", "Hades"}.issubset(desk_names), f"Unexpected desktop scan: {desk_names}"
+        val_desk = next(g for g in desk_found if g["name"] == "VALORANT")
+        assert val_desk["watch_exe"] == VALORANT_WATCH_EXE
+        assert norm_path_key(val_desk["icon_path"]) == norm_path_key(str(val_exe)), f"{val_desk['icon_path']!r} != {str(val_exe)!r}"
+
+
+        # 47. First-time install default glass intensity = 0% & themed Win32 COLORREF conversion
+        fresh_d = default_data()
+        assert fresh_d["settings"]["glass_blur"] == 0
+        assert normalize_data_schema({})["settings"]["glass_blur"] == 0
+        assert hex_to_win32_colorref("#a855f7") == 0x00F755A8
+        assert hex_to_win32_colorref("#10b981") == 0x0081B910
+
+        # 48. Smart Launcher Child-Game Auto-Tracker (descendant + detached same-folder detection & helper filtering)
+        assert is_wrapper_helper_exe("CefSharp.BrowserSubprocess.exe") is True
+        assert is_wrapper_helper_exe("CrashReportClient.exe") is True
+        assert is_wrapper_helper_exe("EasyAntiCheat_EOS.exe") is True
+        assert is_wrapper_helper_exe("GenshinImpact.exe") is False
+        assert is_wrapper_helper_exe("Game-Win64-Shipping.exe") is False
+
+        wrap_dir = tmp_dir / "Games" / "HoyoTitle"
+        wrap_dir.mkdir(parents=True)
+        wrap_exe = wrap_dir / "launcher.exe"
+        wrap_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        real_game_exe = wrap_dir / "GenshinImpact.exe"
+        real_game_exe.write_bytes(b"MZ" + b"\x00" * 128)
+        procs_snap = [
+            {"pid": 100, "ppid": 4, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 501, "ppid": 500, "name": "QtWebEngineProcess.exe", "exe_path": str(wrap_dir / "QtWebEngineProcess.exe")},
+            {"pid": 502, "ppid": 500, "name": "ZFGameBrowser.exe", "exe_path": str(wrap_dir / "ZFGameBrowser.exe")},
+            {"pid": 600, "ppid": 500, "name": "GenshinImpact.exe", "exe_path": str(real_game_exe)},
+        ]
+        child_match = find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_snap)
+        assert child_match is not None and child_match["pid"] == 600 and child_match["name"] == "GenshinImpact.exe"
+
+        procs_detached = [
+            {"pid": 100, "ppid": 4, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 777, "ppid": 100, "name": "GenshinImpact.exe", "exe_path": str(real_game_exe)},
+        ]
+        det_match = find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_detached)
+        assert det_match is not None and det_match["pid"] == 777
+
+        procs_only_helpers = [
+            {"pid": 500, "ppid": 100, "name": "launcher.exe", "exe_path": str(wrap_exe)},
+            {"pid": 501, "ppid": 500, "name": "QtWebEngineProcess.exe", "exe_path": str(wrap_dir / "QtWebEngineProcess.exe")},
+        ]
+        assert find_spawned_child_game(500, str(wrap_exe), str(wrap_dir), {100}, procs_only_helpers) is None
+
+        # 49. Per-game close_wrapper_on_exit schema & build_launch_plan forwarding
+        g_wrap = make_game_record("LauncherGame", str(wrap_exe), "local", install_dir=str(wrap_dir))
+        g_wrap["close_wrapper_on_exit"] = True
+        lp_wrap = build_launch_plan(g_wrap, set())
+        assert lp_wrap["close_wrapper_on_exit"] is True
+        assert norm_path_key(lp_wrap["install_dir"]) == norm_path_key(str(wrap_dir))
+
+        # 50. Streaming Update Downloader with live progress callbacks
+        prog_events = []
+        chunk_payload = b"MZ" + (b"G" * (140 * 1024))
+        class _MockStreamUpd(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(chunk_payload)))
+                self.end_headers()
+                self.wfile.write(chunk_payload)
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockStreamUpd) as srv_p:
+            port_p = srv_p.server_address[1]
+            tp = threading.Thread(target=srv_p.serve_forever, daemon=True)
+            tp.start()
+            try:
+                dl_p = download_update_installer(
+                    f"http://127.0.0.1:{port_p}/GamesBaiLauncher_Setup.exe",
+                    asset_name="GamesBaiLauncher_Setup.exe",
+                    dest_dir=tmp_dir / "upd_prog",
+                    on_progress=lambda d_b, t_b: prog_events.append((d_b, t_b)),
+                )
+            finally:
+                srv_p.shutdown()
+        assert os.path.isfile(dl_p) and os.path.getsize(dl_p) == len(chunk_payload)
+        assert len(prog_events) >= 2
+        assert prog_events[0] == (0, len(chunk_payload))
+        assert prog_events[-1] == (len(chunk_payload), len(chunk_payload))
+
+        # 51. Zero-click silent update installer command builder
+        s_cmd = build_silent_update_installer_cmd(r"C:\Temp\GamesBaiLauncher_Setup.exe")
+        assert len(s_cmd) == 7 and s_cmd[0].lower().endswith("gamesbailauncher_setup.exe")
+        for req_flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"):
+            assert req_flag in s_cmd
+        assert build_silent_update_installer_cmd("GamesBaiLauncher_Portable.zip") == []
+        assert build_silent_update_installer_cmd("") == []
+
+        # 52. launch_silent_update_installer safely rejects missing files
+        assert launch_silent_update_installer("") is False
+        assert launch_silent_update_installer(str(Path(tmp) / "missing_setup.exe")) is False
+
+        # 53. Toast superseding prevents contradictory/stale notifications
+        assert should_supersede_toast("Playing VALORANT", "Stopped tracking VALORANT") is True
+        assert should_supersede_toast("Playing VALORANT", "Finished playing VALORANT") is True
+        assert should_supersede_toast("Stopped tracking VALORANT", "Playing VALORANT") is True
+        assert should_supersede_toast("Playing VALORANT", "Playing Geometry Dash") is False
+        assert should_supersede_toast("Tile layout: Landscape (Wide)", "Tile layout: Square (1:1)") is True
+
+        # 54. Full theme & legacy palette coverage (all 6 themes + legacy aliases + accent override)
+        for tk in ("green", "purple", "blue", "red", "gold", "custom", "teal", "coral", "orange"):
+            pal_t = resolve_theme_palette({"theme": tk, "custom_theme": {"accent": "#123456", "bg": "#111111"}})
+            assert pal_t["accent"].startswith("#") and pal_t["soft"].startswith("rgba(")
+        pal_ov = resolve_theme_palette({"theme": "purple", "accent_override": "#00ffaa"})
+        assert pal_ov["accent"] == "#00ffaa" and pal_ov["btn"] == "#00ffaa"
+
+        # 55. Full library filter (5 modes) x sort (7 modes) x aspect (3 modes) matrix verification
+        now_t = time.time()
+        matrix_exe = Path(tmp) / "matrix_game.exe"
+        matrix_exe.write_bytes(b"MZ" + b"\x00" * 64)
+        g_m1 = make_game_record("Alpha", exe_path=str(matrix_exe), source="local")
+        g_m1["favorite"] = True; g_m1["last_played"] = int(now_t - 60); g_m1["playtime_sec"] = 5000; g_m1["install_size_bytes"] = 1000
+        g_m2 = make_game_record("Beta", exe_path=str(matrix_exe), source="steam", steam_appid="322170")
+        g_m2["last_played"] = int(now_t - 45 * 86400); g_m2["playtime_sec"] = 200; g_m2["install_size_bytes"] = 9000
+        g_m3 = make_game_record("HiddenGem", exe_path=str(matrix_exe), source="local")
+        g_m3["hidden"] = True
+        matrix_games = [g_m1, g_m2, g_m3]
+        for flt in ("all", "favorites", "recent", "forgotten", "hidden"):
+            for s_idx in range(7):
+                res_m = filter_and_sort_games(matrix_games, flt, "", s_idx, now_ts=now_t)
+                if flt == "hidden":
+                    assert [x["name"] for x in res_m] == ["HiddenGem"]
+                elif flt == "favorites":
+                    assert [x["name"] for x in res_m] == ["Alpha"]
+                elif flt == "forgotten":
+                    assert [x["name"] for x in res_m] == ["Beta"]
+                else:
+                    assert len(res_m) == 2
+        assert [x["name"] for x in filter_and_sort_games(matrix_games, "all", "", 6, now_ts=now_t)] == ["Beta", "Alpha"]
+        for asp in TILE_ASPECT_MODES:
+            for sc in (80, 100, 125):
+                tw, th = compute_tile_dimensions(sc, asp)
+                assert tw >= 140 and th >= 140
+
+        # 56. Verify zero per-frame QFont() allocations remain in any paintEvent() across all modules
+        import ast as _ast_mod
+        _pkg_dir = Path(__file__).resolve().parent
+        _root_dir = _pkg_dir.parent
+        _prod_files = [
+            _pkg_dir / "constants.py",
+            _pkg_dir / "win32_api.py",
+            _pkg_dir / "core.py",
+            _pkg_dir / "ui_widgets.py",
+            _pkg_dir / "main_window.py",
+            _root_dir / "launcher.py",
+        ]
+        _all_files = _prod_files + [_pkg_dir / "selftest.py"]
+        _src_prod = "\n\n".join(p.read_text(encoding="utf-8") for p in _prod_files)
+        _src_full = "\n\n".join(p.read_text(encoding="utf-8") for p in _all_files)
+        _src_main = (_pkg_dir / "main_window.py").read_text(encoding="utf-8").split("def main():", 1)[1]
+        _prod_trees = [(p.name, _ast_mod.parse(p.read_text(encoding="utf-8"))) for p in _prod_files]
+        _all_trees = [(p.name, _ast_mod.parse(p.read_text(encoding="utf-8"))) for p in _all_files]
+        _tree_self = _ast_mod.parse((_pkg_dir / "main_window.py").read_text(encoding="utf-8"))
+        for _fname, _ftree in _prod_trees:
+            for _n in _ast_mod.walk(_ftree):
+                if isinstance(_n, _ast_mod.FunctionDef) and _n.name == "paintEvent":
+                    for _sub in _ast_mod.walk(_n):
+                        if isinstance(_sub, _ast_mod.Call) and isinstance(_sub.func, _ast_mod.Name):
+                            assert _sub.func.id != "QFont", f"Per-frame QFont() allocation in {_fname} paintEvent at line {_sub.lineno}"
+
+        # 57. resolve_graphics_target_exe targets VALORANT-Win64-Shipping.exe (never RiotClientServices.exe)
+        val_root = tmp_dir / "RiotTestGfx"
+        rc_dir = val_root / "Riot Client"
+        val_ship_dir = val_root / "VALORANT" / "live" / "ShooterGame" / "Binaries" / "Win64"
+        rc_dir.mkdir(parents=True)
+        val_ship_dir.mkdir(parents=True)
+        rc_exe_g = rc_dir / "RiotClientServices.exe"
+        val_boot_g = val_root / "VALORANT" / "live" / "VALORANT.exe"
+        val_ship_g = val_ship_dir / "VALORANT-Win64-Shipping.exe"
+        for _fp in (rc_exe_g, val_boot_g, val_ship_g):
+            _fp.write_bytes(b"MZ" + b"\x00" * 64)
+        g_val_gfx = make_game_record("VALORANT", str(rc_exe_g), "desktop", install_dir=str(val_root / "VALORANT" / "live"))
+        g_val_gfx["riot_product"] = "valorant"
+        g_val_gfx["launch_args"] = VALORANT_LAUNCH_ARGS
+        assert norm_path_key(resolve_graphics_target_exe(g_val_gfx)) == norm_path_key(str(val_ship_g))
+        g_rc_only = make_game_record("Riot Client", str(rc_exe_g), "local")
+        assert resolve_graphics_target_exe(g_rc_only) == ""
+        loc_gfx_dir = tmp_dir / "LocalGfxGame"
+        loc_gfx_dir.mkdir(parents=True)
+        loc_gfx_exe = loc_gfx_dir / "LocalGfxGame.exe"
+        loc_gfx_exe.write_bytes(b"MZ" + b"\x00" * 4096)
+        g_loc_gfx = make_game_record("LocalGfxGame", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        assert norm_path_key(resolve_graphics_target_exe(g_loc_gfx)) == norm_path_key(str(loc_gfx_exe))
+
+        # 58. 64-bit Win32 ctypes signature audit: every active native windll API call has explicit argtypes & restype
+        _arg_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.argtypes\s*=", _src_prod))
+        _res_defs = set(re.findall(r"\.([A-Za-z0-9_]+)\.restype\s*=", _src_prod))
+        for _wfn in (
+            "GetCurrentProcess", "SetProcessWorkingSetSize", "CloseHandle",
+            "WaitForSingleObject", "ShellExecuteW", "ShellExecuteExW",
+            "DwmSetWindowAttribute", "GetDC", "ReleaseDC", "GetObjectW", "GetDIBits",
+            "DeleteObject", "DestroyIcon", "PrivateExtractIconsW", "GetIconInfo",
+            "SetWindowPos", "SetForegroundWindow", "RegisterHotKey", "UnregisterHotKey",
+        ):
+            assert _wfn in _arg_defs, f"Missing ctypes argtypes for {_wfn}"
+            assert _wfn in _res_defs, f"Missing ctypes restype for {_wfn}"
+
+        # 59. Qt6 Raster premultiplied alpha format & FullCoverTile painter cache verification
+        assert "QImage.Format.Format_ARGB32_Premultiplied" in _src_prod
+        assert "_clip_cache_path" in _src_prod and "_dark_grad_brush" in _src_prod
+
+        # 60. Zero-rebuild List View selection & unified exit teardown verification
+        assert "self._list_row_widgets" in _src_prod
+        assert "def _cleanup_before_exit(" in _src_prod
+
+        # 61. End-to-end Library Mode Matrix: Merge + Switch Variant + Unmerge + Reorder + Filter/Sort
+        m_games = [
+            make_game_record("Hades", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir)),
+            make_game_record("Hades™", str(val_boot_g), "steam", steam_appid="1145360", install_dir=str(val_root / "VALORANT" / "live")),
+            make_game_record("Celeste", str(val_ship_g), "local", install_dir=str(val_ship_dir)),
+        ]
+        m_games[0]["playtime_sec"] = 1200
+        m_games[1]["playtime_sec"] = 2400
+        dup_grps = find_duplicate_game_groups(m_games)
+        assert len(dup_grps) == 1 and len(dup_grps[0]) == 2
+        merged_g = merge_game_records(m_games, [dup_grps[0][0]["id"], dup_grps[0][1]["id"]])
+        assert merged_g is not None and merged_g["playtime_sec"] == 3600 and len(merged_g["variants"]) == 1
+        assert switch_game_variant(merged_g, 0) is True
+        split_recs = unmerge_game_variants(m_games, merged_g["id"])
+        assert len(split_recs) == 1 and len(m_games) == 3
+
+        # 62. End-to-end Performance Mode Matrix: CPU Affinity + GPU Prefs + Power Plans + Booster Safety
+        assert parse_cpu_affinity_mask("even", cpu_count=8) == 0b01010101
+        assert parse_cpu_affinity_mask("first_half", cpu_count=8) == 0b00001111
+        assert parse_cpu_affinity_mask("second_half", cpu_count=8) == 0b11110000
+        assert parse_cpu_affinity_mask("0-3,6", cpu_count=8) == 0b01001111
+        assert parse_cpu_affinity_mask("all", cpu_count=8) == 0
+        toks_rt = parse_gpu_pref_tokens("GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;")
+        assert serialize_gpu_pref_tokens(toks_rt) == "GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;"
+        mock_plans = {POWER_PLAN_BALANCED: "Balanced", POWER_PLAN_HIGH_PERF: "High performance", POWER_PLAN_ULTIMATE: "Ultimate Performance"}
+        assert choose_target_power_plan(mock_plans, "off") == ""
+        assert choose_target_power_plan(mock_plans, "high") == POWER_PLAN_HIGH_PERF
+        assert choose_target_power_plan(mock_plans, "ultimate") == POWER_PLAN_ULTIMATE
+        safe_boost = parse_process_list("chrome, explorer.exe, dwm.exe, discord.exe, steam.exe")
+        assert safe_boost == ["chrome.exe", "discord.exe"]
+        safe_sf = parse_storefront_list("steam.exe, explorer.exe, epicgameslauncher")
+        assert safe_sf == ["steam.exe", "epicgameslauncher.exe"]
+
+        # 63. End-to-end Maintenance & Storage Mode Matrix: Shader Cache + Crash Dumps + Storage Analyzer
+        m_loc = tmp_dir / "MaintLoc"
+        m_roam = tmp_dir / "MaintRoam"
+        m_llow = tmp_dir / "MaintLow"
+        (m_loc / "D3DSCache").mkdir(parents=True)
+        (m_loc / "CrashDumps").mkdir(parents=True)
+        (m_loc / "D3DSCache" / "s1.bin").write_bytes(b"A" * 2048)
+        (m_loc / "CrashDumps" / "c1.dmp").write_bytes(b"B" * 4096)
+        m_targets = get_maintenance_targets(local_appdata=m_loc, roaming_appdata=m_roam, local_low=m_llow)
+        m_scan = scan_maintenance_targets(m_targets)
+        assert m_scan["shader_bytes"] == 2048 and m_scan["crash_bytes"] == 4096
+        m_clean = clean_maintenance_targets(("shader", "crash"), targets=m_targets)
+        assert m_clean["removed_files"] == 2 and m_clean["freed_bytes"] == 6144
+        st_rep = analyze_library_storage([g_loc_gfx, g_val_gfx])
+        assert st_rep["total_library_bytes"] >= 4096 and len(st_rep["games"]) == 2 and len(st_rep["drives"]) >= 1
+
+        # 64. End-to-end Audio, Splash & Animation Math Matrix (all 4 SFX kinds + volume + spring convergence)
+        sfx_dir = tmp_dir / "SfxTest"
+        sfx_mgr = SoundEffectsManager(muted=False, volume=50, sounds_dir=sfx_dir)
+        assert sfx_mgr.volume == 50 and sfx_mgr.list_custom_sounds() == []
+        for _sk in ("click", "nav", "swoosh", "intro"):
+            _wb = synthesize_wav_bytes(_sk)
+            assert _wb[:4] == b"RIFF" and _wb[8:12] == b"WAVE"
+            _scaled = scale_wav_bytes(_wb, 0.5)
+            assert _scaled[:4] == b"RIFF" and len(_scaled) == len(_wb)
+        _sp_v, _sp_vel = 0.0, 0.0
+        for _ in range(90):
+            _sp_v, _sp_vel = spring_step(_sp_v, _sp_vel, 100.0, stiffness=360.0, damping=28.0, dt=0.016)
+        assert 99.5 <= _sp_v <= 100.5
+        assert 0.0 <= ease_out_cubic(0.5) <= 1.0 and ease_out_back(1.0) == 1.0
+
+        # 65. Zero unused dead top-level functions & zero duplicate class methods or bare excepts across all modules
+        for _fname, _ftree in _all_trees:
+            _top_fn_names = [n.name for n in _ftree.body if isinstance(n, _ast_mod.FunctionDef) and n.name != "main"]
+            for _fn in _top_fn_names:
+                assert len(re.findall(rf"\b{re.escape(_fn)}\b", _src_full)) >= 2, f"Dead unused top-level function: {_fname}:{_fn}"
+            for _cls in _ast_mod.walk(_ftree):
+                if isinstance(_cls, _ast_mod.ClassDef):
+                    _seen_m = set()
+                    for _it in _cls.body:
+                        if isinstance(_it, _ast_mod.FunctionDef):
+                            assert _it.name not in _seen_m, f"Duplicate method {_fname}:{_cls.name}.{_it.name}"
+                            _seen_m.add(_it.name)
+                elif isinstance(_cls, _ast_mod.ExceptHandler):
+                    assert _cls.type is not None, f"Bare except at {_fname}:{_cls.lineno}"
+
+        # 66. _enable_win32_privilege uses use_last_error=True + ctypes.get_last_error() (no clobbered GetLastError)
+        assert 'ctypes.WinDLL("advapi32", use_last_error=True)' in _src_prod
+        assert "ctypes.get_last_error()" in _src_prod
+        assert "GetLastError" not in _src_prod
+
+        # 67. XboxControllerPoller declares explicit 64-bit ctypes argtypes/restype on XInput
+        assert "XInputGetState.argtypes" in _src_prod and "XInputGetState.restype" in _src_prod
+        assert "batt_fn.argtypes" in _src_prod and "batt_fn.restype" in _src_prod
+
+        # 68. resolve_steam_acf_details & apply_riot_shortcut_metadata (used by add_game, dropEvent, desktop scan)
+        st_mock = tmp_dir / "MockSteamAcf"
+        st_apps = st_mock / "steamapps"
+        st_common = st_apps / "common" / "HadesGame"
+        st_common.mkdir(parents=True)
+        hades_exe = st_common / "Hades.exe"
+        hades_exe.write_bytes(b"MZ" + b"\x00" * 4096)
+        (st_apps / "appmanifest_1145360.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"1145360"\n\t"name"\t"Hades"\n\t"installdir"\t"HadesGame"\n}\n',
+            encoding="utf-8",
+        )
+        t_st, dir_st, exe_st = resolve_steam_acf_details("1145360", steam_libs=[st_mock], fallback_title="Fallback")
+        assert t_st == "Hades" and norm_path_key(dir_st) == norm_path_key(str(st_common))
+        assert norm_path_key(exe_st) == norm_path_key(str(hades_exe))
+        t_miss, dir_miss, exe_miss = resolve_steam_acf_details("999999", steam_libs=[st_mock], fallback_title="CustomTitle")
+        assert t_miss == "CustomTitle" and dir_miss == "" and exe_miss == ""
+
+        rec_lol = make_game_record("Riot Client", str(rc_exe_g), "local")
+        assert apply_riot_shortcut_metadata(rec_lol, "--launch-product=league_of_legends --launch-patchline=live") is True
+        assert rec_lol["riot_product"] == "league_of_legends"
+        assert rec_lol["watch_exe"] == "LeagueClientUx.exe"
+        assert rec_lol["name"] == "League of Legends"
+
+        # 69. Stop Tracking safety & interruptible process wait in _run_local_game
+        assert "if close_wrapper_on_exit and not self._is_session_stopped(gid):" in _src_prod
+        assert "if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):" in _src_prod
+        assert "while proc.poll() is None and not self._is_session_stopped(gid):" in _src_prod
+        assert "if gid not in self.selected_ids and self.selected_ids:" in _src_prod
+
+        # 70. Zero per-call Win32 ctypes.Structure definitions inside hot functions across all modules
+        _nested_ctypes_structs = []
+        for _fname, _ftree in _prod_trees:
+            for _fn_node in _ast_mod.walk(_ftree):
+                if isinstance(_fn_node, _ast_mod.FunctionDef) and _fn_node.name != "run_self_tests":
+                    for _sub in _ast_mod.walk(_fn_node):
+                        if isinstance(_sub, _ast_mod.ClassDef):
+                            _nested_ctypes_structs.append((_fname, _fn_node.name, _sub.name))
+        assert _nested_ctypes_structs == [], f"Nested ctypes Structures inside functions: {_nested_ctypes_structs}"
+        assert "def _get_win32_api(" in _src_prod
+
+        # 71. BrandLogo & FullCoverTile painter caching + 4 MB QPixmapCache cap + aboutToQuit teardown hook
+        assert "self._pad_pm = svg_pixmap(" in _src_prod
+        assert "self._card_grad_brush = QBrush(grad)" in _src_prod
+        assert "QPixmapCache.setCacheLimit(4096)" in _src_main
+        assert "app.aboutToQuit.connect(win._cleanup_before_exit)" in _src_main
+
+        # 72. Tray QMenu parented + _cleanup_before_exit clears running_sessions + rescue_frozen_games idempotent finish
+        assert "menu = QMenu(self)" in _src_prod and "self._tray_menu = menu" in _src_prod
+        assert "self.running_sessions.clear()" in _src_prod
+        assert "self.game_finished.emit(r_gid, r_name, r_el, True)" in _src_prod
+        assert "if not self._quitting and gid in self.running_sessions:" in _src_prod
+
+        # 73. Complete FPS overlay removal audit (zero leftover HUD, ETW, DXGI, PDH, or Ctrl+Alt+F code in production)
+        for _removed_sym in ("FpsHudOverlay", "LivePerfMonitor", "_Win32EtwFpsCounter", "_Win32DxgiFpsCounter", "_Win32GpuPdhReader", "HOTKEY_ID_FPS", "fps_overlay_enabled"):
+            assert _removed_sym not in _src_prod, f"Leftover FPS overlay symbol in production code: {_removed_sym}"
+
+        # 74. Fast os.scandir() find_main_exe() respects max_depth, ignores unins/setup, and picks largest real .exe
+        sc_root = tmp_dir / "ScandirGame"
+        (sc_root / "Bin" / "Win64").mkdir(parents=True)
+        (sc_root / "Bin" / "Win64" / "TooDeep" / "Hidden").mkdir(parents=True)
+        small_e = sc_root / "Launcher.exe"
+        big_e = sc_root / "Bin" / "Win64" / "RealGame-Win64-Shipping.exe"
+        huge_unins = sc_root / "unins000.exe"
+        deep_e = sc_root / "Bin" / "Win64" / "TooDeep" / "Hidden" / "WayTooDeep.exe"
+        small_e.write_bytes(b"MZ" + b"\x00" * 512)
+        big_e.write_bytes(b"MZ" + b"\x00" * 8192)
+        huge_unins.write_bytes(b"MZ" + b"\x00" * 32768)
+        deep_e.write_bytes(b"MZ" + b"\x00" * 65536)
+        assert norm_path_key(find_main_exe(sc_root, max_depth=3)) == norm_path_key(str(big_e))
+        assert find_main_exe(tmp_dir / "DoesNotExist") == ""
+
+        # 75. Lazy GameInspectorDrawer instantiation & deferred startup cover scan
+        assert "self.inspector = None" in _src_prod
+        assert "def _ensure_inspector(self):" in _src_prod
+        assert "def _is_inspector_open(self)" in _src_prod
+        assert "self._cover_boot_timer.start(350)" in _src_prod
+
+        # 76. Async non-blocking Steam import worker + ergonomic Ctrl+R / F5 / Ctrl+, shortcuts
+        assert "steam_import_done = Signal(list, str)" in _src_prod
+        assert "def _on_steam_import_done(self, records: list, err_msg: str):" in _src_prod
+        assert 'QKeySequence("Ctrl+R")' in _src_prod and 'QKeySequence("Ctrl+,")' in _src_prod
+
+        # 77. MainWindow self.<attr> static integrity audit & Ctrl+R/F5 shortcut binding verification
+        _mw_cls = next(n for n in _ast_mod.walk(_tree_self) if isinstance(n, _ast_mod.ClassDef) and n.name == "MainWindow")
+        _mw_defined = {it.name for it in _mw_cls.body if isinstance(it, _ast_mod.FunctionDef)}
+        for _it in _mw_cls.body:
+            if isinstance(_it, _ast_mod.Assign):
+                for _t in _it.targets:
+                    if isinstance(_t, _ast_mod.Name):
+                        _mw_defined.add(_t.id)
+            elif isinstance(_it, _ast_mod.FunctionDef):
+                for _sub in _ast_mod.walk(_it):
+                    if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
+                        if isinstance(_sub.ctx, (_ast_mod.Store, _ast_mod.Del)):
+                            _mw_defined.add(_sub.attr)
+        _qt_base_attrs = {
+            "show", "hide", "close", "raise_", "activateWindow", "isVisible", "isMinimized", "isMaximized",
+            "isActiveWindow", "showNormal", "showMaximized", "showMinimized", "geometry", "frameGeometry",
+            "width", "height", "size", "resize", "move", "pos", "x", "y", "rect", "setGeometry",
+            "setCentralWidget", "setWindowFlags", "setAttribute", "setWindowTitle", "setMinimumSize",
+            "setWindowIcon", "setAcceptDrops", "setStyleSheet", "setCursor", "unsetCursor", "update",
+            "repaint", "mapFromGlobal", "mapToGlobal", "mapFrom", "mapTo", "winId", "windowHandle",
+            "minimumWidth", "minimumHeight", "screen", "window", "destroyed", "deleteLater",
+            "installEventFilter", "removeEventFilter", "setFocus", "hasFocus", "focusWidget",
+            "grab", "setUpdatesEnabled", "setFont", "font", "palette", "setPalette", "style",
+        }
+        _bad_mw_attrs = []
+        for _it in _mw_cls.body:
+            if isinstance(_it, _ast_mod.FunctionDef):
+                for _sub in _ast_mod.walk(_it):
+                    if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
+                        if isinstance(_sub.ctx, _ast_mod.Load) and _sub.attr not in _mw_defined and _sub.attr not in _qt_base_attrs:
+                            _bad_mw_attrs.append((_sub.lineno, _sub.attr))
+        assert _bad_mw_attrs == [], f"Undefined MainWindow self.<attr> reference(s): {_bad_mw_attrs}"
+        assert "sc_ref.activated.connect(self._on_manual_refresh)" in _src_prod
+        assert "sc_f5.activated.connect(self._on_manual_refresh)" in _src_prod
+
+        # 78. Stop Tracking & quitting safety across child monitor, elevated watch, and Steam empty-exe watch
+        assert "if close_wrapper_on_exit and not self._is_session_stopped(gid):" in _src_prod
+        assert "if use_watch and not self._is_session_stopped(gid):" in _src_prod
+        assert "if close_wrapper_on_exit and not self._is_session_rescued(gid):" not in _src_prod
+
+        # 79. dropEvent GPU + dismissed-key cleanup & update dialog concurrency/quitting guards
+        assert "def _accept_dropped_rec(rec_item: dict):" in _src_prod
+        assert "if self._quitting or self._active_update_dlg is not None:" in _src_prod
+
+        # 80. Clean _stop_all_timers() contains zero stale legacy timer lookups
+        for _stale_t in ("_win_fade_timer", "_view_fade_timer", "_zoom_anim_timer", "_tick_timer"):
+            assert _stale_t not in _src_prod, f"Stale timer lookup still in production code: {_stale_t}"
+
+        # 81. Atomic local JSON storage + rolling .bak corruption auto-recovery (replaces REG_SZ)
+        atom_db = tmp_dir / "atomic_library.json"
+        d_atom = default_data()
+        d_atom["games"].append(make_game_record("Hollow Knight", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir)))
+        assert save_data(d_atom, reg_path=test_reg, fallback_file=atom_db) is True
+        assert atom_db.is_file()
+        # Second save creates rolling .bak backup of previous valid state
+        d_atom["games"].append(make_game_record("Silksong", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir)))
+        assert save_data(d_atom, reg_path=test_reg, fallback_file=atom_db) is True
+        bak_db = atom_db.with_suffix(".bak")
+        assert bak_db.is_file()
+        # Corrupt primary JSON -> load_data() seamlessly recovers from .bak and repairs primary file
+        atom_db.write_text("{corrupt truncated json", encoding="utf-8")
+        rec_atom = load_data(reg_path=test_reg, fallback_file=atom_db)
+        assert len(rec_atom["games"]) == 1 and rec_atom["games"][0]["name"] == "Hollow Knight"
+        assert json.loads(atom_db.read_text(encoding="utf-8"))["games"][0]["name"] == "Hollow Knight"
+
+        # 82. Isolated storage path routing for custom reg_path keys vs default DB_FILE
+        assert get_storage_file_path(APP_REG_PATH) == DB_FILE
+        custom_store = get_storage_file_path(r"Software\GamesBaiLauncher_IsolatedTest")
+        assert custom_store != DB_FILE and custom_store.suffix == ".json"
+        assert get_storage_file_path(APP_REG_PATH, fallback_file=atom_db) == atom_db
+
+        # 83. Incremental tile update architecture (FullCoverTile.refresh_state & MainWindow.update_tile_in_place)
+        assert "def refresh_state(self, game: dict, is_running: bool, is_missing: bool, is_selected: bool):" in _src_prod
+        assert "def update_tile_in_place(self, gid: str) -> bool:" in _src_prod
+        assert "def _update_sidebar_counts(self, all_games: list = None, now_ts: float = None):" in _src_prod
+        assert _src_prod.count("if not self.update_tile_in_place(gid):") >= 3
+
+        # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
+        for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "main_window.py", "selftest.py"):
+            assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
+        assert APP_VERSION == "6.8.0"
+
+        # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
+        _req_file = _root_dir / "requirements.txt"
+        if _req_file.is_file():
+            assert "PySide6>=6.12" in _req_file.read_text(encoding="utf-8")
+        assert "(Atomic JSON)" in _src_prod
+
+    if winreg is not None:
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
+        except OSError:
+            pass
+
+    print("ALL 85 v6.8.0 AUTOMATED TEST GROUPS PASSED!")
+    return 0

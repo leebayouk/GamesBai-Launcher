@@ -1,0 +1,342 @@
+"""Application constants, paths, themes, and SVG icon definitions for GamesBai Launcher."""
+import os
+from pathlib import Path
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+APP_NAME = "GamesBaiLauncher"
+
+APP_DISPLAY_NAME = "GamesBai Launcher"
+
+APP_VERSION = "6.8.0"
+
+TARGET_FPS = 100
+
+FRAME_INTERVAL_MS = 10
+
+SMOOTH_INTERVAL_MS = 16  # 60+ FPS (~62.5 Hz) smooth on-demand pacing
+
+LIGHT_INTERVAL_MS = SMOOTH_INTERVAL_MS
+
+APP_REG_PATH = r"Software\GamesBaiLauncher"
+
+LEGACY_APP_REG_PATH = r"Software\MyGameLauncher"
+
+LEGACY_APP_NAME = "MyGameLauncher"
+
+GPU_REG_PATH = r"Software\Microsoft\DirectX\UserGpuPreferences"
+
+HAGS_REG_PATH = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
+
+RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+GAME_MODE_REG_PATH = r"Software\Microsoft\GameBar"
+
+SINGLE_INSTANCE_KEY = "GamesBaiLauncher_SingleInstance_v5"
+
+DISCORD_IPC_OP_HANDSHAKE = 0
+
+DISCORD_IPC_OP_FRAME = 1
+
+DISCORD_IPC_OP_CLOSE = 2
+
+POWER_PLAN_BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
+
+POWER_PLAN_HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+
+POWER_PLAN_ULTIMATE = "e9a42b02-d5df-448d-aa00-03f14749eb61"
+
+SGDB_API_BASE = "https://www.steamgriddb.com/api/v2"
+
+GITHUB_REPO = "leebayouk/GamesBai-Launcher"
+
+DEFAULT_BOOSTER_APPS = ["chrome.exe", "msedge.exe", "discord.exe", "spotify.exe", "onedrive.exe"]
+
+DEFAULT_STOREFRONT_CLIENTS = [
+    "steam.exe", "epicgameslauncher.exe", "galaxyclient.exe",
+    "upc.exe", "eadesktop.exe", "battle.net.exe",
+]
+
+CORE_PROTECTED_PROCESSES = frozenset({
+    "system", "idle", "registry", "smss.exe", "csrss.exe", "wininit.exe",
+    "services.exe", "lsass.exe", "svchost.exe", "winlogon.exe", "dwm.exe",
+    "explorer.exe", "fontdrvhost.exe", "sihost.exe", "taskhostw.exe",
+    "ctfmon.exe", "audiodg.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+    "gamesbailauncher.exe",
+})
+
+PROTECTED_PROCESSES = CORE_PROTECTED_PROCESSES | frozenset({
+    "steam.exe", "steamservice.exe", "steamwebhelper.exe",
+})
+
+CPU_PRIORITY_FLAGS = {
+    "idle": 0x00000040,          # IDLE_PRIORITY_CLASS
+    "below_normal": 0x00004000,  # BELOW_NORMAL_PRIORITY_CLASS
+    "normal": 0x00000020,        # NORMAL_PRIORITY_CLASS
+    "above_normal": 0x00008000,  # ABOVE_NORMAL_PRIORITY_CLASS
+    "high": 0x00000080,          # HIGH_PRIORITY_CLASS
+}
+
+CPU_PRIORITY_LABELS = [
+    ("normal", "Normal"),
+    ("above_normal", "Above Normal (Default)"),
+    ("high", "High"),
+    ("below_normal", "Below Normal"),
+    ("idle", "Idle"),
+]
+
+CPU_AFFINITY_PRESETS = [
+    ("", "All Cores (Windows Default)"),
+    ("even", "Even Cores / Physical (No HT/SMT)"),
+    ("first_half", "First Half (P-Cores / CCD0)"),
+    ("second_half", "Second Half (CCD1 / Secondary)"),
+    ("custom", "Custom Core List..."),
+]
+
+TILE_ASPECT_MODES = ("landscape", "portrait", "square")
+
+TILE_ASPECT_BASE_DIMS = {
+    "landscape": (240, 214),
+    "portrait": (184, 268),
+    "square": (208, 208),
+}
+
+TILE_ASPECT_LABELS = {
+    "landscape": "Landscape (Wide)",
+    "portrait": "Portrait (2:3 Box Art)",
+    "square": "Square (1:1)",
+}
+
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+
+DWMSBT_NONE = 1
+
+DWMSBT_MAINWINDOW = 2         # Mica
+
+DWMSBT_TRANSIENTWINDOW = 3    # Acrylic
+
+DWMSBT_TABBEDWINDOW = 4       # Mica Alt
+
+BACKDROP_MODES = {
+    "off": DWMSBT_NONE,
+    "mica": DWMSBT_MAINWINDOW,
+    "acrylic": DWMSBT_TRANSIENTWINDOW,
+    "mica_alt": DWMSBT_TABBEDWINDOW,
+}
+
+DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+
+LEGACY_DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / LEGACY_APP_NAME
+
+COVERS_DIR = DATA_DIR / "covers"
+
+HEROES_DIR = DATA_DIR / "heroes"
+
+ICONS_DIR = DATA_DIR / "icons"
+
+SOUNDS_DIR = DATA_DIR / "sounds"
+
+DB_FILE = DATA_DIR / "library.json"
+
+LEGACY_DB_FILE = DB_FILE
+
+ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+
+WM_HOTKEY = 0x0312
+
+HOTKEY_ID_TOGGLE = 0x4701
+
+HOTKEY_ID_RESCUE = 0x4702
+
+MOD_ALT = 0x0001
+
+MOD_CONTROL = 0x0002
+
+MOD_NOREPEAT = 0x4000
+
+VK_G = 0x47
+
+VK_BACK = 0x08
+
+FORGOTTEN_SECONDS = 30 * 86400
+
+XINPUT_GAMEPAD_DPAD_UP = 0x0001
+
+XINPUT_GAMEPAD_DPAD_DOWN = 0x0002
+
+XINPUT_GAMEPAD_DPAD_LEFT = 0x0004
+
+XINPUT_GAMEPAD_DPAD_RIGHT = 0x0008
+
+XINPUT_GAMEPAD_START = 0x0010
+
+XINPUT_GAMEPAD_LEFT_SHOULDER = 0x0100
+
+XINPUT_GAMEPAD_RIGHT_SHOULDER = 0x0200
+
+XINPUT_GAMEPAD_A = 0x1000
+
+XINPUT_GAMEPAD_B = 0x2000
+
+XINPUT_GAMEPAD_X = 0x4000
+
+XINPUT_GAMEPAD_Y = 0x8000
+
+TILE_FONTS = ["Default", "Impact", "Arial Black", "Consolas", "Trebuchet MS", "Georgia"]
+
+VALORANT_LAUNCH_ARGS = "--launch-product=valorant --launch-patchline=live"
+
+VALORANT_WATCH_EXE = "VALORANT-Win64-Shipping.exe"
+
+RIOT_CLIENT_EXE_NAME = "riotclientservices.exe"
+
+RIOT_PRODUCT_WATCH_MAP = {
+    "valorant": ("VALORANT", "VALORANT-Win64-Shipping.exe"),
+    "league_of_legends": ("League of Legends", "LeagueClientUx.exe"),
+    "bacon": ("Legends of Runeterra", "LoR.exe"),
+    "lion": ("2XKO", "Lion-Win64-Shipping.exe"),
+}
+
+SYSTEM_ICON_DLLS = frozenset({
+    "shell32.dll", "imageres.dll", "ddores.dll", "url.dll",
+    "moricons.dll", "pifmgr.dll", "explorer.exe", "mmc.exe",
+    "ieframe.dll", "comctl32.dll",
+})
+
+NON_GAME_DESKTOP_NAMES = frozenset({
+    "google chrome", "chrome", "microsoft edge", "edge", "firefox", "mozilla firefox",
+    "brave", "opera", "opera gx", "vivaldi", "arc", "discord", "spotify", "telegram",
+    "whatsapp", "slack", "zoom", "microsoft teams", "teams", "skype", "obs studio", "obs",
+    "vlc", "vlc media player", "visual studio code", "vs code", "visual studio",
+    "pycharm", "intellij", "notepad++", "notepad", "sublime text", "word", "excel",
+    "powerpoint", "outlook", "onenote", "libreoffice", "acrobat", "adobe acrobat",
+    "photoshop", "adobe photoshop", "premiere pro", "after effects", "illustrator",
+    "blender", "gimp", "audacity", "7-zip", "winrar", "putty", "winscp", "filezilla",
+    "git bash", "github desktop", "docker desktop", "powershell", "windows terminal",
+    "command prompt", "task manager", "control panel", "this pc", "recycle bin",
+    "steam", "epic games launcher", "riot client", "battle.net", "ea", "ea app",
+    "ubisoft connect", "gog galaxy", "playnite", "xbox", "nvidia app", "geforce experience",
+    "amd software", "msi afterburner", "rtss", "hwinfo", "cpu-z", "gpu-z", "ccleaner",
+    "malwarebytes", "anydesk", "teamviewer", "parsec", "voicemeeter", "razer synapse",
+    "logitech g hub", "icue", "armoury crate", "gamesbai launcher", "gamesbailauncher",
+    "mygamelauncher", "onedrive", "dropbox", "google drive", "qbittorrent", "utorrent",
+    "winamp", "itunes", "handbrake", "rufus", "everything", "sharex", "snipping tool",
+})
+
+NON_GAME_DESKTOP_EXES = frozenset({
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+    "discord.exe", "update.exe", "spotify.exe", "telegram.exe", "slack.exe", "zoom.exe",
+    "teams.exe", "ms-teams.exe", "obs64.exe", "obs32.exe", "vlc.exe", "code.exe",
+    "devenv.exe", "notepad++.exe", "notepad.exe", "winword.exe", "excel.exe",
+    "powerpnt.exe", "outlook.exe", "acrord32.exe", "acrobat.exe", "photoshop.exe",
+    "blender.exe", "7zfm.exe", "winrar.exe", "putty.exe", "cmd.exe", "powershell.exe",
+    "pwsh.exe", "wt.exe", "explorer.exe", "steam.exe", "epicgameslauncher.exe",
+    "battle.net.exe", "eadesktop.exe", "upc.exe", "galaxyclient.exe", "onedrive.exe",
+    "gamesbailauncher.exe", "msiafterburner.exe", "cpuz.exe", "gpuz.exe", "anydesk.exe",
+    "teamviewer.exe", "qbittorrent.exe", "sharex.exe", "nvidia app.exe", "nvcontainer.exe",
+})
+
+GAME_PATH_HINTS = (
+    "/steamapps/common/", "/riot games/", "/epic games/", "/gog games/",
+    "/gog galaxy/games/", "/ubisoft game launcher/games/", "/ea games/",
+    "/origin games/", "/xboxgames/", "/windowsapps/", "/hoyoverse/",
+    "/mihoyo/", "/wuthering waves/", "/games/", "/binaries/win64/",
+    "/binaries/win32/", "/itch/apps/", "/minecraft", "/roblox",
+)
+
+GAME_ENGINE_MARKERS = frozenset({
+    "unityplayer.dll", "gameassembly.dll", "steam_api.dll", "steam_api64.dll",
+    "steam_appid.txt", "eossdk-win64-shipping.dll", "eossdk-win32-shipping.dll",
+    "fmod.dll", "fmod64.dll", "fmodstudio.dll", "sdl2.dll", "bink2w64.dll",
+    "binkw64.dll", "nvngx_dlss.dll", "openal32.dll", "xinput1_3.dll",
+    "oo2core_8_win64.dll", "oo2core_9_win64.dll", "physx3_x64.dll",
+    "amd_ags_x64.dll", "libgodot.dll", "nw.dll",
+})
+
+WRAPPER_HELPER_EXES = frozenset({
+    "cefsharp.browsersubprocess.exe", "qtwebengineprocess.exe", "msedgewebview2.exe",
+    "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
+    "crashreportclient.exe", "ue4prereqsetup_x64.exe", "easyanticheat.exe",
+    "easyanticheat_eos.exe", "beservice.exe", "bedaisy.sys", "vgc.exe", "vgtray.exe",
+    "riotclientux.exe", "riotclientuxrender.exe", "riotclientcrashhandler.exe",
+    "steamwebhelper.exe", "steamservice.exe", "epicwebhelper.exe", "eosoverlayrenderer-win64-shipping.exe",
+    "eaconnect_microsoft.exe", "eabackgroundservice.exe", "upc.exe", "ubisoftgamelauncher.exe",
+    "zfgamebrowser.exe", "hyphelper.exe", "hyplauncher.exe", "werfault.exe", "wermgr.exe",
+    "dllhost.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe", "sc.exe", "net.exe",
+    "taskkill.exe", "tasklist.exe", "wmic.exe", "timeout.exe", "ping.exe", "certutil.exe",
+})
+
+WRAPPER_HELPER_KEYWORDS = (
+    "crashhandler", "crashpad", "crashreport", "webhelper", "webview", "browser",
+    "cefsharp", "qtwebengine", "updater", "patcher", "bootstrap", "prereq", "redist",
+    "unins", "setup", "anticheat", "battleye", "easyanticheat", "vanguard", "overlay",
+    "telemetry", "report", "elevation", "helper", "service", "daemon", "tray",
+)
+
+IGNORE_EXE_KEYWORDS = (
+    "unins", "setup", "redist", "vcredist", "dxsetup", "crash",
+    "helper", "updater", "report", "prereq", "benchmark", "config",
+    "unitycrashhandler", "easyanticheat", "battleye", "crashpad",
+    "ue4prereq", "ueprereq", "cleanup", "activation", "ealink",
+    "webview2", "directx", "dotnet",
+)
+
+THEMES = {
+    "green":  {"label": "Green",  "accent": "#10b981", "btn": "#34d399", "bg": "#090f0d", "card": "#111c18", "soft": "rgba(16, 185, 129, 42)",  "glow": "#059669", "swatch": ("#34d399", "#059669")},
+    "purple": {"label": "Purple", "accent": "#a855f7", "btn": "#b482ff", "bg": "#0b0b13", "card": "#151422", "soft": "rgba(168, 85, 247, 42)",  "glow": "#7c3aed", "swatch": ("#38bdf8", "#a855f7")},
+    "blue":   {"label": "Blue",   "accent": "#3b82f6", "btn": "#60a5fa", "bg": "#090d16", "card": "#111827", "soft": "rgba(59, 130, 246, 42)",  "glow": "#2563eb", "swatch": ("#60a5fa", "#2563eb")},
+    "red":    {"label": "Red",    "accent": "#ef4444", "btn": "#f87171", "bg": "#13090b", "card": "#211216", "soft": "rgba(239, 68, 68, 42)",   "glow": "#dc2626", "swatch": ("#fb7185", "#dc2626")},
+    "gold":   {"label": "Gold",   "accent": "#f59e0b", "btn": "#fbbf24", "bg": "#120f08", "card": "#1f1a10", "soft": "rgba(245, 158, 11, 42)",  "glow": "#d97706", "swatch": ("#fde047", "#d97706")},
+    "custom": {"label": "Custom", "accent": "#ec4899", "btn": "#f472b6", "bg": "#0e0a14", "card": "#191324", "soft": "rgba(236, 72, 153, 42)",  "glow": "#db2777", "swatch": ("#f472b6", "#8b5cf6")},
+}
+
+SVG_ICONS = {
+    "grid": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    "star": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
+    "star_fill": '<svg viewBox="0 0 24 24" fill="{c}" stroke="{c}" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
+    "clock": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
+    "hourglass": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14"/><path d="M5 21h14"/><path d="M7 3v4l5 5 5-5V3"/><path d="M7 21v-4l5-5 5 5v4"/></svg>',
+    "eye_off": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><path d="M17.9 17.9A10.1 10.1 0 0 1 12 20c-7 0-10-8-10-8a18.5 18.5 0 0 1 5.1-5.9"/><path d="M9.9 4.2A9.1 9.1 0 0 1 12 4c7 0 10 8 10 8a18.5 18.5 0 0 1-2.2 3.2"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+    "eye": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    "edit": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    "trash": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+    "plus": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    "steam": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="14.5" cy="9.5" r="2.2"/><circle cx="9" cy="15" r="1.8"/><line x1="12.8" y1="11.2" x2="10.4" y2="13.6"/></svg>',
+    "folder": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    "chart": '<svg viewBox="0 0 24 24" fill="{c}"><rect x="4" y="13" width="3.5" height="7" rx="1"/><rect x="10.2" y="9" width="3.5" height="11" rx="1"/><rect x="16.5" y="4" width="3.5" height="16" rx="1"/></svg>',
+    "dice": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="{c}"/><circle cx="15" cy="15" r="1.2" fill="{c}"/><circle cx="15" cy="9" r="1.2" fill="{c}"/><circle cx="9" cy="15" r="1.2" fill="{c}"/></svg>',
+    "help": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a3 3 0 0 1 5.6 1.2c0 1.8-2.3 2.2-2.8 3.1"/><circle cx="12" cy="17.2" r="0.8" fill="{c}"/></svg>',
+    "info": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="0.8" fill="{c}"/></svg>',
+    "settings": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    "search": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>',
+    "list": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4" cy="6" r="1" fill="{c}"/><circle cx="4" cy="12" r="1" fill="{c}"/><circle cx="4" cy="18" r="1" fill="{c}"/></svg>',
+    "refresh": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><polyline points="20 4 20 10 14 10"/></svg>',
+    "more": '<svg viewBox="0 0 24 24" fill="{c}"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+    "trophy": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4a2 2 0 0 1-2-2V5h4"/><path d="M18 9h2a2 2 0 0 0 2-2V5h-4"/><path d="M6 4h12v6a6 6 0 0 1-12 0V4z"/><line x1="12" y1="16" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>',
+    "win_min": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    "win_max": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+    "win_restore": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2"><rect x="4" y="8" width="12" height="12" rx="1.5"/><path d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4H18.5A1.5 1.5 0 0 1 20 5.5V14.5A1.5 1.5 0 0 1 18.5 16H16"/></svg>',
+    "win_close": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2.1" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+    "gamepad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" stroke="{c}" stroke-width="3.2"/><line x1="15" y1="11.5" x2="15" y2="20.5" stroke="{c}" stroke-width="3" stroke-linecap="round"/><line x1="10.5" y1="16" x2="19.5" y2="16" stroke="{c}" stroke-width="3" stroke-linecap="round"/><circle cx="33" cy="13.5" r="2.1" fill="{c}"/><circle cx="38" cy="18" r="2.1" fill="{c}"/></svg>',
+    "merge": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M8.5 6.5C12 7 12.5 12 15.5 12"/><path d="M8.5 17.5C12 17 12.5 12 15.5 12"/></svg>',
+    "download": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    "user": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    "aspect_landscape": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/></svg>',
+    "aspect_portrait": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2.5" width="13" height="19" rx="2.5"/></svg>',
+    "aspect_square": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>',
+    "desktop": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><line x1="8" y1="20.5" x2="16" y2="20.5"/><line x1="12" y1="16.5" x2="12" y2="20.5"/></svg>',
+    "storage": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="{c}"/><line x1="12" y1="17" x2="17" y2="17"/></svg>',
+    "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
+}

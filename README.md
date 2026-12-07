@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v6.7.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v6.8.0-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-80%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-85%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v670) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v680) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -25,17 +25,18 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 * **0% Idle CPU:** Zero background animation loops and zero wakeups when minimized to the system tray.
 * **Automatic RAM Trimming:** Purges pixmap caches and trims the Windows working set the moment you minimize to tray or launch a game.
 * **True Native Windows DLL Isolation:** Temporarily clears PyInstaller's `SetDllDirectoryW(_internal)` and strips `_PYI*` / Python / Qt variables around every child process spawn so modded games (like **Geometry Dash + Geode**) always load native Windows `System32` MSVC/DirectX runtimes cleanly.
-* **Pure Local Ownership:** No accounts, no telemetry, no cloud lock-in — your entire library lives safely in Windows Registry (`HKCU\Software\GamesBaiLauncher`) and `%APPDATA%\GamesBaiLauncher`.
+* **Pure Local Ownership:** No accounts, no telemetry, no cloud lock-in — your entire library lives safely in atomic local JSON (`%APPDATA%\GamesBaiLauncher\library.json` with automatic `.bak` recovery and one-time Registry migration).
 
 ---
 
-## 🆕 What's New in v6.7.0
+## 🆕 What's New in v6.8.0
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
-| 🪶 **Lean Core, Async Steam Import & Startup Boost (v6.7.0)** | Removed the entire FPS overlay / ETW / DXGI / PDH subsystem (~2,380 lines trimmed), added lazy `GameInspectorDrawer` loading, async non-blocking Steam library import, faster `os.scandir()` executable discovery, `Ctrl+R`/`F5` refresh & `Ctrl+,` Settings shortcuts, Stop Tracking wrapper-safety & drag-drop GPU fixes, and hardened CI release checks (**80 test groups**). |
+| ⚡ **Incremental Tile Updates, Atomic JSON & Modular Core (v6.8.0)** | Added in-place `FullCoverTile.refresh_state()` & `update_tile_in_place()` (zero grid flicker on favorite/launch/exit), moved storage from `REG_SZ` to atomic fsynced JSON with `.bak` recovery + Registry migration, split the codebase into the layered `gamesbai/` package, targeted **PySide6 6.12 LTS** with tighter Qt6 trimming, and expanded tests to **85 groups**. |
+| 🪶 **Lean Core, Async Steam Import & Startup Boost (v6.8.0)** | Removed the entire FPS overlay / ETW / DXGI / PDH subsystem (~2,380 lines trimmed), added lazy `GameInspectorDrawer` loading, async non-blocking Steam library import, faster `os.scandir()` executable discovery, `Ctrl+R`/`F5` refresh & `Ctrl+,` Settings shortcuts, Stop Tracking wrapper-safety & drag-drop GPU fixes, and hardened CI release checks (**85 test groups**). |
 | 🔧 **Win32 Privilege, Stop-Tracking & Shortcut Fixes** | Fixed `ctypes.get_last_error()` FFI error capture, added 64-bit XInput signatures, prevented **Stop Tracking** from closing open wrappers, made watcher waits interruptible, preserved live FPS tracking during Settings preview, unified Steam `.url` / Riot `.lnk` shortcut resolution across Add/Drop/Desktop scan, and expanded `--self-test` to **98 groups**. |
-| ⚡ **Zero Per-Frame Font Allocations & Minimal List View** | Eliminated remaining per-frame `QFont` allocations across Hero, Thumb, and Toast painters, added DPI-aware multi-monitor matching, instant Steam/child PID HUD sync, live FPS engine diagnostics, and minimal click-to-play List View rows (80 automated test groups). |
+| ⚡ **Zero Per-Frame Font Allocations & Minimal List View** | Eliminated remaining per-frame `QFont` allocations across Hero, Thumb, and Toast painters, added DPI-aware multi-monitor matching, instant Steam/child PID HUD sync, live FPS engine diagnostics, and minimal click-to-play List View rows (85 automated test groups). |
 | 🔔 **Accurate Wall-Clock Toast Notifications** | Fixed frozen toasts resurrecting after hiding to tray and automatically superseded contradictory notifications (`Playing` vs `Stopped tracking`) so toasts always match what you're doing. |
 | 🔄 **Zero-Click Automatic Update Installer** | Clicking **Download & Auto-Install** installs updates silently (`/VERYSILENT`) with zero wizard clicks and automatically reopens GamesBai Launcher right after installing. |
 | 🪶 **Minimal Click-to-Play Tiles & Deep RAM Optimization** | Removed the hover `▶ PLAY` bar on tiles for a cleaner stationary layout, kept the launcher off the discrete dGPU, cut pixmap/icon/backdrop RAM usage, and made the artwork thread pool & hidden timers ultra-light. |
@@ -125,7 +126,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **80 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **85 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -135,7 +136,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v6.7.0 && git push origin v6.7.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **80 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v6.8.0 && git push origin v6.8.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **85 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

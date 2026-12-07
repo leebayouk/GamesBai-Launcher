@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v6.7.0)'
+        description: 'Release tag (e.g. v6.8.0)'
         required: true
-        default: 'v6.7.0'
+        default: 'v6.8.0'
 
 permissions:
   contents: write
@@ -40,7 +40,7 @@ jobs:
             python generate_icon.py
           }
 
-      - name: Run automated self-test suite (80 groups)
+      - name: Run automated self-test suite (85 groups)
         shell: pwsh
         run: |
           python launcher.py --self-test
@@ -54,6 +54,7 @@ jobs:
             '--noconsole', '--onedir', '--clean', '--noconfirm',
             '--optimize', '2',
             '--icon=icon.ico', '--add-data', 'icon.ico;.',
+            '--collect-submodules', 'gamesbai',
             '--hidden-import', 'PySide6.QtCore',
             '--hidden-import', 'PySide6.QtGui',
             '--hidden-import', 'PySide6.QtWidgets',
@@ -102,6 +103,11 @@ jobs:
             '--exclude-module', 'PySide6.QtDBus',
             '--exclude-module', 'PySide6.QtConcurrent',
             '--exclude-module', 'PySide6.QtAxContainer',
+            '--exclude-module', 'PySide6.QtOpenGLWidgets',
+            '--exclude-module', 'PySide6.QtSpatialAudio',
+            '--exclude-module', 'PySide6.QtHttpServer',
+            '--exclude-module', 'PySide6.QtGrpc',
+            '--exclude-module', 'PySide6.QtProtobuf',
             '--exclude-module', 'PIL',
             '--exclude-module', 'tkinter',
             '--exclude-module', '_tkinter',
@@ -141,7 +147,7 @@ jobs:
         shell: pwsh
         run: |
           $qtDir = "dist\GamesBaiLauncher\_internal\PySide6"
-          foreach ($dir in @("translations", "qml")) {
+          foreach ($dir in @("translations", "qml", "include", "typesystems", "glue", "examples")) {
             $p = Join-Path $qtDir $dir
             if (Test-Path $p) { Remove-Item $p -Recurse -Force }
           }
@@ -153,7 +159,7 @@ jobs:
             "Qt6TextToSpeech*.dll", "Qt6Positioning*.dll", "Qt6Sensors*.dll",
             "Qt6Bluetooth*.dll", "Qt6RemoteObjects*.dll", "Qt6WebSockets*.dll",
             "Qt6PrintSupport*.dll", "Qt6Xml*.dll", "Qt6DataVisualization*.dll",
-            "Qt6Graphs*.dll", "Qt6Help*.dll"
+            "Qt6Graphs*.dll", "Qt6Help*.dll", "Qt6OpenGLWidgets*.dll", "Qt6SpatialAudio*.dll", "Qt6HttpServer*.dll", "Qt6Grpc*.dll", "Qt6Protobuf*.dll", "Qt6Labs*.dll", "Qt6Test*.dll"
           )
           foreach ($pat in $dllPatterns) {
             Get-ChildItem -Path $qtDir -Filter $pat -ErrorAction SilentlyContinue | Remove-Item -Force

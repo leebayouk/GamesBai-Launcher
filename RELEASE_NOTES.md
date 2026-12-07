@@ -1,14 +1,12 @@
-### What's New in v6.7.0
+### What's New in v6.8.0
 
-* **Removed In-Game FPS Overlay Subsystem (~2,380 Lines Trimmed)**
-  - Removed the entire FPS HUD (`FpsHudOverlay`, `LivePerfMonitor`, ETW/DXGI/PDH counters, `Ctrl+Alt+F` global hotkey, sidebar/tray toggles, Settings preview section, and Diagnostics lines) for a leaner, cleaner launcher with zero overlay overhead.
-* **Faster Startup, Async Steam Import & Smarter Disk Scanning**
-  - Made `GameInspectorDrawer` lazily instantiated on first open (`_ensure_inspector()`), cutting startup widget allocations and baseline RAM.
-  - Moved `import_steam()` onto an asynchronous background worker (`GamesBai_SteamScan`) so large Steam libraries never stall the UI.
-  - Rewrote `find_main_exe()` using an iterative `os.scandir()` DFS (avoiding extra Windows `stat` syscalls per file), deferred startup cover checks by `350 ms`, and skipped redundant Registry writes when `0` new games are added.
-  - Added ergonomic keyboard shortcuts: **`Ctrl + R`** / **`F5`** to refresh the library and **`Ctrl + ,`** to open Settings.
-* **Bug Fixes, Reliability & CI Hardening**
-  - Fixed a startup `AttributeError` where `Ctrl+R` / `F5` referenced `self.manual_refresh` instead of `self._on_manual_refresh`.
-  - Fixed **Stop Tracking** potentially closing open game wrappers in `_monitor_wrapper_and_auto_child()` and elevated `_run_local_game()` by checking `_is_session_stopped(gid)` consistently.
-  - Fixed `dropEvent()` so dropped Steam `.url` shortcuts receive High-Perf GPU rules, re-dropped games clear `dismissed_desktop_keys`, and cover downloads only run when new games were actually added.
-  - Added duplicate-dialog & teardown guards in `_on_update_check_done()`, `_on_update_download_done()`, and `_watch_steam_game()`, removed 9 stale legacy timer lookups from `_stop_all_timers()`, hardened `.github/workflows/release.yml` exit-code checks, and verified all **80 automated test groups**.
+* **Incremental Tile Updates (`FullCoverTile.refresh_state()` & `MainWindow.update_tile_in_place()`)**
+  - Toggling favorites, launching games, and finishing play sessions now update the affected tile, sidebar counters, and Hero banner in place without tearing down or rebuilding the grid layout (falling back to a full render only when visible membership or sort order actually changes).
+* **Atomic Local JSON Storage (Replacing `REG_SZ`)**
+  - Moved primary library storage from a single Windows Registry string to an atomic UTF-8 JSON file at `%APPDATA%\GamesBaiLauncher\library.json` using `fsync` + `os.replace()` and a rolling `.bak` backup with automatic corruption recovery.
+  - Existing libraries stored in Windows Registry (`HKCU\Software\GamesBaiLauncher` or legacy `MyGameLauncher`) are migrated automatically on first launch.
+* **Modular `gamesbai/` Package Architecture**
+  - Split the 16,000-line monolith into a clean layered package (`gamesbai/constants.py`, `gamesbai/win32_api.py`, `gamesbai/core.py`, `gamesbai/ui_widgets.py`, `gamesbai/main_window.py`, `gamesbai/selftest.py`) with a thin `launcher.py` entrypoint and zero circular imports.
+* **PySide6 6.12 LTS Target & Tighter Build Trimming**
+  - Updated `requirements.txt` to `PySide6>=6.12.0`, added `--collect-submodules gamesbai`, and expanded PyInstaller + post-build trimming to strip unused Qt6 6.12 DLLs (`Qt6OpenGLWidgets`, `Qt6SpatialAudio`, `Qt6HttpServer`, `Qt6Grpc`, `Qt6Protobuf`, `Qt6Labs`, `Qt6Test`) and dev folders (`include`, `typesystems`, `glue`, `examples`).
+  - Expanded the automated self-test suite to **85 test groups** covering all modules.
