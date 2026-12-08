@@ -28,7 +28,7 @@ Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription
 
 [Files]
 Source: "dist\GamesBaiLauncher\GamesBaiLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\GamesBaiLauncher\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\GamesBaiLauncher\*"; DestDir: "{app}"; Excludes: "GamesBaiLauncher.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\GamesBai Launcher"; Filename: "{app}\GamesBaiLauncher.exe"; IconFilename: "{app}\GamesBaiLauncher.exe"

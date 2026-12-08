@@ -1,4 +1,4 @@
-"""Automated 85-group self-test suite for GamesBai Launcher."""
+"""Automated 90-group self-test suite for GamesBai Launcher."""
 import ctypes
 import datetime
 import json
@@ -22,7 +22,7 @@ from .core import _clean_shortcut_icon_path, _is_safe_game_install_dir
 from .ui_widgets import _PYSIDE6_IMPORT_ERR
 
 def run_self_tests() -> int:
-    print("Running v6.8.0 GamesBai Launcher test suite (85 groups)...")
+    print("Running v6.8.0 GamesBai Launcher test suite (90 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1366,11 +1366,92 @@ def run_self_tests() -> int:
             assert "PySide6>=6.12" in _req_file.read_text(encoding="utf-8")
         assert "(Atomic JSON)" in _src_prod
 
+        # 86. Zero unclosed winreg OpenKey/CreateKeyEx calls & zero unused imports across production modules
+        for _pf in _prod_files:
+            _pf_lines = _pf.read_text(encoding="utf-8").splitlines()
+            for _li, _ln in enumerate(_pf_lines, 1):
+                if ("winreg.OpenKey(" in _ln or "winreg.CreateKeyEx(" in _ln) and "with " not in _ln:
+                    raise AssertionError(f"Unscoped winreg handle at {_pf.name}:{_li}: {_ln.strip()}")
+            if _pf.name not in ("__init__.py", "launcher.py"):
+                _pt = _ast_mod.parse(_pf.read_text(encoding="utf-8"))
+                _used = {nd.id for nd in _ast_mod.walk(_pt) if isinstance(nd, _ast_mod.Name) and isinstance(nd.ctx, _ast_mod.Load)}
+                for _nd in _pt.body:
+                    if isinstance(_nd, _ast_mod.Import):
+                        for _al in _nd.names:
+                            _inm = _al.asname or _al.name.split(".")[0]
+                            assert _inm in _used, f"Unused import {_inm} in {_pf.name}:{_nd.lineno}"
+
+        # 87. Streaming update downloader rejects invalid .exe payloads & cleans orphaned .tmp files on error
+        bad_upd_dir = tmp_dir / "upd_bad"
+        class _MockBadUpd(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                bad_body = b"NOT_AN_EXE_PAYLOAD" * 20
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(bad_body)))
+                self.end_headers()
+                self.wfile.write(bad_body)
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockBadUpd) as srv_bad:
+            port_bad = srv_bad.server_address[1]
+            tb = threading.Thread(target=srv_bad.serve_forever, daemon=True)
+            tb.start()
+            try:
+                got_bad_err = False
+                try:
+                    download_update_installer(
+                        f"http://127.0.0.1:{port_bad}/bad.exe",
+                        asset_name="bad.exe",
+                        dest_dir=bad_upd_dir,
+                    )
+                except ValueError:
+                    got_bad_err = True
+                assert got_bad_err is True
+            finally:
+                srv_bad.shutdown()
+        assert list(bad_upd_dir.glob("*.tmp*")) == [], f"Orphaned temp files left behind: {list(bad_upd_dir.glob('*.tmp*'))}"
+
+        # 88. All _SMOOTH_CLOCK animated widgets clean up on destroyed + FullCoverTile icon refresh + Inspector sync
+        _ui_txt = (_pkg_dir / "ui_widgets.py").read_text(encoding="utf-8")
+        assert _ui_txt.count("self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))") >= 7
+        assert "if new_ic_sig != self._icon_sig:" in _ui_txt
+        assert "if self._is_inspector_open() and self.inspector._gid == gid:" in _src_prod
+
+        # 89. Dead code & no-op bloat audit across all production modules
+        for _dead_sym in (
+            "set_windows_high_res_timer", "_TILE_COVER_CACHE", "get_cached_tile_cover",
+            "set_adaptive_glow", "set_hero_backdrop", "emit_burst", "_trigger_view_fade",
+            "fetch_sgdb_for_game", "pick_tile_color", "set_tile_color", "idle_slideshow",
+            "slide_delay_ms", "is_loading_art", "_pending_slide_wave", "_pending_initial_wave",
+        ):
+            assert _dead_sym not in _src_prod, f"Dead code symbol still present in production: {_dead_sym}"
+
+        # 90. Real-time multi-threaded atomic JSON storage stress test (10 threads x 5 writes, 0 corruption, 0 leftover .tmp)
+        stress_db = tmp_dir / "stress_atomic.json"
+        stress_errs = []
+        def _stress_writer(tid: int):
+            try:
+                for step in range(5):
+                    snap = default_data()
+                    snap["games"].append(make_game_record(f"ThreadGame_{tid}_{step}", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir)))
+                    assert save_data(snap, reg_path=test_reg, fallback_file=stress_db) is True
+                    got = load_data(reg_path=test_reg, fallback_file=stress_db)
+                    assert isinstance(got, dict) and len(got["games"]) == 1
+            except Exception as exc:
+                stress_errs.append(exc)
+        threads = [threading.Thread(target=_stress_writer, args=(i,)) for i in range(10)]
+        for th_s in threads:
+            th_s.start()
+        for th_s in threads:
+            th_s.join()
+        assert stress_errs == [], f"Concurrent atomic storage errors: {stress_errs}"
+        assert stress_db.is_file() and stress_db.with_suffix(".bak").is_file()
+        assert list(tmp_dir.glob("stress_atomic.tmp*")) == []
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 85 v6.8.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 90 v6.8.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

@@ -14,11 +14,6 @@ from pathlib import Path
 
 from .constants import *  # noqa: F401,F403
 
-def set_windows_high_res_timer(enable: bool) -> bool:
-    """No-op in v5.3 Ultra-Light mode to keep Windows at low-power default timer resolution."""
-    return False
-
-
 class _WIN32_PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
         ("dwSize", ctypes.c_uint32),
@@ -662,9 +657,8 @@ def get_app_graphics_prefs(exe_path: str) -> dict:
         return out
     p = os.path.normpath(os.path.abspath(exe_path))
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_READ)
-        val, _ = winreg.QueryValueEx(key, p)
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, p)
         toks = parse_gpu_pref_tokens(str(val))
         out["high_perf_gpu"] = (toks.get("GpuPreference") == "2")
         hdr_v = toks.get("AutoHDREnable")
@@ -689,9 +683,8 @@ def set_app_graphics_pref(exe_path: str, pref_key: str, enable: bool) -> bool:
     try:
         existing = ""
         try:
-            rkey = winreg.OpenKey(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_READ)
-            existing, _ = winreg.QueryValueEx(rkey, p)
-            winreg.CloseKey(rkey)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_READ) as rkey:
+                existing, _ = winreg.QueryValueEx(rkey, p)
         except Exception:
             existing = ""
         toks = parse_gpu_pref_tokens(str(existing))
@@ -702,16 +695,15 @@ def set_app_graphics_pref(exe_path: str, pref_key: str, enable: bool) -> bool:
                 toks["SwapEffectUpgradeEnable"] = "1"
         else:
             toks.pop(reg_tok, None)
-        wkey = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_SET_VALUE)
         serialized = serialize_gpu_pref_tokens(toks)
-        if serialized:
-            winreg.SetValueEx(wkey, p, 0, winreg.REG_SZ, serialized)
-        else:
-            try:
-                winreg.DeleteValue(wkey, p)
-            except FileNotFoundError:
-                pass
-        winreg.CloseKey(wkey)
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPU_REG_PATH, 0, winreg.KEY_SET_VALUE) as wkey:
+            if serialized:
+                winreg.SetValueEx(wkey, p, 0, winreg.REG_SZ, serialized)
+            else:
+                try:
+                    winreg.DeleteValue(wkey, p)
+                except FileNotFoundError:
+                    pass
         return True
     except Exception:
         return False
@@ -722,9 +714,8 @@ def get_windows_hags_status() -> str:
     if winreg is None:
         return "Non-Windows"
     try:
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, HAGS_REG_PATH, 0, winreg.KEY_READ)
-        val, _ = winreg.QueryValueEx(key, "HwSchMode")
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, HAGS_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "HwSchMode")
         if int(val) == 2:
             return "Enabled"
         if int(val) == 1:
@@ -884,26 +875,24 @@ def get_user_desktop_dirs() -> list:
 
     if winreg is not None:
         try:
-            key = winreg.OpenKey(
+            with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
                 0,
                 winreg.KEY_READ,
-            )
-            val, _ = winreg.QueryValueEx(key, "Desktop")
-            winreg.CloseKey(key)
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "Desktop")
             _add(val)
         except Exception:
             pass
         try:
-            key = winreg.OpenKey(
+            with winreg.OpenKey(
                 winreg.HKEY_LOCAL_MACHINE,
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
                 0,
                 winreg.KEY_READ,
-            )
-            val, _ = winreg.QueryValueEx(key, "Common Desktop")
-            winreg.CloseKey(key)
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "Common Desktop")
             _add(val)
         except Exception:
             pass
@@ -1221,23 +1210,22 @@ def set_startup_registry(enable: bool, start_in_tray: bool = False) -> bool:
     if winreg is None:
         return False
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE)
-        # Remove stale legacy MyGameLauncher startup entry if present
-        try:
-            winreg.DeleteValue(key, LEGACY_APP_NAME)
-        except FileNotFoundError:
-            pass
-        if enable:
-            cmd = build_startup_command(
-                sys.executable, str(Path(__file__).resolve().parent.parent / "launcher.py"), getattr(sys, "frozen", False), start_in_tray
-            )
-            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
-        else:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            # Remove stale legacy MyGameLauncher startup entry if present
             try:
-                winreg.DeleteValue(key, APP_NAME)
+                winreg.DeleteValue(key, LEGACY_APP_NAME)
             except FileNotFoundError:
                 pass
-        winreg.CloseKey(key)
+            if enable:
+                cmd = build_startup_command(
+                    sys.executable, str(Path(__file__).resolve().parent.parent / "launcher.py"), getattr(sys, "frozen", False), start_in_tray
+                )
+                winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, APP_NAME)
+                except FileNotFoundError:
+                    pass
         return True
     except Exception:
         return False
@@ -1246,9 +1234,8 @@ def set_startup_registry(enable: bool, start_in_tray: bool = False) -> bool:
 def get_steam_path():
     if winreg is not None:
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam")
-            path, _ = winreg.QueryValueEx(key, "SteamPath")
-            winreg.CloseKey(key)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                path, _ = winreg.QueryValueEx(key, "SteamPath")
             return Path(path)
         except Exception:
             pass
@@ -1669,9 +1656,8 @@ def get_windows_game_mode():
     if winreg is None:
         return None
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, GAME_MODE_REG_PATH, 0, winreg.KEY_READ)
-        val, _ = winreg.QueryValueEx(key, "AutoGameModeEnabled")
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, GAME_MODE_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "AutoGameModeEnabled")
         return bool(int(val))
     except Exception:
         return None
@@ -1681,9 +1667,8 @@ def set_windows_game_mode(enable: bool) -> bool:
     if winreg is None:
         return False
     try:
-        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GAME_MODE_REG_PATH, 0, winreg.KEY_SET_VALUE)
-        winreg.SetValueEx(key, "AutoGameModeEnabled", 0, winreg.REG_DWORD, 1 if enable else 0)
-        winreg.CloseKey(key)
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GAME_MODE_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "AutoGameModeEnabled", 0, winreg.REG_DWORD, 1 if enable else 0)
         return True
     except Exception:
         return False

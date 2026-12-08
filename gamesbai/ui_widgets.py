@@ -177,8 +177,6 @@ if HAS_PYSIDE6:
         img = pm.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
         return QPixmap.fromImage(img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
 
-    _TILE_COVER_CACHE = {}
-
     _TILE_ICON_CACHE = {}
 
     _FILE_ICON_PROVIDER = None
@@ -219,38 +217,6 @@ if HAS_PYSIDE6:
 
         pm = QPixmap(path)
         return pm if not pm.isNull() else None
-
-    def get_cached_tile_cover(cover_path: str, is_missing: bool, aspect: str = "landscape"):
-        """Load and pre-scale cover once at crisp aspect-aware resolution for instant zooming."""
-        if not cover_path or not os.path.isfile(cover_path):
-            return None
-        asp = aspect if aspect in TILE_ASPECT_MODES else "landscape"
-        try:
-            key = (cover_path, os.path.getmtime(cover_path), bool(is_missing), asp)
-        except OSError:
-            return None
-        if key in _TILE_COVER_CACHE:
-            val = _TILE_COVER_CACHE.pop(key)
-            _TILE_COVER_CACHE[key] = val
-            return val
-        pm = load_best_pixmap(cover_path)
-        if pm is None or pm.isNull():
-            return None
-        target_w, target_h = {
-            "landscape": (360, 336),
-            "portrait": (272, 396),
-            "square": (310, 310),
-        }[asp]
-        scaled = pm.scaled(
-            target_w, target_h,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        res = to_grayscale(scaled) if is_missing else scaled
-        if len(_TILE_COVER_CACHE) >= 24:
-            _TILE_COVER_CACHE.pop(next(iter(_TILE_COVER_CACHE)))
-        _TILE_COVER_CACHE[key] = res
-        return res
 
     def _load_highres_exe_pixmap(exe_path: str):
         """Extract crisp 128-256px Windows .exe icon with fallback to QFileIconProvider."""
@@ -654,6 +620,7 @@ if HAS_PYSIDE6:
             self._velocity = 0.0
             self._scroll_pos = 0.0
             self._anim_key = ("scroll", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             sb = self.verticalScrollBar()
             if hasattr(sb, "sliderPressed"):
                 sb.sliderPressed.connect(self.stop_glide)
@@ -701,14 +668,9 @@ if HAS_PYSIDE6:
             super().__init__(parent)
             self.bg_color = "#0b0b13"
             self.glow_color = "#7c3aed"
-            self.accent_color = "#a855f7"
-            self.glass_blur = 0
             self.backdrop_translucent = False
             self._bg_cache_pm = None
             self._bg_cache_key = None
-
-        def has_active_fx(self) -> bool:
-            return False
 
         def set_power_interval(self, ms: int):
             if ms <= 0:
@@ -718,18 +680,6 @@ if HAS_PYSIDE6:
             """Free cached backdrop framebuffer QPixmap when minimized to tray."""
             self._bg_cache_pm = None
             self._bg_cache_key = None
-
-        def set_adaptive_glow(self, hex_color: str):
-            pass
-
-        def set_hero_backdrop(self, pm, art_key: str = ""):
-            pass
-
-        def emit_burst(self, global_pos: QPoint, color_hex: str = ""):
-            pass
-
-        def update_pointer(self, global_pos: QPoint):
-            pass
 
         def _get_cached_bg(self, w: int, h: int) -> QPixmap:
             bw = max(1, w // 2)
@@ -920,9 +870,6 @@ if HAS_PYSIDE6:
             self.accent = "#a855f7"
             self._pad_pm = svg_pixmap("gamepad", "#f3f4f6", 54, 36)
 
-        def stop_timers(self):
-            pass
-
         def paintEvent(self, event):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1098,7 +1045,6 @@ if HAS_PYSIDE6:
 
     class FeaturedHeroWidget(QFrame):
         launch_requested = Signal(str)
-        slide_changed = Signal(object, str, str)
 
         def __init__(self, parent=None):
             super().__init__(parent)
@@ -1109,12 +1055,12 @@ if HAS_PYSIDE6:
             self.accent = "#a855f7"
             self.btn_color = "#b482ff"
             self.running_ids = set()
-            self.idle_slideshow = False
             self._hovered = False
             self._prev_pm = None
             self._fade_t = 1.0
             self._arrow_alpha = 0.0
             self._anim_key = ("hero", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._left_arrow_rect = QRect()
             self._right_arrow_rect = QRect()
             self._scaled_cache = {}
@@ -1231,9 +1177,6 @@ if HAS_PYSIDE6:
             if len(self.games) > 1:
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_anim)
             super().leaveEvent(event)
-
-        def set_idle_mode(self, idle: bool):
-            pass
 
         def next_slide(self):
             if len(self.games) > 1 and self.isVisible():
@@ -1533,11 +1476,10 @@ if HAS_PYSIDE6:
             self.edit_finished.emit()
 
     class FullCoverTile(QFrame):
-        """Ultra-light full-cover glass tile: zero timers, crisp hover border, instant rendering."""
+        """Ultra-light icon-focused glass tile with on-demand hover transitions."""
         tile_clicked = Signal(str, object)
         tile_reordered = Signal(str, str)
         inspect_requested = Signal(str)
-        hover_color_changed = Signal(str)
 
         def __init__(
             self,
@@ -1549,10 +1491,8 @@ if HAS_PYSIDE6:
             allow_reorder: bool,
             glass_blur: int,
             tile_font: str,
-            slide_delay_ms: int = 0,
             tile_scale: int = 100,
             tile_aspect: str = "landscape",
-            is_loading_art: bool = False,
             parent=None,
         ):
             super().__init__(parent)
@@ -1566,7 +1506,6 @@ if HAS_PYSIDE6:
             self.glass_blur = int(glass_blur)
             self.tile_font = tile_font
             self.tile_aspect = tile_aspect if tile_aspect in TILE_ASPECT_MODES else "landscape"
-            self.is_loading_art = bool(is_loading_art)
 
             tw, th = compute_tile_dimensions(tile_scale, self.tile_aspect)
             self.setFixedSize(tw, th)
@@ -1585,13 +1524,12 @@ if HAS_PYSIDE6:
             self._card_grad_key = None
             self._card_grad_brush = None
 
-            # Covers are shown only in the Featured Hero banner; game tiles stay icon-focused
-            self.cover_pm = None
-            self.icon_large, self.icon_badge = get_cached_tile_icon(
-                game.get("icon_path", ""),
-                game.get("exe_path", ""),
+            self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
+            self.icon_large, _ = get_cached_tile_icon(
+                self._icon_sig[0],
+                self._icon_sig[1],
                 has_cover=False,
-                is_missing=is_missing,
+                is_missing=self._icon_sig[2],
             )
             self._initials = "".join(word[0] for word in self.game["name"].split()[:2]).upper() or "G"
             if not hasattr(FullCoverTile, "_SHARED_FONT_INITIALS"):
@@ -1628,6 +1566,12 @@ if HAS_PYSIDE6:
             self.is_running = bool(is_running)
             self.is_missing = bool(is_missing)
             self.is_selected = bool(is_selected)
+            new_ic_sig = (game.get("icon_path", ""), game.get("exe_path", ""), self.is_missing)
+            if new_ic_sig != self._icon_sig:
+                self._icon_sig = new_ic_sig
+                self.icon_large, _ = get_cached_tile_icon(
+                    new_ic_sig[0], new_ic_sig[1], has_cover=False, is_missing=new_ic_sig[2]
+                )
             new_name = game.get("name", "Untitled Game")
             self._initials = "".join(word[0] for word in new_name.split()[:2]).upper() or "G"
             if hasattr(self, "title_w") and self.title_w.full_title != new_name:
@@ -1892,84 +1836,63 @@ if HAS_PYSIDE6:
             custom_col = (self.game.get("custom_color") or "").strip()
             accent_hex = custom_col or self.theme["accent"]
 
-            # 1) Aspect-fill full-cover artwork (no 3D software warp!)
-            if self.cover_pm is not None:
-                pw, ph = float(self.cover_pm.width()), float(self.cover_pm.height())
-                rw, rh = rect.width(), rect.height()
-                if pw > 1.0 and ph > 1.0 and rw > 1.0 and rh > 1.0:
-                    target_ratio = rw / rh
-                    pm_ratio = pw / ph
-                    if pm_ratio > target_ratio:
-                        src_h = ph
-                        src_w = src_h * target_ratio
-                    else:
-                        src_w = pw
-                        src_h = src_w / target_ratio
-                    sx = max(0.0, (pw - src_w) * 0.5)
-                    sy = max(0.0, (ph - src_h) * 0.5)
-                    p.drawPixmap(rect, self.cover_pm, QRectF(sx, sy, src_w, src_h))
+            # 1) Cached gradient card background & centered icon pedestal
+            cg_key = (w, h, accent_hex, bool(custom_col), self.is_missing, self.theme["card"])
+            if self._card_grad_key != cg_key or self._card_grad_brush is None:
+                grad = QLinearGradient(0, 0, w, h)
                 if self.is_missing:
-                    p.fillRect(rect, QColor(20, 20, 24, 130))
-            else:
-                cg_key = (w, h, accent_hex, bool(custom_col), self.is_missing, self.theme["card"])
-                if self._card_grad_key != cg_key or self._card_grad_brush is None:
-                    grad = QLinearGradient(0, 0, w, h)
-                    if self.is_missing:
-                        grad.setColorAt(0.0, QColor("#2a2a30"))
-                        grad.setColorAt(1.0, QColor("#18181d"))
-                    else:
-                        c1 = QColor(accent_hex)
-                        c1.setAlpha(95 if not custom_col else 185)
-                        grad.setColorAt(0.0, c1)
-                        grad.setColorAt(1.0, QColor(self.theme["card"]))
-                    self._card_grad_key = cg_key
-                    self._card_grad_brush = QBrush(grad)
-                p.fillRect(rect, self._card_grad_brush)
-
-                if self.icon_large is not None:
-                    ic_cx = rect.x() + rect.width() * 0.5
-                    ic_cy = rect.y() + rect.height() * 0.37
-                    ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
-                    max_ic = max(48.0, min(82.0, min(rect.width(), rect.height()) * 0.36))
-                    ratio = min(max_ic / ipw, max_ic / iph)
-                    if max(ipw, iph) <= 32.0:
-                        # Avoid blurring genuinely low-res legacy icons beyond 2x
-                        ratio = min(ratio, 2.0)
-                    dw, dh = ipw * ratio, iph * ratio
-                    # Compact pedestal box hugging the icon with slim balanced padding
-                    pad = max(4.0, min(6.0, max(dw, dh) * 0.075))
-                    ped_w, ped_h = dw + pad * 2.0, dh + pad * 2.0
-                    # Keep classic upper-center default position; only nudge slightly up if hover/playing title would collide
-                    title_top = float(self.title_w.y()) if (hasattr(self, "title_w") and self.title_w.y() > 0) else rect.bottom()
-                    max_cy = title_top - 4.0 - ped_h * 0.5
-                    min_cy = rect.y() + 14.0 + ped_h * 0.5
-                    if ic_cy > max_cy:
-                        ic_cy = max(min_cy, max_cy)
-                    ped_rect = QRectF(ic_cx - ped_w * 0.5, ic_cy - ped_h * 0.5, ped_w, ped_h)
-                    ped_r = min(ped_w, ped_h) * 0.16
-                    p.setPen(QPen(QColor(255, 255, 255, 64), 1.1))
-                    p.setBrush(QColor(14, 14, 26, 175))
-                    p.drawRoundedRect(ped_rect, ped_r, ped_r)
-
-                    if max(ipw, iph) <= 32.0:
-                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-                    p.drawPixmap(
-                        QRectF(ic_cx - dw * 0.5, ic_cy - dh * 0.5, dw, dh),
-                        self.icon_large,
-                        QRectF(0.0, 0.0, ipw, iph),
-                    )
-                    if max(ipw, iph) <= 32.0:
-                        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    grad.setColorAt(0.0, QColor("#2a2a30"))
+                    grad.setColorAt(1.0, QColor("#18181d"))
                 else:
-                    p.setFont(self._font_initials)
-                    p.setPen(QColor(255, 255, 255, 130))
-                    p.drawText(QRectF(rect.x(), rect.y() + 14, rect.width(), rect.height() * 0.55), Qt.AlignmentFlag.AlignCenter, self._initials)
+                    c1 = QColor(accent_hex)
+                    c1.setAlpha(95 if not custom_col else 185)
+                    grad.setColorAt(0.0, c1)
+                    grad.setColorAt(1.0, QColor(self.theme["card"]))
+                self._card_grad_key = cg_key
+                self._card_grad_brush = QBrush(grad)
+            p.fillRect(rect, self._card_grad_brush)
+
+            if self.icon_large is not None:
+                ic_cx = rect.x() + rect.width() * 0.5
+                ic_cy = rect.y() + rect.height() * 0.37
+                ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
+                max_ic = max(48.0, min(82.0, min(rect.width(), rect.height()) * 0.36))
+                ratio = min(max_ic / ipw, max_ic / iph)
+                if max(ipw, iph) <= 32.0:
+                    ratio = min(ratio, 2.0)
+                dw, dh = ipw * ratio, iph * ratio
+                pad = max(4.0, min(6.0, max(dw, dh) * 0.075))
+                ped_w, ped_h = dw + pad * 2.0, dh + pad * 2.0
+                title_top = float(self.title_w.y()) if (hasattr(self, "title_w") and self.title_w.y() > 0) else rect.bottom()
+                max_cy = title_top - 4.0 - ped_h * 0.5
+                min_cy = rect.y() + 14.0 + ped_h * 0.5
+                if ic_cy > max_cy:
+                    ic_cy = max(min_cy, max_cy)
+                ped_rect = QRectF(ic_cx - ped_w * 0.5, ic_cy - ped_h * 0.5, ped_w, ped_h)
+                ped_r = min(ped_w, ped_h) * 0.16
+                p.setPen(QPen(QColor(255, 255, 255, 64), 1.1))
+                p.setBrush(QColor(14, 14, 26, 175))
+                p.drawRoundedRect(ped_rect, ped_r, ped_r)
+
+                if max(ipw, iph) <= 32.0:
+                    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                p.drawPixmap(
+                    QRectF(ic_cx - dw * 0.5, ic_cy - dh * 0.5, dw, dh),
+                    self.icon_large,
+                    QRectF(0.0, 0.0, ipw, iph),
+                )
+                if max(ipw, iph) <= 32.0:
+                    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            else:
+                p.setFont(self._font_initials)
+                p.setPen(QColor(255, 255, 255, 130))
+                p.drawText(QRectF(rect.x(), rect.y() + 14, rect.width(), rect.height() * 0.55), Qt.AlignmentFlag.AlignCenter, self._initials)
 
             # 2) Subtle glass tint (0% = completely off)
             if self.glass_blur > 0:
                 glass_alpha = int((self.glass_blur / 100.0) * 46)
                 if glass_alpha > 0:
-                    p.fillRect(rect, QColor(255, 255, 255, glass_alpha if not self.cover_pm else max(3, glass_alpha // 3)))
+                    p.fillRect(rect, QColor(255, 255, 255, glass_alpha))
 
             # 3) Dark bottom gradient for crisp white title contrast (cached per height)
             if self._dark_grad_h != h or self._dark_grad_brush is None:
@@ -1980,21 +1903,6 @@ if HAS_PYSIDE6:
                 self._dark_grad_h = h
                 self._dark_grad_brush = QBrush(dark_grad)
             p.fillRect(rect, self._dark_grad_brush)
-
-            # 4) Floating icon badge if cover & custom icon exist
-            if self.cover_pm is not None and self.icon_badge is not None:
-                ib_rect = QRectF(rect.x() + 10, rect.y() + 36, 36, 36)
-                p.setPen(QPen(QColor(255, 255, 255, 76), 1.0))
-                p.setBrush(QColor(12, 12, 22, 215))
-                p.drawRoundedRect(ib_rect, 9, 9)
-                bw, bh = float(max(1, self.icon_badge.width())), float(max(1, self.icon_badge.height()))
-                r_sc = min(26.0 / bw, 26.0 / bh)
-                dw, dh = bw * r_sc, bh * r_sc
-                p.drawPixmap(
-                    QRectF(ib_rect.x() + (36.0 - dw) * 0.5, ib_rect.y() + (36.0 - dh) * 0.5, dw, dh),
-                    self.icon_badge,
-                    QRectF(0.0, 0.0, bw, bh),
-                )
 
             # 5) Top-left status pill (clamped so it never collides with top-right buttons on narrow portrait tiles)
             if (not self._hovered) or (self.width() >= 310):
@@ -2159,15 +2067,13 @@ if HAS_PYSIDE6:
             event.ignore()
 
     class RoundedThumb(QWidget):
-        """Compact rounded cover/icon thumbnail for List View rows."""
-        def __init__(self, cover_path: str, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, parent=None):
+        """Compact rounded icon thumbnail for List View rows."""
+        def __init__(self, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, parent=None):
             super().__init__(parent)
             self.setFixedSize(112, 54)
             self.title = title
             self.accent = accent
             self.is_missing = is_missing
-            # Covers are shown only in the Featured Hero banner; list rows use clean icon thumbnails
-            self.pm = None
             self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
             if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
                 RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
@@ -2180,37 +2086,26 @@ if HAS_PYSIDE6:
             clip = QPainterPath()
             clip.addRoundedRect(QRectF(0, 0, w, h), 9, 9)
             p.setClipPath(clip)
-            if self.pm is not None:
-                pw, ph = float(max(1, self.pm.width())), float(max(1, self.pm.height()))
-                tr = float(w) / float(h)
-                pr = pw / ph
-                if pr > tr:
-                    sh = ph; sw = sh * tr
-                else:
-                    sw = pw; sh = sw / tr
-                p.drawPixmap(QRectF(0, 0, w, h), self.pm, QRectF((pw - sw) * 0.5, (ph - sh) * 0.5, sw, sh))
-                if self.is_missing:
-                    p.fillRect(0, 0, w, h, QColor(20, 20, 24, 125))
+            grad = QLinearGradient(0, 0, w, h)
+            if self.is_missing:
+                grad.setColorAt(0.0, QColor("#2a2a30"))
+                grad.setColorAt(1.0, QColor("#18181d"))
             else:
-                grad = QLinearGradient(0, 0, w, h)
-                if self.is_missing:
-                    grad.setColorAt(0.0, QColor("#2a2a30"))
-                    grad.setColorAt(1.0, QColor("#18181d"))
-                else:
-                    c1 = QColor(self.accent); c1.setAlpha(90)
-                    grad.setColorAt(0.0, c1)
-                    grad.setColorAt(1.0, QColor("#141322"))
-                p.fillRect(0, 0, w, h, QBrush(grad))
-                if self.ic_pm is not None:
-                    iw, ih = float(max(1, self.ic_pm.width())), float(max(1, self.ic_pm.height()))
-                    sc_r = min(40.0 / iw, 40.0 / ih)
-                    dw, dh = iw * sc_r, ih * sc_r
-                    p.drawPixmap(QRectF((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), self.ic_pm, QRectF(0.0, 0.0, iw, ih))
-                else:
-                    initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
-                    p.setFont(RoundedThumb._SHARED_FONT_INIT)
-                    p.setPen(QColor(255, 255, 255, 130))
-                    p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, initials)
+                c1 = QColor(self.accent)
+                c1.setAlpha(90)
+                grad.setColorAt(0.0, c1)
+                grad.setColorAt(1.0, QColor("#141322"))
+            p.fillRect(0, 0, w, h, QBrush(grad))
+            if self.ic_pm is not None:
+                iw, ih = float(max(1, self.ic_pm.width())), float(max(1, self.ic_pm.height()))
+                sc_r = min(40.0 / iw, 40.0 / ih)
+                dw, dh = iw * sc_r, ih * sc_r
+                p.drawPixmap(QRectF((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), self.ic_pm, QRectF(0.0, 0.0, iw, ih))
+            else:
+                initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
+                p.setFont(RoundedThumb._SHARED_FONT_INIT)
+                p.setPen(QColor(255, 255, 255, 130))
+                p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, initials)
 
     class NavRow(RippleButton):
         def __init__(self, icon_name: str, label: str, show_count=False, use_rail=False, parent=None):
@@ -2278,6 +2173,7 @@ if HAS_PYSIDE6:
             self._pill_h = 22.0
             self._ready = False
             self._anim_key = ("rail", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
 
         def move_to_widget(self, target_w: QWidget, animate: bool = True):
             if target_w is None or self.parentWidget() is None:
@@ -2321,6 +2217,7 @@ if HAS_PYSIDE6:
             self.accent = "#a855f7"
             self._toasts = []
             self._anim_key = ("toast", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._font_toast = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
             self.hide()
 
@@ -2423,7 +2320,7 @@ if HAS_PYSIDE6:
             self._progress = 0.0  # 0.0 hidden -> 1.0 fully open
             self._drawer_w = 356
             self._anim_key = ("inspector", id(self))
-
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
 
             self.setStyleSheet("background: transparent;")
             self._panel = QFrame(self)

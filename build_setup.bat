@@ -8,12 +8,13 @@ if errorlevel 1 goto :error
 if not exist "icon.ico" (
     echo Generating branded icon.ico...
     python -m pip install Pillow
+    if errorlevel 1 goto :error
     python generate_icon.py
     if errorlevel 1 goto :error
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 85 test groups)...
+echo [2/5] Running automated self-tests (all 90 test groups)...
 python launcher.py --self-test
 if errorlevel 1 goto :error
 

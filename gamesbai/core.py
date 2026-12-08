@@ -343,11 +343,6 @@ class SoundEffectsManager:
         except Exception:
             pass
 
-    def clear_cache(self):
-        self._wavs.clear()
-        self._files.clear()
-
-
 def steam_header_url(appid) -> str:
     sid = str(appid).strip() if appid is not None else ""
     if not sid:
@@ -602,9 +597,8 @@ def _read_registry_json(reg_path: str):
     if winreg is None or not reg_path:
         return None
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ)
-        raw, _ = winreg.QueryValueEx(key, "AppDataJson")
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ) as key:
+            raw, _ = winreg.QueryValueEx(key, "AppDataJson")
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else None
     except Exception:
@@ -658,6 +652,7 @@ def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file:
     """Atomically write library JSON via fsynced temp file + rolling .bak backup (zero REG_SZ bloat)."""
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     target = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
+    tmp = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
@@ -676,6 +671,11 @@ def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file:
         os.replace(tmp, target)
         return True
     except Exception:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return False
 
 
@@ -1830,9 +1830,8 @@ def get_steam_autologin_user() -> str:
     if winreg is None:
         return ""
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_READ)
-        val, _ = winreg.QueryValueEx(key, "AutoLoginUser")
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "AutoLoginUser")
         return str(val or "").strip()
     except Exception:
         return ""
@@ -1844,10 +1843,9 @@ def set_steam_autologin_user(account_name: str, steam_dir: Path = None) -> bool:
     reg_ok = False
     if winreg is not None:
         try:
-            key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_SET_VALUE)
-            winreg.SetValueEx(key, "AutoLoginUser", 0, winreg.REG_SZ, acc)
-            winreg.SetValueEx(key, "RememberPassword", 0, winreg.REG_DWORD, 1 if acc else 0)
-            winreg.CloseKey(key)
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "AutoLoginUser", 0, winreg.REG_SZ, acc)
+                winreg.SetValueEx(key, "RememberPassword", 0, winreg.REG_DWORD, 1 if acc else 0)
             reg_ok = True
         except Exception:
             reg_ok = False
@@ -2294,45 +2292,55 @@ def download_update_installer(
 
     max_bytes = 250 * 1024 * 1024
     req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    buf = bytearray()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        cl_hdr = (resp.headers.get("Content-Length") or "").strip()
-        total_bytes = int(cl_hdr) if cl_hdr.isdigit() else 0
-        if callable(on_progress):
-            try:
-                on_progress(0, total_bytes)
-            except Exception:
-                pass
-        last_emit = 0.0
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > max_bytes:
-                raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
-            now_t = time.monotonic()
-            if callable(on_progress) and ((now_t - last_emit) >= 0.05 or (total_bytes > 0 and len(buf) >= total_bytes)):
-                last_emit = now_t
+    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+    written = 0
+    magic = bytearray()
+    total_bytes = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as fh:
+            cl_hdr = (resp.headers.get("Content-Length") or "").strip()
+            total_bytes = int(cl_hdr) if cl_hdr.isdigit() else 0
+            if callable(on_progress):
                 try:
-                    on_progress(len(buf), total_bytes)
+                    on_progress(0, total_bytes)
                 except Exception:
                     pass
+            last_emit = 0.0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                if len(magic) < 2:
+                    magic.extend(chunk[: 2 - len(magic)])
+                written += len(chunk)
+                if written > max_bytes:
+                    raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
+                fh.write(chunk)
+                now_t = time.monotonic()
+                if callable(on_progress) and ((now_t - last_emit) >= 0.05 or (total_bytes > 0 and written >= total_bytes)):
+                    last_emit = now_t
+                    try:
+                        on_progress(written, total_bytes)
+                    except Exception:
+                        pass
 
-    data = bytes(buf)
-    if len(data) < 64:
-        raise ValueError("Downloaded file is unexpectedly empty.")
-    if safe_name.lower().endswith(".exe") and not data.startswith(b"MZ"):
-        raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
-    if callable(on_progress):
+        if written < 64:
+            raise ValueError("Downloaded file is unexpectedly empty.")
+        if safe_name.lower().endswith(".exe") and bytes(magic[:2]) != b"MZ":
+            raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
+        if callable(on_progress):
+            try:
+                on_progress(written, total_bytes if total_bytes >= written else written)
+            except Exception:
+                pass
+        os.replace(tmp, dest)
+        return str(dest)
+    except Exception:
         try:
-            on_progress(len(data), total_bytes if total_bytes >= len(data) else len(data))
-        except Exception:
+            tmp.unlink(missing_ok=True)
+        except OSError:
             pass
-    tmp = dest.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
-    return str(dest)
+        raise
 
 
 SILENT_UPDATE_INSTALLER_FLAGS = (
@@ -2633,18 +2641,17 @@ def find_riot_client_exe(hint_exe_path: str = "", programdata_dir: Path = None, 
         )
         for hive, sub in reg_locs:
             try:
-                key = winreg.OpenKey(hive, sub, 0, winreg.KEY_READ)
-                for val_name in ("InstallLocation", "UninstallString", "DisplayIcon"):
-                    try:
-                        v, _ = winreg.QueryValueEx(key, val_name)
-                        m = re.search(r'([A-Za-z]:\\[^"]*?RiotClientServices\.exe)', str(v or ""), flags=re.I)
-                        if m:
-                            _push(m.group(1))
-                        elif val_name == "InstallLocation" and v:
-                            _push(Path(str(v).strip().strip('"')) / "RiotClientServices.exe")
-                    except OSError:
-                        pass
-                winreg.CloseKey(key)
+                with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as key:
+                    for val_name in ("InstallLocation", "UninstallString", "DisplayIcon"):
+                        try:
+                            v, _ = winreg.QueryValueEx(key, val_name)
+                            m = re.search(r'([A-Za-z]:\\[^"]*?RiotClientServices\.exe)', str(v or ""), flags=re.I)
+                            if m:
+                                _push(m.group(1))
+                            elif val_name == "InstallLocation" and v:
+                                _push(Path(str(v).strip().strip('"')) / "RiotClientServices.exe")
+                        except OSError:
+                            pass
             except OSError:
                 pass
 

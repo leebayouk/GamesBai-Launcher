@@ -4,7 +4,6 @@ import ctypes
 import datetime
 import gc
 import html
-import json
 import os
 import random
 import shlex
@@ -32,7 +31,6 @@ from .ui_widgets import _PYSIDE6_IMPORT_ERR
 if HAS_PYSIDE6:
     from .ui_widgets import (
         _SMOOTH_CLOCK,
-        _TILE_COVER_CACHE,
         _TILE_ICON_CACHE,
         _load_highres_exe_pixmap,
     )
@@ -62,8 +60,6 @@ if HAS_PYSIDE6:
             self._integrations = enable_system_integrations
             self._quitting = False
             self._first_render_done = False
-            self._pending_slide_wave = False
-            self._pending_initial_wave = False
             self._deferred_render = False
 
             self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
@@ -96,7 +92,6 @@ if HAS_PYSIDE6:
             self._cleaned_up = False
             self._flow_wrap = None
             self._flow_layout = None
-            self._hero_dom_color = ""
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
             self._last_applied_tile_dim = compute_tile_dimensions(
@@ -130,7 +125,6 @@ if HAS_PYSIDE6:
             self._rescue_hotkey_registered = False
             self._single_server = None
             self.tray = None
-            self._last_activity_ts = time.time()
             self._saved_power_plan_guid = ""
             self._saved_power_plan_name = ""
             self._boosted_apps = []
@@ -138,7 +132,6 @@ if HAS_PYSIDE6:
             self._checking_updates = False
             self._downloading_update = False
             self._latest_update_info = None
-            self._hi_res_active = False
             self._resize_cursor_shape = None
             self._manual_resize_edge = ""
             self._manual_resize_origin = None
@@ -274,18 +267,11 @@ if HAS_PYSIDE6:
                 h = new_h
             self.setGeometry(x, y, w, h)
 
-        def _set_hi_res_timer(self, enable: bool):
-            if enable == self._hi_res_active:
-                return
-            self._hi_res_active = bool(enable)
-            set_windows_high_res_timer(self._hi_res_active)
-
         def _purge_memory_caches(self):
-            """Release cached cover/icon/hero/backdrop pixmaps and trim process RAM when hidden to tray."""
+            """Release cached hero/backdrop pixmaps and trim process RAM when hidden to tray."""
             if hasattr(self, "toast_overlay"):
                 self.toast_overlay.clear()
             _SMOOTH_CLOCK.clear()
-            _TILE_COVER_CACHE.clear()
             if hasattr(self, "hero_widget"):
                 self.hero_widget.clear_caches()
             if hasattr(self, "canvas"):
@@ -452,7 +438,6 @@ if HAS_PYSIDE6:
                 self._pad_timer.setInterval(target_ms)
             if not act:
                 return
-            self._last_activity_ts = time.time()
             if act in ("right", "down"):
                 self._move_selection_cursor(1)
             elif act in ("left", "up"):
@@ -620,7 +605,6 @@ if HAS_PYSIDE6:
             self._quitting = True
             self.running_sessions.clear()
             self._clear_resize_cursor()
-            self._set_hi_res_timer(False)
             self._stop_all_timers()
             try:
                 QApplication.instance().removeEventFilter(self)
@@ -1353,7 +1337,6 @@ if HAS_PYSIDE6:
 
             self.hero_widget = FeaturedHeroWidget()
             self.hero_widget.launch_requested.connect(self.launch_game)
-            self.hero_widget.slide_changed.connect(self._on_hero_slide_changed)
             self.content_lay.addWidget(self.hero_widget)
 
             self.library_container = QWidget()
@@ -1535,10 +1518,7 @@ if HAS_PYSIDE6:
                     pass
             self.canvas.bg_color = t["bg"]
             self.canvas.glow_color = t["glow"]
-            self.canvas.accent_color = t["accent"]
-            self.canvas.glass_blur = int(self.data["settings"].get("glass_blur", 0))
             self.canvas.backdrop_translucent = win11_glass
-            self.canvas.set_adaptive_glow(self._hero_dom_color if (self._hero_dom_color and self.data["settings"].get("adaptive_glow", True)) else t["glow"])
             self.canvas.update()
             self._update_shell_rounding()
             if hasattr(self, "sidebar_rail"):
@@ -1608,7 +1588,6 @@ if HAS_PYSIDE6:
         def _on_sort_changed(self, idx: int):
             self.data["settings"]["sort_index"] = int(idx)
             save_data(self.data, self.reg_path)
-            self._pending_slide_wave = True
             if idx == 5:
                 self.status_lbl.setText("Custom order active — drag any tile onto another to reorder")
             self.render_games()
@@ -1645,20 +1624,6 @@ if HAS_PYSIDE6:
             }
             target = nav_map.get(self.current_filter, self.nav_all)
             self.sidebar_rail.move_to_widget(target, animate=animate)
-
-        def _on_hero_slide_changed(self, pm, dom_hex: str, art_key: str = ""):
-            self._hero_dom_color = dom_hex or ""
-            if hasattr(self, "canvas"):
-                self.canvas.set_hero_backdrop(pm, art_key=art_key)
-                if self.data["settings"].get("adaptive_glow", True):
-                    self.canvas.set_adaptive_glow(dom_hex or self._cur_theme()["glow"])
-
-        def _on_tile_hover_color(self, hex_col: str):
-            if not self.data["settings"].get("adaptive_glow", True):
-                return
-            if hasattr(self, "canvas"):
-                fallback = self._hero_dom_color or self._cur_theme()["glow"]
-                self.canvas.set_adaptive_glow(hex_col if hex_col else fallback)
 
         def _on_wheel_zoom(self, delta_pct: int):
             if self.current_view != "grid":
@@ -1709,9 +1674,6 @@ if HAS_PYSIDE6:
         def _persist_tile_scale(self):
             save_data(self.data, self.reg_path)
 
-        def _trigger_view_fade(self):
-            pass
-
         def _ensure_inspector(self):
             if self.inspector is None and hasattr(self, "canvas"):
                 self.inspector = GameInspectorDrawer(self, self.canvas)
@@ -1737,7 +1699,6 @@ if HAS_PYSIDE6:
             if hasattr(self, "scroll"):
                 self.scroll.stop_glide()
                 self.scroll.verticalScrollBar().setValue(0)
-            self._pending_slide_wave = True
             self._update_nav_styles()
             self._sync_sidebar_rail(animate=True)
             self.render_games()
@@ -1751,7 +1712,6 @@ if HAS_PYSIDE6:
                     self.scroll.verticalScrollBar().setValue(0)
                 self._update_view_buttons()
                 self._sync_topbar_responsive()
-                self._trigger_view_fade()
                 self.render_games()
 
         def _on_search_changed(self, text: str):
@@ -1763,7 +1723,6 @@ if HAS_PYSIDE6:
                 self._search_timer.start(85)
 
         def _on_manual_refresh(self):
-            _TILE_COVER_CACHE.clear()
             _TILE_ICON_CACHE.clear()
             try:
                 QPixmapCache.clear()
@@ -2232,19 +2191,6 @@ if HAS_PYSIDE6:
                 save_data(self.data, self.reg_path)
                 self.render_games()
 
-        def fetch_sgdb_for_game(self, gid: str, force: bool = True):
-            sgdb_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
-            if not sgdb_key:
-                self.status_lbl.setText("Add your free SteamGridDB API key in Settings first")
-                self.show_settings_dialog()
-                return
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
-            if not game:
-                return
-            self._fetching_covers.add(gid)
-            self.status_lbl.setText(f"Fetching SteamGridDB artwork for {game['name']}...")
-            self._submit_art_task(self._fetch_sgdb_worker, dict(game), sgdb_key, force)
-
         def _fetch_sgdb_worker(self, game_snap: dict, api_key: str, force: bool):
             gid = game_snap["id"]
             try:
@@ -2255,10 +2201,6 @@ if HAS_PYSIDE6:
 
         def _on_sgdb_art_ready(self, gid: str, res: dict, err: str):
             self._fetching_covers.discard(gid)
-            tw = self._tile_widgets.get(gid)
-            if tw is not None:
-                tw.is_loading_art = False
-                tw.update()
             if err:
                 self.notify(f"SteamGridDB: {err}", "#ea580c")
                 return
@@ -2277,7 +2219,6 @@ if HAS_PYSIDE6:
                             changed = True
                     break
             if changed:
-                _TILE_COVER_CACHE.clear()
                 _TILE_ICON_CACHE.clear()
                 if hasattr(self, "hero_widget"):
                     self.hero_widget.clear_caches()
@@ -2309,10 +2250,6 @@ if HAS_PYSIDE6:
 
         def _on_cover_ready(self, gid: str, path: str):
             self._fetching_covers.discard(gid)
-            tw = self._tile_widgets.get(gid)
-            if tw is not None:
-                tw.is_loading_art = False
-                tw.update()
             if not path:
                 return
             for g in self.data.get("games", []):
@@ -2330,7 +2267,6 @@ if HAS_PYSIDE6:
             for g in self.data["games"]:
                 if g["id"] == gid:
                     g[key] = saved_path
-                    _TILE_COVER_CACHE.clear()
                     _TILE_ICON_CACHE.clear()
                     if hasattr(self, "hero_widget"):
                         self.hero_widget.clear_caches()
@@ -2431,6 +2367,8 @@ if HAS_PYSIDE6:
             if hasattr(self, "hero_widget"):
                 self.hero_widget.running_ids = set(self.running_sessions.keys())
                 self.hero_widget._sync_labels()
+            if self._is_inspector_open() and self.inspector._gid == gid:
+                self.inspector.refresh_content()
             return True
 
         def render_games(self):
@@ -2505,9 +2443,7 @@ if HAS_PYSIDE6:
 
             glass_blur = int(self.data["settings"].get("glass_blur", 0))
             tile_font = self.data["settings"].get("tile_font", "Default")
-            animate_slide = (not self._first_render_done) or self._pending_slide_wave
             self._first_render_done = True
-            self._pending_slide_wave = False
 
             if self.current_view == "grid":
                 flow_wrap = QWidget()
@@ -2519,8 +2455,7 @@ if HAS_PYSIDE6:
                 self._target_tile_scale = self._cur_tile_scale
                 cur_aspect = self.data["settings"].get("tile_aspect", "landscape")
                 self._last_applied_tile_dim = compute_tile_dimensions(self._cur_tile_scale, cur_aspect)
-                for idx, g in enumerate(filtered):
-                    delay = (1 + min(idx * 24, 240)) if animate_slide else 0
+                for g in filtered:
                     gid = g["id"]
                     is_miss = missing_map.get(gid, False)
                     tile = FullCoverTile(
@@ -2532,10 +2467,8 @@ if HAS_PYSIDE6:
                         allow_reorder=is_custom_sort,
                         glass_blur=glass_blur,
                         tile_font=tile_font,
-                        slide_delay_ms=delay,
                         tile_scale=int(self.data["settings"].get("tile_scale", 80)),
                         tile_aspect=cur_aspect,
-                        is_loading_art=(gid in self._fetching_covers),
                     )
                     self._tile_widgets[gid] = tile
                     tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -2545,7 +2478,6 @@ if HAS_PYSIDE6:
                     tile.tile_clicked.connect(self._on_tile_clicked)
                     tile.tile_reordered.connect(self._on_tile_reordered)
                     tile.inspect_requested.connect(self.open_game_inspector)
-                    tile.hover_color_changed.connect(self._on_tile_hover_color)
                     tile.title_w.renamed.connect(lambda new_name, g_id=gid: self.rename_game(g_id, new_name))
                     tile.title_w.edit_finished.connect(self._on_inline_edit_finished)
                     self._title_widgets[gid] = tile.title_w
@@ -2663,7 +2595,7 @@ if HAS_PYSIDE6:
             lay.setSpacing(12)
 
             thumb = RoundedThumb(
-                g.get("cover_path", ""), g.get("icon_path", ""), g.get("exe_path", ""),
+                g.get("icon_path", ""), g.get("exe_path", ""),
                 g["name"], custom_col or t["accent"], missing
             )
             lay.addWidget(thumb)
@@ -2894,23 +2826,6 @@ if HAS_PYSIDE6:
 
             menu.exec(global_pos)
 
-        def pick_tile_color(self, gid: str):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
-            if not game:
-                return
-            initial = QColor(game.get("custom_color") or "#251d3a")
-            col = QColorDialog.getColor(initial, self, f"Tile Colour — {game['name']}")
-            if col.isValid():
-                self.set_tile_color(gid, col.name())
-
-        def set_tile_color(self, gid: str, hex_col: str):
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    g["custom_color"] = hex_col
-                    break
-            save_data(self.data, self.reg_path)
-            self.render_games()
-
         # ---- Launch, Swoosh Sound, Hide-to-Tray, Now Playing & Break Reminders ----
 
         def toggle_run_as_admin(self, gid: str, enable: bool):
@@ -2935,13 +2850,6 @@ if HAS_PYSIDE6:
                 return
 
             self.sfx.play("swoosh")
-
-            # Emit 100 FPS launch particle burst from clicked tile (or hero banner)
-            if hasattr(self, "canvas"):
-                src_w = self._tile_widgets.get(gid) or self.hero_widget
-                if src_w is not None and src_w.isVisible():
-                    center_g = src_w.mapToGlobal(src_w.rect().center())
-                    self.canvas.emit_burst(center_g, game.get("custom_color") or self._cur_theme()["btn"])
 
             if self.data["settings"].get("force_high_gpu", True):
                 self._apply_high_gpu_for_game(game)
@@ -4267,7 +4175,6 @@ if HAS_PYSIDE6:
                     if self.data["settings"].get("force_high_gpu", True):
                         self._apply_high_gpu_for_game(g)
                     _TILE_ICON_CACHE.clear()
-                    _TILE_COVER_CACHE.clear()
                     save_data(self.data, self.reg_path)
                     self.refresh_ui(f"Relocated {g['name']}")
                     return
@@ -4305,7 +4212,6 @@ if HAS_PYSIDE6:
                 except Exception:
                     dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
-            _TILE_COVER_CACHE.clear()
             if hasattr(self, "hero_widget"):
                 self.hero_widget.clear_caches()
             key = "icon_path" if kind == "icon" else "cover_path"
@@ -5656,7 +5562,7 @@ if HAS_PYSIDE6:
                 except Exception:
                     pass
             dlg.finished.connect(_disc_st)
-            b_rescan.clicked.connect(_start_scan)
+            b_rescan.clicked.connect(lambda _=False: _start_scan())
             _start_scan()
             dlg.exec()
 
@@ -5895,8 +5801,4 @@ def main():
     else:
         win.reveal_animated()
 
-    try:
-        rc = app.exec()
-    finally:
-        win._set_hi_res_timer(False)
-    sys.exit(rc)
+    sys.exit(app.exec())
