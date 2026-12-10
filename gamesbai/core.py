@@ -1,6 +1,7 @@
 """Core pure-Python logic: atomic JSON storage, library scanning, Steam/Riot/Desktop engines, updater, and audio."""
 import ctypes
 import datetime
+import hashlib
 import html
 import io
 import json
@@ -23,9 +24,58 @@ import uuid
 import wave
 from pathlib import Path
 
-from .constants import *  # noqa: F401,F403
-from .win32_api import *  # noqa: F401,F403
-from .win32_api import _unquote_win_token, _win32_iter_process_names
+from .constants import (
+    APP_NAME,
+    APP_REG_PATH,
+    APP_VERSION,
+    BACKDROP_MODES,
+    CORE_PROTECTED_PROCESSES,
+    COVERS_DIR,
+    CPU_PRIORITY_FLAGS,
+    DATA_DIR,
+    DB_FILE,
+    DEFAULT_BOOSTER_APPS,
+    DEFAULT_STOREFRONT_CLIENTS,
+    FORGOTTEN_SECONDS,
+    FRAME_INTERVAL_MS,
+    GAME_ENGINE_MARKERS,
+    GAME_PATH_HINTS,
+    GITHUB_REPO,
+    HEROES_DIR,
+    ICONS_DIR,
+    IGNORE_EXE_KEYWORDS,
+    LEGACY_APP_REG_PATH,
+    LEGACY_DATA_DIR,
+    NON_GAME_DESKTOP_EXES,
+    NON_GAME_DESKTOP_NAMES,
+    PROTECTED_PROCESSES,
+    RIOT_CLIENT_EXE_NAME,
+    RIOT_PRODUCT_WATCH_MAP,
+    SGDB_API_BASE,
+    SOUNDS_DIR,
+    SYSTEM_ICON_DLLS,
+    THEMES,
+    TILE_ASPECT_BASE_DIMS,
+    TILE_ASPECT_MODES,
+    VALORANT_LAUNCH_ARGS,
+    VALORANT_WATCH_EXE,
+    winreg,
+    winsound,
+)
+from .win32_api import (
+    _unquote_win_token,
+    _win32_iter_process_names,
+    build_clean_game_env,
+    clean_win32_dll_search_dir,
+    get_steam_path,
+    get_user_desktop_dirs,
+    is_process_running_by_name,
+    is_wrapper_helper_exe,
+    norm_path_key,
+    normalize_watch_exe,
+    open_path_in_os,
+    resolve_windows_lnk_batch,
+)
 
 def ensure_data_dirs():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -1931,6 +1981,56 @@ def _select_best_release_asset(assets: list) -> tuple:
     return "", ""
 
 
+def _find_checksums_asset(assets: list) -> str:
+    """Locate a SHA256SUMS.txt / checksums.txt release asset URL if published alongside the installer."""
+    for aname, aurl in (assets or ()):
+        low = (aname or "").strip().lower()
+        if low in ("sha256sums.txt", "checksums.txt", "sha256.txt") and aurl.startswith(("http://", "https://")):
+            return aurl
+    return ""
+
+
+def compute_file_sha256(file_path: Path) -> str:
+    """Stream a file in 64 KB chunks and return its lowercase hex SHA-256 digest."""
+    h = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def parse_sha256sums_text(text: str) -> dict:
+    """Parse standard `sha256sum` or PowerShell checksum manifest lines into {filename_lower: hex_digest}."""
+    out = {}
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", s)
+        if not m:
+            continue
+        digest = m.group(1).lower()
+        fname = os.path.basename(m.group(2).strip().strip('"').replace("\\", "/")).lower()
+        if fname:
+            out[fname] = digest
+    return out
+
+
+def fetch_expected_sha256(checksums_url: str, asset_name: str, timeout: int = 10) -> str:
+    """Download a SHA256SUMS.txt manifest and return the expected 64-hex digest for `asset_name` (or '')."""
+    if not (checksums_url or "").strip() or not (asset_name or "").strip():
+        return ""
+    cleaned = validate_image_url(checksums_url)
+    req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(256 * 1024).decode("utf-8", errors="ignore")
+    sums = parse_sha256sums_text(raw)
+    return sums.get(os.path.basename(asset_name).lower(), "")
+
+
 def fmt_bytes(n_bytes: int) -> str:
     n = max(0, int(n_bytes or 0))
     if n < 1024:
@@ -2186,6 +2286,7 @@ def check_github_latest_release_web(
             break
 
     asset_name, download_url = _select_best_release_asset(assets_pairs)
+    checksums_url = _find_checksums_asset(assets_pairs)
     notes = _extract_web_release_notes(page_html) or f"Release {tag} is available on GitHub."
 
     return {
@@ -2196,6 +2297,7 @@ def check_github_latest_release_web(
         "download_url": download_url or release_url,
         "release_url": release_url,
         "asset_name": asset_name,
+        "checksums_url": checksums_url,
         "notes": notes,
     }
 
@@ -2263,6 +2365,7 @@ def check_github_latest_release(
         for a in (payload.get("assets") or [])
     ]
     asset_name, download_url = _select_best_release_asset(assets)
+    checksums_url = _find_checksums_asset(assets)
 
     return {
         "available": is_newer_version(tag, current_ver),
@@ -2272,6 +2375,7 @@ def check_github_latest_release(
         "download_url": download_url or release_url,
         "release_url": release_url,
         "asset_name": asset_name,
+        "checksums_url": checksums_url,
         "notes": notes,
     }
 
@@ -2282,19 +2386,28 @@ def download_update_installer(
     dest_dir: Path = None,
     timeout: int = 45,
     on_progress=None,
+    expected_sha256: str = "",
+    checksums_url: str = "",
 ) -> str:
-    """Download a GitHub release installer in 64 KB chunks with live progress callbacks and header verification."""
+    """Download a GitHub release installer in 64 KB chunks with live progress callbacks, MZ check, and SHA-256 verification."""
     cleaned = validate_image_url(url)
     safe_name = re.sub(r"[^a-zA-Z0-9._\-]", "_", os.path.basename(asset_name or "GamesBaiLauncher_Setup.exe"))
     out_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / f"{APP_NAME}_Updates")
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / safe_name
 
+    want_sha = (expected_sha256 or "").strip().lower()
+    if not want_sha and (checksums_url or "").strip():
+        want_sha = fetch_expected_sha256(checksums_url, safe_name, timeout=min(15, int(timeout)))
+    if want_sha and not re.fullmatch(r"[0-9a-f]{64}", want_sha):
+        raise ValueError("Invalid expected SHA-256 checksum format.")
+
     max_bytes = 250 * 1024 * 1024
     req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
     tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
     written = 0
     magic = bytearray()
+    hasher = hashlib.sha256()
     total_bytes = 0
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as fh:
@@ -2312,6 +2425,7 @@ def download_update_installer(
                     break
                 if len(magic) < 2:
                     magic.extend(chunk[: 2 - len(magic)])
+                hasher.update(chunk)
                 written += len(chunk)
                 if written > max_bytes:
                     raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
@@ -2328,6 +2442,10 @@ def download_update_installer(
             raise ValueError("Downloaded file is unexpectedly empty.")
         if safe_name.lower().endswith(".exe") and bytes(magic[:2]) != b"MZ":
             raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
+        if want_sha:
+            actual_sha = hasher.hexdigest().lower()
+            if actual_sha != want_sha:
+                raise ValueError(f"SHA-256 verification failed for {safe_name} (expected {want_sha[:12]}..., got {actual_sha[:12]}...).")
         if callable(on_progress):
             try:
                 on_progress(written, total_bytes if total_bytes >= written else written)

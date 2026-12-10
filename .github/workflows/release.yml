@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v6.8.0)'
+        description: 'Release tag (e.g. v6.9.0)'
         required: true
-        default: 'v6.8.0'
+        default: 'v6.9.0'
 
 permissions:
   contents: write
@@ -44,10 +44,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Run automated self-test suite (90 groups)
+      - name: Run automated self-test suite (95 groups)
         shell: pwsh
         run: |
           python launcher.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run real PySide6 offscreen GUI smoke test
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python launcher.py --gui-smoke-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build optimized standalone app with PyInstaller
@@ -208,9 +216,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $hSetup = (Get-FileHash -Algorithm SHA256 "Output\GamesBaiLauncher_Setup.exe").Hash.ToLower()
+          $hPort = (Get-FileHash -Algorithm SHA256 "GamesBaiLauncher_Portable.zip").Hash.ToLower()
+          @(
+            "$hSetup  GamesBaiLauncher_Setup.exe",
+            "$hPort  GamesBaiLauncher_Portable.zip"
+          ) | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
           $assets = @(
             "Output\GamesBaiLauncher_Setup.exe#GamesBaiLauncher_Setup.exe (Windows Installer)",
-            "GamesBaiLauncher_Portable.zip#GamesBaiLauncher_Portable.zip (Portable Edition)"
+            "GamesBaiLauncher_Portable.zip#GamesBaiLauncher_Portable.zip (Portable Edition)",
+            "SHA256SUMS.txt#SHA256SUMS.txt (SHA-256 Checksums)"
           )
           $exists = $true
           gh release view $tag *> $null

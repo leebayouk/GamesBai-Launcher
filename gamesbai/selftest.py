@@ -1,5 +1,4 @@
-"""Automated 90-group self-test suite for GamesBai Launcher."""
-import ctypes
+"""Automated 95-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -9,20 +8,150 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 
-from .constants import *  # noqa: F401,F403
-from .win32_api import *  # noqa: F401,F403
-from .core import *  # noqa: F401,F403
-from .ui_widgets import *  # noqa: F401,F403
-from .main_window import *  # noqa: F401,F403
-from .win32_api import _MASK_TO_ALPHA_LUT, _exact_process_match
-from .core import _clean_shortcut_icon_path, _is_safe_game_install_dir
-from .ui_widgets import _PYSIDE6_IMPORT_ERR
+import io
+import wave
+
+from .constants import (
+    APP_DISPLAY_NAME,
+    APP_NAME,
+    APP_REG_PATH,
+    APP_VERSION,
+    BACKDROP_MODES,
+    DB_FILE,
+    DISCORD_IPC_OP_FRAME,
+    DWMWA_SYSTEMBACKDROP_TYPE,
+    FRAME_INTERVAL_MS,
+    LEGACY_APP_REG_PATH,
+    LIGHT_INTERVAL_MS,
+    POWER_PLAN_BALANCED,
+    POWER_PLAN_HIGH_PERF,
+    POWER_PLAN_ULTIMATE,
+    SMOOTH_INTERVAL_MS,
+    TARGET_FPS,
+    TILE_ASPECT_MODES,
+    VALORANT_LAUNCH_ARGS,
+    VALORANT_WATCH_EXE,
+    XINPUT_GAMEPAD_LEFT_SHOULDER,
+    XINPUT_GAMEPAD_RIGHT_SHOULDER,
+    winreg,
+)
+from .win32_api import (
+    DiscordRPCClient,
+    XboxControllerPoller,
+    _MASK_TO_ALPHA_LUT,
+    _exact_process_match,
+    apply_windows_backdrop,
+    build_clean_game_env,
+    build_discord_activity_payload,
+    build_startup_command,
+    choose_target_power_plan,
+    clean_win32_dll_search_dir,
+    decode_discord_ipc_frame,
+    discord_ipc_pipe_path,
+    encode_discord_ipc_frame,
+    extract_windows_exe_icon_rgba,
+    format_cpu_affinity_summary,
+    get_windows_hags_status,
+    get_windows_memory_status,
+    hex_to_win32_colorref,
+    is_wrapper_helper_exe,
+    norm_path_key,
+    normalize_watch_exe,
+    open_path_in_os,
+    parse_cpu_affinity_mask,
+    parse_gpu_pref_tokens,
+    parse_powercfg_active_guid,
+    parse_powercfg_list,
+    purge_windows_standby_ram,
+    serialize_gpu_pref_tokens,
+    validate_discord_client_id,
+)
+from .core import (
+    SoundEffectsManager,
+    _clean_shortcut_icon_path,
+    _is_safe_game_install_dir,
+    add_game_if_unique,
+    analyze_library_storage,
+    apply_riot_shortcut_metadata,
+    auto_detect_game_icon,
+    build_launch_plan,
+    build_scrollbar_qss,
+    build_silent_update_installer_cmd,
+    check_break_reminder,
+    check_github_latest_release,
+    clamp_window_geometry,
+    clean_maintenance_targets,
+    compute_adaptive_frame_interval,
+    compute_directory_size_bytes,
+    compute_file_sha256,
+    compute_play_stats,
+    compute_tile_dimensions,
+    configure_valorant_record,
+    default_data,
+    detect_resize_edges,
+    download_update_installer,
+    ease_in_out_sine,
+    ease_out_back,
+    ease_out_cubic,
+    exp_damp,
+    extract_best_ico_frame,
+    extract_dominant_hex_from_rgb_samples,
+    filter_and_sort_games,
+    find_duplicate_game_groups,
+    find_main_exe,
+    find_riot_client_exe,
+    find_spawned_child_game,
+    fmt_bytes,
+    format_release_notes_html,
+    get_maintenance_targets,
+    get_storage_file_path,
+    is_duplicate_game,
+    is_game_missing,
+    is_newer_version,
+    is_valorant_exe,
+    launch_silent_update_installer,
+    load_data,
+    make_game_record,
+    merge_game_records,
+    normalize_data_schema,
+    parse_process_list,
+    parse_semver,
+    parse_sha256sums_text,
+    parse_steam_acf,
+    parse_steam_libraries,
+    parse_steam_loginusers,
+    parse_storefront_list,
+    prepare_action_argv,
+    record_play_session,
+    reorder_games_custom,
+    resolve_graphics_target_exe,
+    resolve_steam_acf_details,
+    resolve_theme_palette,
+    resource_path,
+    run_action_command,
+    save_data,
+    scale_wav_bytes,
+    scan_desktop_for_games,
+    scan_folder_for_games,
+    scan_maintenance_targets,
+    select_featured_hero_games,
+    sgdb_fetch_and_save_game_art,
+    should_supersede_toast,
+    spring_step,
+    switch_game_variant,
+    synthesize_wav_bytes,
+    unmerge_game_variants,
+    update_steam_loginusers_most_recent,
+)
+from .ui_widgets import (
+    HAS_PYSIDE6,
+    _PYSIDE6_IMPORT_ERR,
+)
 
 def run_self_tests() -> int:
-    print("Running v6.8.0 GamesBai Launcher test suite (90 groups)...")
+    print("Running v6.9.0 GamesBai Launcher test suite (95 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -306,6 +435,7 @@ def run_self_tests() -> int:
                 _st_pkg_dir / "win32_api.py",
                 _st_pkg_dir / "core.py",
                 _st_pkg_dir / "ui_widgets.py",
+                _st_pkg_dir / "dialogs.py",
                 _st_pkg_dir / "main_window.py",
                 _st_root_dir / "launcher.py",
             )
@@ -1046,6 +1176,7 @@ def run_self_tests() -> int:
             _pkg_dir / "win32_api.py",
             _pkg_dir / "core.py",
             _pkg_dir / "ui_widgets.py",
+            _pkg_dir / "dialogs.py",
             _pkg_dir / "main_window.py",
             _root_dir / "launcher.py",
         ]
@@ -1278,19 +1409,23 @@ def run_self_tests() -> int:
         assert "def _on_steam_import_done(self, records: list, err_msg: str):" in _src_prod
         assert 'QKeySequence("Ctrl+R")' in _src_prod and 'QKeySequence("Ctrl+,")' in _src_prod
 
-        # 77. MainWindow self.<attr> static integrity audit & Ctrl+R/F5 shortcut binding verification
+        # 77. MainWindow + DialogsMixin self.<attr> static integrity audit & Ctrl+R/F5 shortcut binding verification
+        _tree_dlg = _ast_mod.parse((_pkg_dir / "dialogs.py").read_text(encoding="utf-8"))
         _mw_cls = next(n for n in _ast_mod.walk(_tree_self) if isinstance(n, _ast_mod.ClassDef) and n.name == "MainWindow")
-        _mw_defined = {it.name for it in _mw_cls.body if isinstance(it, _ast_mod.FunctionDef)}
-        for _it in _mw_cls.body:
-            if isinstance(_it, _ast_mod.Assign):
-                for _t in _it.targets:
-                    if isinstance(_t, _ast_mod.Name):
-                        _mw_defined.add(_t.id)
-            elif isinstance(_it, _ast_mod.FunctionDef):
-                for _sub in _ast_mod.walk(_it):
-                    if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
-                        if isinstance(_sub.ctx, (_ast_mod.Store, _ast_mod.Del)):
-                            _mw_defined.add(_sub.attr)
+        _dlg_cls = next(n for n in _ast_mod.walk(_tree_dlg) if isinstance(n, _ast_mod.ClassDef) and n.name == "DialogsMixin")
+        _mw_classes = (_mw_cls, _dlg_cls)
+        _mw_defined = {it.name for _c in _mw_classes for it in _c.body if isinstance(it, _ast_mod.FunctionDef)}
+        for _c in _mw_classes:
+            for _it in _c.body:
+                if isinstance(_it, _ast_mod.Assign):
+                    for _t in _it.targets:
+                        if isinstance(_t, _ast_mod.Name):
+                            _mw_defined.add(_t.id)
+                elif isinstance(_it, _ast_mod.FunctionDef):
+                    for _sub in _ast_mod.walk(_it):
+                        if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
+                            if isinstance(_sub.ctx, (_ast_mod.Store, _ast_mod.Del)):
+                                _mw_defined.add(_sub.attr)
         _qt_base_attrs = {
             "show", "hide", "close", "raise_", "activateWindow", "isVisible", "isMinimized", "isMaximized",
             "isActiveWindow", "showNormal", "showMaximized", "showMinimized", "geometry", "frameGeometry",
@@ -1303,12 +1438,13 @@ def run_self_tests() -> int:
             "grab", "setUpdatesEnabled", "setFont", "font", "palette", "setPalette", "style",
         }
         _bad_mw_attrs = []
-        for _it in _mw_cls.body:
-            if isinstance(_it, _ast_mod.FunctionDef):
-                for _sub in _ast_mod.walk(_it):
-                    if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
-                        if isinstance(_sub.ctx, _ast_mod.Load) and _sub.attr not in _mw_defined and _sub.attr not in _qt_base_attrs:
-                            _bad_mw_attrs.append((_sub.lineno, _sub.attr))
+        for _c in _mw_classes:
+            for _it in _c.body:
+                if isinstance(_it, _ast_mod.FunctionDef):
+                    for _sub in _ast_mod.walk(_it):
+                        if isinstance(_sub, _ast_mod.Attribute) and isinstance(_sub.value, _ast_mod.Name) and _sub.value.id == "self":
+                            if isinstance(_sub.ctx, _ast_mod.Load) and _sub.attr not in _mw_defined and _sub.attr not in _qt_base_attrs:
+                                _bad_mw_attrs.append((_c.name, _sub.lineno, _sub.attr))
         assert _bad_mw_attrs == [], f"Undefined MainWindow self.<attr> reference(s): {_bad_mw_attrs}"
         assert "sc_ref.activated.connect(self._on_manual_refresh)" in _src_prod
         assert "sc_f5.activated.connect(self._on_manual_refresh)" in _src_prod
@@ -1356,9 +1492,9 @@ def run_self_tests() -> int:
         assert _src_prod.count("if not self.update_tile_in_place(gid):") >= 3
 
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
-        for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "main_window.py", "selftest.py"):
+        for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "6.8.0"
+        assert APP_VERSION == "6.9.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1447,11 +1583,93 @@ def run_self_tests() -> int:
         assert stress_db.is_file() and stress_db.with_suffix(".bak").is_file()
         assert list(tmp_dir.glob("stress_atomic.tmp*")) == []
 
+        # 91. SHA-256 verification for auto-updates (manifest parser, matching hash, mismatch rejection + temp cleanup)
+        sha_dir = tmp_dir / "upd_sha"
+        sha_payload = b"MZ" + (b"S" * (96 * 1024))
+        import hashlib as _hl_mod
+        good_digest = _hl_mod.sha256(sha_payload).hexdigest().lower()
+        bad_digest = "0" * 64
+        parsed_sums = parse_sha256sums_text(
+            f"# Release checksums\n{good_digest}  GamesBaiLauncher_Setup.exe\n{bad_digest} *GamesBaiLauncher_Portable.zip\n"
+        )
+        assert parsed_sums["gamesbailauncher_setup.exe"] == good_digest
+        assert parsed_sums["gamesbailauncher_portable.zip"] == bad_digest
+
+        class _MockShaUpd(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path == "/SHA256SUMS.txt":
+                    body = f"{good_digest}  GamesBaiLauncher_Setup.exe\n".encode("utf-8")
+                    self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                elif self.path == "/SHA256SUMS_BAD.txt":
+                    body = f"{bad_digest}  GamesBaiLauncher_Setup.exe\n".encode("utf-8")
+                    self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                elif self.path == "/GamesBaiLauncher_Setup.exe":
+                    self.send_response(200); self.send_header("Content-Length", str(len(sha_payload))); self.end_headers(); self.wfile.write(sha_payload)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockShaUpd) as srv_sha:
+            port_sha = srv_sha.server_address[1]
+            t_sha = threading.Thread(target=srv_sha.serve_forever, daemon=True)
+            t_sha.start()
+            try:
+                ok_sha_path = download_update_installer(
+                    f"http://127.0.0.1:{port_sha}/GamesBaiLauncher_Setup.exe",
+                    asset_name="GamesBaiLauncher_Setup.exe",
+                    dest_dir=sha_dir,
+                    checksums_url=f"http://127.0.0.1:{port_sha}/SHA256SUMS.txt",
+                )
+                assert os.path.isfile(ok_sha_path) and compute_file_sha256(Path(ok_sha_path)) == good_digest
+                got_sha_mismatch = False
+                try:
+                    download_update_installer(
+                        f"http://127.0.0.1:{port_sha}/GamesBaiLauncher_Setup.exe",
+                        asset_name="GamesBaiLauncher_Setup.exe",
+                        dest_dir=sha_dir / "bad_try",
+                        checksums_url=f"http://127.0.0.1:{port_sha}/SHA256SUMS_BAD.txt",
+                    )
+                except ValueError as sha_exc:
+                    got_sha_mismatch = "sha-256 verification failed" in str(sha_exc).lower()
+                assert got_sha_mismatch is True
+                assert list((sha_dir / "bad_try").glob("*.tmp*")) == []
+                assert not (sha_dir / "bad_try" / "GamesBaiLauncher_Setup.exe").exists()
+            finally:
+                srv_sha.shutdown()
+
+        # 92. Zero star imports (`import *`) anywhere in gamesbai/ or launcher.py
+        for _pf_star in _all_files + [_pkg_dir / "__init__.py"]:
+            _st_tree = _ast_mod.parse(_pf_star.read_text(encoding="utf-8"))
+            for _nd in _ast_mod.walk(_st_tree):
+                if isinstance(_nd, _ast_mod.ImportFrom):
+                    assert all(al.name != "*" for al in _nd.names), f"Star import found in {_pf_star.name}:{_nd.lineno}"
+
+        # 93. Dialogs split verification: DialogsMixin in gamesbai/dialogs.py & inherited by MainWindow
+        _dlg_methods = {it.name for it in _dlg_cls.body if isinstance(it, _ast_mod.FunctionDef)}
+        for _req_dlg in (
+            "show_settings_dialog", "show_update_dialog", "show_playtime", "show_diagnose",
+            "show_cache_cleaner_dialog", "show_storage_analyzer_dialog", "show_about_dialog",
+        ):
+            assert _req_dlg in _dlg_methods, f"Missing dialog method in DialogsMixin: {_req_dlg}"
+        assert "class MainWindow(DialogsMixin, QMainWindow):" in (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
+
+        # 94. Real PySide6 offscreen GUI smoke test entrypoint & CLI flag contract
+        assert 'if "--gui-smoke-test" in sys.argv:' in _src_main
+        assert "def run_gui_smoke_test() -> int:" in (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
+
+        # 95. GitHub Actions workflow publishes SHA256SUMS.txt & runs offscreen PySide6 GUI smoke test
+        _wf_file = _root_dir / ".github" / "workflows" / "release.yml"
+        if _wf_file.is_file():
+            _wf_txt = _wf_file.read_text(encoding="utf-8")
+            assert "QT_QPA_PLATFORM: offscreen" in _wf_txt
+            assert "python launcher.py --gui-smoke-test" in _wf_txt
+            assert "SHA256SUMS.txt" in _wf_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 90 v6.8.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 95 v6.9.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
