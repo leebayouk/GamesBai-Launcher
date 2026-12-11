@@ -1,12 +1,10 @@
-### What's New in v6.9.0
+### What's New in v6.9.1
 
-* **SHA-256 Auto-Update Verification (`SHA256SUMS.txt`)**
-  - GitHub Actions now computes and publishes `SHA256SUMS.txt` alongside `GamesBaiLauncher_Setup.exe` and `GamesBaiLauncher_Portable.zip`.
-  - `download_update_installer()` hashes the downloaded installer incrementally while streaming 64 KB chunks to disk and aborts (deleting the temporary file) if the SHA-256 digest does not match the release manifest.
-* **Real PySide6 Offscreen GUI Smoke Test in CI (`--gui-smoke-test`)**
-  - Added `run_gui_smoke_test()` and `python launcher.py --gui-smoke-test`, executed on `windows-latest` with `QT_QPA_PLATFORM=offscreen` during every GitHub release build.
-  - Verifies real `MainWindow` startup, grid/list view rendering, incremental favorite updates, tile aspect/zoom changes, `GameInspectorDrawer`, `ThemedDialog`, `StartupSplash`, and clean exit teardown before packaging.
-* **Dialogs Extracted to `gamesbai/dialogs.py`**
-  - Moved all 15 modal dialog methods (~2,000 lines: Settings, Updater, Playtime, Diagnose, Shader Cache Cleaner, Storage Analyzer, Desktop Scan, Steam Account Switcher, Folders, About, Feature Guide) out of `main_window.py` into `DialogsMixin` in `gamesbai/dialogs.py`.
-* **Zero Star Imports (`import *`) Across the Codebase**
-  - Replaced every `from .module import *` across all 8 `gamesbai/` modules and `launcher.py` with clean, sorted explicit imports, removing leftover unused stdlib imports and expanding the automated self-test suite to **95 groups**.
+* **Dota 2 & Source 2 Launch Reliability Fix**
+  - Added `STEAM_APPID_KNOWN_EXES` & `resolve_known_steam_exe()` so Source 2 Steam titles whose main launcher stub is small (Dota 2 `game/bin/win64/dota2.exe`, CS2 `cs2.exe`, TF2 `tf_win64.exe`) are never misidentified as larger helper tools during Steam import or launch.
+  - Automatically routes manually added local `dota2.exe` tiles through `steam://rungameid/570` with `watch_exe="dota2.exe"` and `run_as_admin=False` so Steam/VAC initialization never closes Dota 2 on startup.
+* **Safe Storefront Auto-Close & Extended 120s Steam Launch Window**
+  - Extended Steam process detection in `_watch_steam_game()` from 45s to 120s for slower cold-start/cloud-sync launches.
+  - Added `process_seen` session tracking and a live process guard in `_auto_close_storefronts_async()` so Steam is never shut down if a game timed out before starting, was stopped via **Stop Tracking**, or is still running (`dota2.exe`).
+* **Expanded Self-Test Suite (97 Groups)**
+  - Added test groups #96 and #97 verifying Dota 2 stub vs. tool selection, local `dota2.exe` Steam auto-routing, 120s launch window, and storefront auto-close guards.

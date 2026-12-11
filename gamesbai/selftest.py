@@ -1,4 +1,4 @@
-"""Automated 95-group self-test suite for GamesBai Launcher."""
+"""Automated 97-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -127,6 +127,7 @@ from .core import (
     record_play_session,
     reorder_games_custom,
     resolve_graphics_target_exe,
+    resolve_known_steam_exe,
     resolve_steam_acf_details,
     resolve_theme_palette,
     resource_path,
@@ -151,7 +152,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v6.9.0 GamesBai Launcher test suite (95 groups)...")
+    print("Running v6.9.1 GamesBai Launcher test suite (97 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1494,7 +1495,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "6.9.0"
+        assert APP_VERSION == "6.9.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1665,11 +1666,45 @@ def run_self_tests() -> int:
             assert "python launcher.py --gui-smoke-test" in _wf_txt
             assert "SHA256SUMS.txt" in _wf_txt
 
+        # 96. Dota 2 / Source 2 Steam exe detection (small dota2.exe stub beats larger tool exes) & local dota2.exe Steam auto-routing
+        dota_root = tmp_dir / "FakeSteamDota"
+        dota_dir = dota_root / "steamapps" / "common" / "dota 2 beta"
+        dota_win64 = dota_dir / "game" / "bin" / "win64"
+        dota_win64.mkdir(parents=True)
+        dota_exe = dota_win64 / "dota2.exe"
+        dota_tool = dota_win64 / "vconsole2.exe"
+        dota_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        dota_tool.write_bytes(b"MZ" + b"\x00" * 65536)  # Larger tool binary must NOT beat dota2.exe
+        (dota_root / "steamapps" / "appmanifest_570.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"570"\n\t"name"\t"Dota 2"\n\t"installdir"\t"dota 2 beta"\n}\n',
+            encoding="utf-8",
+        )
+        dk_exe, dk_watch = resolve_known_steam_exe("570", str(dota_dir))
+        assert norm_path_key(dk_exe) == norm_path_key(str(dota_exe)) and dk_watch == "dota2.exe"
+        dt_title, dt_idir, dt_exe = resolve_steam_acf_details("570", steam_libs=[dota_root], fallback_title="Dota 2")
+        assert dt_title == "Dota 2" and norm_path_key(dt_exe) == norm_path_key(str(dota_exe))
+        g_dota_st = make_game_record("Dota 2", str(dota_tool), "steam", steam_appid="570", install_dir=str(dota_dir))
+        lp_dota_st = build_launch_plan(g_dota_st, set())
+        assert lp_dota_st["action"] == "steam" and lp_dota_st["watch_exe"] == "dota2.exe"
+        assert norm_path_key(lp_dota_st["exe_path"]) == norm_path_key(str(dota_exe))
+        g_dota_loc = make_game_record("Dota 2", str(dota_exe), "local", install_dir=str(dota_dir))
+        g_dota_loc["run_as_admin"] = True
+        lp_dota_loc = build_launch_plan(g_dota_loc, set())
+        assert lp_dota_loc["action"] == "steam" and lp_dota_loc["uri"] == "steam://rungameid/570"
+        assert lp_dota_loc["watch_exe"] == "dota2.exe" and lp_dota_loc["run_as_admin"] is False
+
+        # 97. Steam launch timeout (120s) & storefront auto-close safety (never kills Steam if game never started or is still running)
+        _mw_txt = (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
+        assert "for _ in range(120):" in _mw_txt
+        assert 'sess["process_seen"] = True' in _mw_txt
+        assert 'if sess and sess.get("process_seen") and not sess.get("manual_stop"):' in _mw_txt
+        assert "if any(is_process_running_by_name(ex) for ex in watch_guards):" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 95 v6.9.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 97 v6.9.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

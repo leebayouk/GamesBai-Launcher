@@ -120,6 +120,7 @@ from .core import (
     record_play_session,
     reorder_games_custom,
     resolve_graphics_target_exe,
+    resolve_known_steam_exe,
     resolve_steam_acf_details,
     resolve_theme_palette,
     run_action_command,
@@ -2874,6 +2875,7 @@ if HAS_PYSIDE6:
                 "exe_name": base_exe_name,
                 "watch_exe": watch_exe,
                 "rescued": False,
+                "process_seen": False,
             }
             if not self._play_timer.isActive():
                 self._play_timer.start(1000)
@@ -3155,6 +3157,7 @@ if HAS_PYSIDE6:
                 sess_ref = self.running_sessions.get(gid)
                 if sess_ref is not None and pid_val > 0:
                     sess_ref["pid"] = int(pid_val)
+                    sess_ref["process_seen"] = True
 
             baseline_pids = (
                 {int(r["pid"]) for r in _win32_snapshot_processes()}
@@ -3266,7 +3269,7 @@ if HAS_PYSIDE6:
                     self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
             started = False
-            for _ in range(45):
+            for _ in range(120):
                 if self._is_session_stopped(gid):
                     if not self._quitting and gid in self.running_sessions:
                         self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
@@ -3281,8 +3284,10 @@ if HAS_PYSIDE6:
                 return
             pids = _win32_find_pids_by_name(exe_name) if sys.platform == "win32" else []
             sess = self.running_sessions.get(gid)
-            if sess is not None and pids:
-                sess["pid"] = pids[0]
+            if sess is not None:
+                sess["process_seen"] = True
+                if pids:
+                    sess["pid"] = pids[0]
             if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
                 for pid in pids:
                     apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
@@ -3307,7 +3312,9 @@ if HAS_PYSIDE6:
                 self._play_timer.stop()
                 self._restore_power_profile_async()
                 self._restore_boosted_apps(async_mode=True)
-                self._auto_close_storefronts_async()
+                if sess and sess.get("process_seen") and not sess.get("manual_stop"):
+                    guard_exes = [x for x in (sess.get("watch_exe", ""), sess.get("exe_name", "")) if x]
+                    self._auto_close_storefronts_async(guard_exes=guard_exes)
             self._sync_discord_rpc_async()
             self._update_now_playing_bar()
             if not self.running_sessions and self.data["settings"].get("hide_on_play", True) and not self._quitting:
@@ -3405,7 +3412,7 @@ if HAS_PYSIDE6:
             cnt = boost_restore_apps(saved)
             return f"  [Re-opened {cnt} app{'s' if cnt != 1 else ''}]" if cnt else ""
 
-        def _auto_close_storefronts_async(self):
+        def _auto_close_storefronts_async(self, guard_exes: list = None):
             """Gracefully close storefront clients (with a brief Steam Cloud sync grace period) after last game exits."""
             s = self.data["settings"]
             if not s.get("auto_close_storefronts", False) or sys.platform != "win32":
@@ -3413,11 +3420,14 @@ if HAS_PYSIDE6:
             clients = parse_storefront_list(s.get("storefront_clients", DEFAULT_STOREFRONT_CLIENTS))
             if not clients:
                 return
+            watch_guards = list(guard_exes or ())
 
             def _worker():
                 # Brief grace window so Steam Cloud / launcher sync starts before graceful shutdown
                 time.sleep(2.5)
                 if self.running_sessions or self._quitting:
+                    return
+                if any(is_process_running_by_name(ex) for ex in watch_guards):
                     return
                 closed = close_storefront_clients(clients)
                 if closed:
@@ -3703,7 +3713,8 @@ if HAS_PYSIDE6:
                                 continue
                             appid, name, installdir = parsed
                             install_path = (steamapps / "common" / installdir) if installdir else None
-                            exe_path = find_main_exe(install_path) if (install_path and install_path.exists()) else ""
+                            known_exe, _ = resolve_known_steam_exe(appid, str(install_path) if install_path else "")
+                            exe_path = known_exe or (find_main_exe(install_path) if (install_path and install_path.exists()) else "")
                             rec = make_game_record(
                                 name=name,
                                 exe_path=exe_path,

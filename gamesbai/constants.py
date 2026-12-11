@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "6.9.0"
+APP_VERSION = "6.9.1"
 
 TARGET_FPS = 100
 
@@ -205,6 +205,12 @@ RIOT_PRODUCT_WATCH_MAP = {
     "league_of_legends": ("League of Legends", "LeagueClientUx.exe"),
     "bacon": ("Legends of Runeterra", "LoR.exe"),
     "lion": ("2XKO", "Lion-Win64-Shipping.exe"),
+}
+
+STEAM_APPID_KNOWN_EXES = {
+    "570": ("dota2.exe", ("game/bin/win64/dota2.exe", "game/bin/win32/dota2.exe")),
+    "730": ("cs2.exe", ("game/bin/win64/cs2.exe",)),
+    "440": ("tf_win64.exe", ("tf_win64.exe", "hl2.exe")),
 }
 
 SYSTEM_ICON_DLLS = frozenset({

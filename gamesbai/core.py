@@ -53,6 +53,7 @@ from .constants import (
     RIOT_PRODUCT_WATCH_MAP,
     SGDB_API_BASE,
     SOUNDS_DIR,
+    STEAM_APPID_KNOWN_EXES,
     SYSTEM_ICON_DLLS,
     THEMES,
     TILE_ASPECT_BASE_DIMS,
@@ -899,6 +900,22 @@ def parse_steam_acf(acf_text: str):
     return (appid, name, installdir)
 
 
+def resolve_known_steam_exe(steam_appid, install_dir: str = "") -> tuple:
+    """Return (exe_path, watch_exe) for Steam titles whose primary binary is a small Source 2 stub (e.g. Dota 2, CS2)."""
+    sid = str(steam_appid or "").strip()
+    spec = STEAM_APPID_KNOWN_EXES.get(sid)
+    if not spec:
+        return "", ""
+    watch_name, rel_paths = spec
+    if install_dir and os.path.isdir(install_dir):
+        base = Path(install_dir)
+        for rel in rel_paths:
+            cand = base / Path(rel)
+            if cand.is_file():
+                return os.path.normpath(str(cand)), watch_name
+    return "", watch_name
+
+
 def resolve_steam_acf_details(appid: str, steam_libs: list = None, fallback_title: str = "") -> tuple:
     """Resolve (title, install_dir, exe_path) for a Steam AppID from local appmanifest_<appid>.acf."""
     sid = str(appid or "").strip()
@@ -917,7 +934,8 @@ def resolve_steam_acf_details(appid: str, steam_libs: list = None, fallback_titl
                     if idir_name:
                         ip = Path(lib) / "steamapps" / "common" / idir_name
                         if ip.is_dir():
-                            return title, str(ip), find_main_exe(ip)
+                            known_exe, _ = resolve_known_steam_exe(sid, str(ip))
+                            return title, str(ip), (known_exe or find_main_exe(ip))
             except OSError:
                 pass
             break
@@ -1199,11 +1217,27 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
     cpu_aff = (game.get("cpu_affinity") or "").strip()
     watch_exe = normalize_watch_exe(game.get("watch_exe", ""))
     if game.get("source") == "steam" and game.get("steam_appid"):
+        known_exe, known_watch = resolve_known_steam_exe(game["steam_appid"], game.get("install_dir", ""))
+        eff_exe = known_exe or game.get("exe_path", "")
+        eff_watch = watch_exe or known_watch
         return {
             "action": "steam",
             "uri": f"steam://rungameid/{game['steam_appid']}",
-            "exe_path": game.get("exe_path", ""),
-            "watch_exe": watch_exe,
+            "exe_path": eff_exe,
+            "watch_exe": eff_watch,
+            "run_as_admin": False,
+            "cpu_priority": cpu_prio,
+            "cpu_affinity": cpu_aff,
+        }
+
+    # Auto-route locally added Dota 2 executables through Steam (AppID 570) so VAC/Steam init never closes the game
+    exe_raw = (game.get("exe_path") or "").strip()
+    if exe_raw and os.path.basename(exe_raw.replace("\\", "/")).lower() == "dota2.exe":
+        return {
+            "action": "steam",
+            "uri": "steam://rungameid/570",
+            "exe_path": exe_raw,
+            "watch_exe": watch_exe or "dota2.exe",
             "run_as_admin": False,
             "cpu_priority": cpu_prio,
             "cpu_affinity": cpu_aff,
