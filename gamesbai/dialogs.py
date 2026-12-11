@@ -60,6 +60,7 @@ from .core import (
     resolve_graphics_target_exe,
     resource_path,
     save_data,
+    scan_all_storefront_games,
     scan_folder_for_games,
     scan_maintenance_targets,
     steam_header_url,
@@ -370,6 +371,224 @@ if HAS_PYSIDE6:
             foot.addStretch()
             foot.addWidget(b_close)
             lay.addLayout(foot)
+            dlg.exec()
+
+        def show_store_import_dialog(self):
+            """Native zero-login importer for Epic Games, GOG, Riot Games, and Xbox PC games."""
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog("Import Storefront Games (Epic / GOG / Riot / Xbox)", 600)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(640)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            intro = QLabel(
+                "Reads local storefront manifests and Registry entries directly — no logins or API keys required."
+            )
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+
+            store_row = QHBoxLayout()
+            store_row.setSpacing(12)
+            store_checks = {}
+            for skey, slbl in (("epic", "Epic Games"), ("gog", "GOG"), ("riot", "Riot Games"), ("xbox", "Xbox")):
+                cb = QCheckBox(slbl)
+                cb.setChecked(True)
+                cb.setCursor(Qt.CursorShape.PointingHandCursor)
+                cb.setStyleSheet("QCheckBox { color: #e5e7eb; font-size: 12.5px; font-weight: 600; background: transparent; }")
+                store_row.addWidget(cb)
+                store_checks[skey] = cb
+            store_row.addStretch()
+            b_rescan = QPushButton("Rescan")
+            b_rescan.setFixedHeight(30)
+            b_rescan.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_rescan.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600; }")
+            store_row.addWidget(b_rescan)
+            lay.addLayout(store_row)
+
+            status_lbl = QLabel("Scanning installed Epic, GOG, Riot, and Xbox games...")
+            status_lbl.setWordWrap(True)
+            status_lbl.setStyleSheet("color: #9ea0b8; font-size: 12px;")
+            lay.addWidget(status_lbl)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setMinimumHeight(220)
+            sc.setMaximumHeight(360)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            body = QWidget()
+            body.setStyleSheet("background: transparent;")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 14, 0)
+            bl.setSpacing(6)
+            sc.setWidget(body)
+            lay.addWidget(sc, 1)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addStretch()
+            b_add = QPushButton("Add Selected (0)")
+            b_add.setFixedHeight(36)
+            b_add.setEnabled(False)
+            b_add.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_add.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(36)
+            b_close.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.accept)
+            row.addWidget(b_add)
+            row.addWidget(b_close)
+            lay.addLayout(row)
+
+            item_checks = []
+
+            def _clear_list():
+                item_checks.clear()
+                while bl.count():
+                    it = bl.takeAt(0)
+                    if it.widget() is not None:
+                        it.widget().hide()
+                        it.widget().deleteLater()
+
+            def _sync_add_btn():
+                sel_n = sum(1 for c, _ in item_checks if c.isChecked())
+                b_add.setText(f"Add Selected ({sel_n})")
+                b_add.setEnabled(sel_n > 0)
+
+            def _on_scan_ready(found: list):
+                try:
+                    _clear_list()
+                    b_rescan.setEnabled(True)
+                    new_items = []
+                    already_cnt = 0
+                    for raw_rec in found:
+                        is_dup = is_duplicate_game(
+                            self.data["games"],
+                            raw_rec.get("exe_path", ""),
+                            raw_rec.get("steam_appid"),
+                            launch_args=raw_rec.get("launch_args", ""),
+                            launch_uri=raw_rec.get("launch_uri", ""),
+                            riot_product=raw_rec.get("riot_product", ""),
+                        )
+                        if is_dup:
+                            already_cnt += 1
+                        else:
+                            new_items.append(raw_rec)
+
+                    if not new_items:
+                        msg = (
+                            f"All {already_cnt} detected storefront game(s) are already in your library."
+                            if already_cnt > 0
+                            else "No installed Epic, GOG, Riot, or Xbox games were detected."
+                        )
+                        status_lbl.setText(msg)
+                        elbl = QLabel(msg)
+                        elbl.setWordWrap(True)
+                        elbl.setStyleSheet("color: #9ea0b8; padding: 16px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
+                        bl.addWidget(elbl)
+                        bl.addStretch()
+                        _sync_add_btn()
+                        return
+
+                    status_lbl.setText(
+                        f"Found <b>{len(new_items)}</b> new storefront game(s)"
+                        + (f" ({already_cnt} already in library)." if already_cnt else ".")
+                    )
+                    for raw_rec in new_items:
+                        card = QFrame()
+                        card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                        cl = QHBoxLayout(card)
+                        cl.setContentsMargins(12, 9, 12, 9)
+                        cl.setSpacing(10)
+
+                        cb = QCheckBox()
+                        cb.setChecked(True)
+                        cb.setCursor(Qt.CursorShape.PointingHandCursor)
+                        cb.stateChanged.connect(lambda _st: _sync_add_btn())
+                        cl.addWidget(cb)
+
+                        ic_lbl = QLabel()
+                        ic_lbl.setFixedSize(32, 32)
+                        ic_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                        ic_lbl.setStyleSheet("background: #171626; border-radius: 7px; border: none;")
+                        ic_pm, _ = get_cached_tile_icon(
+                            raw_rec.get("icon_path", ""), raw_rec.get("exe_path", ""), has_cover=False, is_missing=False
+                        )
+                        if ic_pm is not None and not ic_pm.isNull():
+                            ic_lbl.setPixmap(ic_pm.scaled(26, 26, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                        else:
+                            ic_lbl.setPixmap(svg_pixmap("gamepad", t["btn"], 20, 14))
+                        cl.addWidget(ic_lbl)
+
+                        plat_tag = raw_rec.get("_platform_tag", raw_rec.get("source", "Store").capitalize())
+                        sub_target = raw_rec.get("exe_path") or raw_rec.get("launch_uri") or ""
+                        sub_txt = f"{plat_tag}  •  {os.path.basename(sub_target) if sub_target else 'Store URI'}"
+                        txt_lbl = QLabel(
+                            f"<b style='color:#ffffff;'>{html.escape(raw_rec['name'])}</b><br>"
+                            f"<span style='color:#9ea0b8; font-size:11px;'>{html.escape(sub_txt)}</span>"
+                        )
+                        txt_lbl.setWordWrap(True)
+                        txt_lbl.setStyleSheet("border: none; background: transparent;")
+                        cl.addWidget(txt_lbl, 1)
+                        bl.addWidget(card)
+                        item_checks.append((cb, raw_rec))
+
+                    bl.addStretch()
+                    _sync_add_btn()
+                except RuntimeError:
+                    pass
+
+            def _start_scan():
+                chosen = tuple(k for k, c in store_checks.items() if c.isChecked())
+                if not chosen:
+                    status_lbl.setText("Select at least one storefront to scan.")
+                    _clear_list()
+                    _sync_add_btn()
+                    return
+                b_rescan.setEnabled(False)
+                b_add.setEnabled(False)
+                status_lbl.setText(f"Scanning {', '.join(c.capitalize() for c in chosen)}...")
+                threading.Thread(
+                    target=lambda: self.store_scan_done.emit(scan_all_storefront_games(stores=chosen)),
+                    daemon=True,
+                ).start()
+
+            def _do_add():
+                force_gpu = bool(self.data["settings"].get("force_high_gpu", True))
+                dismissed = self.data["settings"].setdefault("dismissed_desktop_keys", [])
+                added_n = 0
+                for c, raw_rec in item_checks:
+                    if not c.isChecked():
+                        continue
+                    rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                    dkey = make_desktop_game_key(rec)
+                    if dkey in dismissed:
+                        dismissed.remove(dkey)
+                    if add_game_if_unique(self.data, rec):
+                        if force_gpu:
+                            self._apply_high_gpu_for_game(rec)
+                        added_n += 1
+                save_data(self.data, self.reg_path)
+                dlg.accept()
+                if added_n > 0:
+                    self.refresh_ui(f"Imported {added_n} storefront game(s)")
+                    self.notify(f"Imported {added_n} storefront game(s)", "#22c55e")
+                    self._queue_missing_covers()
+
+            self.store_scan_done.connect(_on_scan_ready)
+            def _disc_store(_r=None):
+                try:
+                    self.store_scan_done.disconnect(_on_scan_ready)
+                except Exception:
+                    pass
+            dlg.finished.connect(_disc_store)
+            b_rescan.clicked.connect(_start_scan)
+            b_add.clicked.connect(_do_add)
+            _start_scan()
             dlg.exec()
 
         def _show_desktop_scan_results_dialog(self, found: list):

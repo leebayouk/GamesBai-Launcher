@@ -1,10 +1,13 @@
-### What's New in v6.9.1
+### What's New in v7.0.0
 
-* **Dota 2 & Source 2 Launch Reliability Fix**
-  - Added `STEAM_APPID_KNOWN_EXES` & `resolve_known_steam_exe()` so Source 2 Steam titles whose main launcher stub is small (Dota 2 `game/bin/win64/dota2.exe`, CS2 `cs2.exe`, TF2 `tf_win64.exe`) are never misidentified as larger helper tools during Steam import or launch.
-  - Automatically routes manually added local `dota2.exe` tiles through `steam://rungameid/570` with `watch_exe="dota2.exe"` and `run_as_admin=False` so Steam/VAC initialization never closes Dota 2 on startup.
-* **Safe Storefront Auto-Close & Extended 120s Steam Launch Window**
-  - Extended Steam process detection in `_watch_steam_game()` from 45s to 120s for slower cold-start/cloud-sync launches.
-  - Added `process_seen` session tracking and a live process guard in `_auto_close_storefronts_async()` so Steam is never shut down if a game timed out before starting, was stopped via **Stop Tracking**, or is still running (`dota2.exe`).
-* **Expanded Self-Test Suite (97 Groups)**
-  - Added test groups #96 and #97 verifying Dota 2 stub vs. tool selection, local `dota2.exe` Steam auto-routing, 120s launch window, and storefront auto-close guards.
+* **Native Zero-Login Storefront Importers (Epic Games, GOG, Riot Games & Xbox)**
+  - Added **Import stores** in the sidebar to detect and import installed games from **Epic Games** (legacy `.item` manifests + Epic Launcher v2 `installations.jsonl`), **GOG** (Windows Registry with DLC filtering), **Riot Games** (`Metadata\*.product_settings.yaml`), and **Xbox / Microsoft Store** (`.GamingRoot` + `MicrosoftGame.config` / `AppxManifest.xml` with `shell:AppsFolder` URI launching) — zero logins or API keys required.
+  - Added color-coded store badges (`Epic`, `GOG`, `Riot`, `Xbox`) on Grid tiles and List View rows, plus URI-store handling in `build_launch_plan()`, `is_game_missing()`, and `GameInspectorDrawer`.
+* **Virtualized Grid for Large Libraries**
+  - Replaced full-library `FlowLayout` instantiation with `VirtualizedTileGrid` and pure viewport windowing math (`compute_virtual_grid_layout()`), materializing only visible tiles plus a 2-row overscan buffer so RAM stays flat and scrolling stays instant even with 500–2,000+ games.
+  - Preserves smooth live tile scaling, inline title editing, incremental in-place updates, and keyboard/controller auto-scroll across off-screen tiles.
+* **Smarter Source & Launcher Process Table**
+  - Expanded `STEAM_APPID_KNOWN_EXES` to 35+ Source 2, multi-binary, and launcher-wrapped Steam titles (Valve, Rockstar, CDPR, Larian, EA, Ubisoft, Paradox, 2K, Bethesda, and more).
+  - Added `STEAM_APPID_WATCH_ALIASES`, `get_steam_watch_candidates()`, and multi-candidate process tracking in `_watch_steam_game()` so games with DX11/DX12/Vulkan binaries always track playtime accurately and never trigger premature storefront auto-close.
+* **Expanded Self-Test Suite (100 Groups)**
+  - Added test groups #98–#100 covering multi-API Steam watch candidates, 1,000-game virtualized grid windowing math, and all four native storefront importers.

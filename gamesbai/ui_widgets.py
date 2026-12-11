@@ -28,6 +28,7 @@ from .win32_api import (
 from .core import (
     build_scrollbar_qss,
     compute_tile_dimensions,
+    compute_virtual_grid_layout,
     ease_out_back,
     ease_out_cubic,
     exp_damp,
@@ -818,6 +819,176 @@ if HAS_PYSIDE6:
                 x = next_x
                 line_h = max(line_h, sz.height())
             return y + line_h - rect.y() + m.bottom()
+
+    class VirtualizedTileGrid(QWidget):
+        """Viewport-virtualized tile grid that only materializes visible + overscan FullCoverTile widgets.
+        Keeps RAM flat and scrolling instant even for libraries with 500-2,000+ games.
+        """
+        def __init__(self, scroll_area, tile_w: int, tile_h: int, h_spacing: int = 14, v_spacing: int = 14, overscan_rows: int = 2, parent=None):
+            super().__init__(parent)
+            self._scroll_area = scroll_area
+            self._tile_w = max(1, int(tile_w))
+            self._tile_h = max(1, int(tile_h))
+            self._h_spacing = max(0, int(h_spacing))
+            self._v_spacing = max(0, int(v_spacing))
+            self._overscan_rows = max(1, int(overscan_rows))
+            self._games = []
+            self._gid_to_idx = {}
+            self._tile_factory = None
+            self._on_materialize = None
+            self._on_release = None
+            self._active_tiles = {}  # gid -> FullCoverTile
+            self._last_layout = {"cols": 1, "rows": 0, "total_height": 0, "start_idx": 0, "end_idx": 0}
+            self.setStyleSheet("background: transparent;")
+            if self._scroll_area is not None:
+                self._scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+
+        def set_items(self, games: list, tile_factory, on_materialize=None, on_release=None):
+            self.clear_tiles()
+            self._games = list(games or ())
+            self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
+            self._tile_factory = tile_factory
+            self._on_materialize = on_materialize
+            self._on_release = on_release
+            self.sync_viewport()
+
+        def set_tile_dimensions(self, tw: int, th: int):
+            ntw, nth = max(1, int(tw)), max(1, int(th))
+            if ntw == self._tile_w and nth == self._tile_h:
+                return
+            self._tile_w = ntw
+            self._tile_h = nth
+            self.setUpdatesEnabled(False)
+            try:
+                for tile in self._active_tiles.values():
+                    tile.set_tile_dimensions(ntw, nth)
+                self.sync_viewport()
+            finally:
+                self.setUpdatesEnabled(True)
+                self.update()
+
+        def get_gid_y_range(self, gid: str):
+            idx = self._gid_to_idx.get(gid)
+            if idx is None:
+                return None
+            cols = max(1, int(self._last_layout.get("cols", 1)))
+            row = idx // cols
+            y = row * (self._tile_h + self._v_spacing)
+            return y, y + self._tile_h
+
+        def _on_scroll_changed(self, _val: int):
+            if self._games and self.isVisible():
+                self.sync_viewport()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if self._games:
+                self.sync_viewport()
+
+        def _viewport_metrics(self) -> tuple:
+            vw = self.width()
+            vh = 720
+            sy = 0
+            if self._scroll_area is not None:
+                vp = self._scroll_area.viewport()
+                if vp is not None:
+                    if vw <= 0:
+                        vw = max(self._tile_w, vp.width() - 48)
+                    vh = max(self._tile_h, vp.height())
+                bar_y = self._scroll_area.verticalScrollBar().value()
+                content_w = self._scroll_area.widget()
+                top_off = self.mapTo(content_w, QPoint(0, 0)).y() if content_w is not None else 0
+                sy = max(0, bar_y - top_off)
+            if vw <= 0:
+                vw = max(self._tile_w, 960)
+            return vw, vh, sy
+
+        def sync_viewport(self):
+            n = len(self._games)
+            vw, vh, sy = self._viewport_metrics()
+            lay = compute_virtual_grid_layout(
+                item_count=n,
+                viewport_width=vw,
+                viewport_height=vh,
+                scroll_y=sy,
+                tile_w=self._tile_w,
+                tile_h=self._tile_h,
+                h_spacing=self._h_spacing,
+                v_spacing=self._v_spacing,
+                overscan_rows=self._overscan_rows,
+            )
+            self._last_layout = lay
+            tot_h = max(0, int(lay["total_height"]))
+            if self.minimumHeight() != tot_h or self.maximumHeight() != tot_h:
+                self.setFixedHeight(tot_h)
+
+            if n == 0 or self._tile_factory is None:
+                self.clear_tiles()
+                return
+
+            cols = lay["cols"]
+            start_idx = lay["start_idx"]
+            end_idx = lay["end_idx"]
+            want_gids = {self._games[i]["id"] for i in range(start_idx, end_idx)}
+
+            # Release off-screen tiles (preserve any tile currently undergoing inline rename)
+            for old_gid in list(self._active_tiles.keys()):
+                if old_gid not in want_gids:
+                    tile = self._active_tiles[old_gid]
+                    if getattr(getattr(tile, "title_w", None), "_editing", False):
+                        continue
+                    self._active_tiles.pop(old_gid, None)
+                    if callable(self._on_release):
+                        self._on_release(old_gid)
+                    if hasattr(tile, "stop_timers"):
+                        try:
+                            tile.stop_timers()
+                        except Exception:
+                            pass
+                    tile.hide()
+                    tile.deleteLater()
+
+            # Materialize & position visible + overscan tiles
+            col_step = self._tile_w + self._h_spacing
+            row_step = self._tile_h + self._v_spacing
+            for i in range(start_idx, end_idx):
+                g = self._games[i]
+                gid = g["id"]
+                tile = self._active_tiles.get(gid)
+                if tile is None:
+                    tile = self._tile_factory(g)
+                    tile.setParent(self)
+                    self._active_tiles[gid] = tile
+                    if callable(self._on_materialize):
+                        self._on_materialize(gid, tile)
+                    tile.show()
+                r = i // cols
+                c = i % cols
+                tx = c * col_step
+                ty = r * row_step
+                if tile.x() != tx or tile.y() != ty or tile.width() != self._tile_w or tile.height() != self._tile_h:
+                    tile.setGeometry(tx, ty, self._tile_w, self._tile_h)
+
+        def clear_tiles(self):
+            for gid, tile in list(self._active_tiles.items()):
+                if callable(self._on_release):
+                    self._on_release(gid)
+                if hasattr(tile, "stop_timers"):
+                    try:
+                        tile.stop_timers()
+                    except Exception:
+                        pass
+                tile.hide()
+                tile.deleteLater()
+            self._active_tiles.clear()
+
+        def stop_timers(self):
+            if self._scroll_area is not None:
+                try:
+                    self._scroll_area.verticalScrollBar().valueChanged.disconnect(self._on_scroll_changed)
+                except Exception:
+                    pass
+            self.clear_tiles()
 
     class ModernSlider(QSlider):
         """Dark-themed QSlider that ignores stray mouse wheel scrolls inside scrollable dialogs."""
@@ -1948,8 +2119,18 @@ if HAS_PYSIDE6:
                     pills.append(("● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")))
                 elif self.is_selected:
                     pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
-                elif self.game.get("source") == "steam":
-                    pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
+                else:
+                    _src = (self.game.get("source") or "").lower()
+                    if _src == "steam":
+                        pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
+                    elif _src == "epic":
+                        pills.append(("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")))
+                    elif _src == "gog":
+                        pills.append(("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")))
+                    elif _src == "riot":
+                        pills.append(("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")))
+                    elif _src == "xbox":
+                        pills.append(("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")))
                 v_cnt = len(self.game.get("variants") or [])
                 if v_cnt > 0:
                     pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
@@ -2773,15 +2954,15 @@ if HAS_PYSIDE6:
                 sw_w.setChecked(val_b)
                 sw_w.setEnabled(exe_ok)
                 sw_w.setCursor(Qt.CursorShape.PointingHandCursor if exe_ok else Qt.CursorShape.ArrowCursor)
-            is_steam = (g.get("source") == "steam")
+            is_uri_store = g.get("source") in ("steam", "epic", "xbox")
             self._sw_adm.accent = t["accent"]
-            self._sw_adm.setChecked(False if is_steam else bool(g.get("run_as_admin", False)))
-            self._sw_adm.setEnabled(not is_steam)
-            self._sw_adm.setCursor(Qt.CursorShape.ArrowCursor if is_steam else Qt.CursorShape.PointingHandCursor)
-            self._l_adm.setText("Run as administrator (N/A for Steam)" if is_steam else "Run as administrator")
+            self._sw_adm.setChecked(False if is_uri_store else bool(g.get("run_as_admin", False)))
+            self._sw_adm.setEnabled(not is_uri_store)
+            self._sw_adm.setCursor(Qt.CursorShape.ArrowCursor if is_uri_store else Qt.CursorShape.PointingHandCursor)
+            self._l_adm.setText("Run as administrator (N/A for URI store)" if is_uri_store else "Run as administrator")
             self._sw_wrap.accent = t["accent"]
             self._sw_wrap.setChecked(bool(g.get("close_wrapper_on_exit", False)))
-            self._sw_wrap.setEnabled(not is_steam)
+            self._sw_wrap.setEnabled(not is_uri_store)
 
             cur_prio = g.get("cpu_priority", "above_normal")
             p_idx = next((i for i, (k, _) in enumerate(CPU_PRIORITY_LABELS) if k == cur_prio), 1)

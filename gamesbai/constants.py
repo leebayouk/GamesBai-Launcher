@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "6.9.1"
+APP_VERSION = "7.0.0"
 
 TARGET_FPS = 100
 
@@ -208,9 +208,67 @@ RIOT_PRODUCT_WATCH_MAP = {
 }
 
 STEAM_APPID_KNOWN_EXES = {
+    # Valve / Source & Source 2
     "570": ("dota2.exe", ("game/bin/win64/dota2.exe", "game/bin/win32/dota2.exe")),
     "730": ("cs2.exe", ("game/bin/win64/cs2.exe",)),
     "440": ("tf_win64.exe", ("tf_win64.exe", "hl2.exe")),
+    "550": ("left4dead2.exe", ("left4dead2.exe",)),
+    "4000": ("gmod.exe", ("bin/win64/gmod.exe", "hl2.exe")),
+    "1422450": ("deadlock.exe", ("game/bin/win64/deadlock.exe",)),
+    # Rockstar Launcher-wrapped
+    "271590": ("GTA5.exe", ("GTA5.exe",)),
+    "3240220": ("GTA5_Enhanced.exe", ("GTA5_Enhanced.exe",)),
+    "1174180": ("RDR2.exe", ("RDR2.exe",)),
+    # CD Projekt RED (REDlauncher-wrapped)
+    "1091500": ("Cyberpunk2077.exe", ("bin/x64/Cyberpunk2077.exe",)),
+    "292030": ("witcher3.exe", ("bin/x64_dx12/witcher3.exe", "bin/x64/witcher3.exe")),
+    # Larian (LariLauncher-wrapped)
+    "1086940": ("bg3.exe", ("bin/bg3.exe", "bin/bg3_dx11.exe")),
+    # EA App-wrapped
+    "1172470": ("r5apex.exe", ("r5apex.exe", "r5apex_dx12.exe")),
+    "1238810": ("bfv.exe", ("bfv.exe",)),
+    "1517290": ("BF2042.exe", ("BF2042.exe",)),
+    "1222670": ("TS4_x64.exe", ("Game/Bin/TS4_x64.exe", "Game/Bin/TS4_DX9_x64.exe")),
+    "1172380": ("starwarsjedifallenorder.exe", ("SwGame/Binaries/Win64/starwarsjedifallenorder.exe",)),
+    "1774580": ("JediSurvivor.exe", ("SwGame/Binaries/Win64/JediSurvivor.exe",)),
+    # Ubisoft Connect-wrapped
+    "359550": ("RainbowSix.exe", ("RainbowSix.exe", "RainbowSix_BE.exe", "RainbowSix_Vulkan.exe")),
+    "2208920": ("ACValhalla.exe", ("ACValhalla.exe",)),
+    "812140": ("ACOdyssey.exe", ("ACOdyssey.exe",)),
+    "2369390": ("FarCry6.exe", ("bin/FarCry6.exe",)),
+    # Paradox Launcher-wrapped
+    "281990": ("stellaris.exe", ("stellaris.exe",)),
+    "394360": ("hoi4.exe", ("hoi4.exe",)),
+    "1158310": ("ck3.exe", ("binaries/ck3.exe",)),
+    "236850": ("eu4.exe", ("eu4.exe",)),
+    "529340": ("victoria3.exe", ("binaries/victoria3.exe",)),
+    "255710": ("Cities.exe", ("Cities.exe",)),
+    "949230": ("Cities2.exe", ("Cities2.exe",)),
+    # 2K / Bethesda / Anti-Cheat / Multi-binary Steam titles
+    "289070": ("CivilizationVI.exe", ("Base/Binaries/Win64Steam/CivilizationVI_DX12.exe", "Base/Binaries/Win64Steam/CivilizationVI.exe")),
+    "268500": ("XCom2.exe", ("Binaries/Win64/XCom2.exe", "XCom2-WarOfTheChosen/Binaries/Win64/XCom2.exe")),
+    "489830": ("SkyrimSE.exe", ("SkyrimSE.exe",)),
+    "377160": ("Fallout4.exe", ("Fallout4.exe",)),
+    "230410": ("Warframe.x64.exe", ("Warframe.x64.exe",)),
+    "1085660": ("destiny2.exe", ("destiny2.exe",)),
+    "578080": ("TslGame.exe", ("TslGame/Binaries/Win64/TslGame.exe",)),
+    "252490": ("RustClient.exe", ("RustClient.exe",)),
+    "2357570": ("Overwatch.exe", ("_retail_/Overwatch.exe",)),
+    "1938090": ("cod.exe", ("cod.exe",)),
+    "1245620": ("eldenring.exe", ("Game/eldenring.exe",)),
+    "2358720": ("b1-Win64-Shipping.exe", ("b1/Binaries/Win64/b1-Win64-Shipping.exe",)),
+    "553850": ("helldivers2.exe", ("bin/helldivers2.exe",)),
+    "322170": ("GeometryDash.exe", ("GeometryDash.exe",)),
+}
+
+STEAM_APPID_WATCH_ALIASES = {
+    "440": ("tf_win64.exe", "hl2.exe"),
+    "4000": ("gmod.exe", "hl2.exe"),
+    "1086940": ("bg3.exe", "bg3_dx11.exe"),
+    "1172470": ("r5apex.exe", "r5apex_dx12.exe"),
+    "1222670": ("TS4_x64.exe", "TS4_DX9_x64.exe"),
+    "359550": ("RainbowSix.exe", "RainbowSix_BE.exe", "RainbowSix_Vulkan.exe"),
+    "289070": ("CivilizationVI.exe", "CivilizationVI_DX12.exe"),
 }
 
 SYSTEM_ICON_DLLS = frozenset({
@@ -340,5 +398,6 @@ SVG_ICONS = {
     "aspect_square": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>',
     "desktop": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><line x1="8" y1="20.5" x2="16" y2="20.5"/><line x1="12" y1="16.5" x2="12" y2="20.5"/></svg>',
     "storage": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="{c}"/><line x1="12" y1="17" x2="17" y2="17"/></svg>',
+    "store": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
 }

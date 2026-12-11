@@ -1,4 +1,4 @@
-"""Automated 97-group self-test suite for GamesBai Launcher."""
+"""Automated 100-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -28,6 +28,7 @@ from .constants import (
     POWER_PLAN_BALANCED,
     POWER_PLAN_HIGH_PERF,
     POWER_PLAN_ULTIMATE,
+    STEAM_APPID_KNOWN_EXES,
     SMOOTH_INTERVAL_MS,
     TARGET_FPS,
     TILE_ASPECT_MODES,
@@ -88,6 +89,7 @@ from .core import (
     compute_file_sha256,
     compute_play_stats,
     compute_tile_dimensions,
+    compute_virtual_grid_layout,
     configure_valorant_record,
     default_data,
     detect_resize_edges,
@@ -106,6 +108,7 @@ from .core import (
     fmt_bytes,
     format_release_notes_html,
     get_maintenance_targets,
+    get_steam_watch_candidates,
     get_storage_file_path,
     is_duplicate_game,
     is_game_missing,
@@ -121,7 +124,11 @@ from .core import (
     parse_sha256sums_text,
     parse_steam_acf,
     parse_steam_libraries,
+    parse_epic_item_manifest,
+    parse_epic_v2_installations_jsonl,
     parse_steam_loginusers,
+    parse_xbox_game_manifest,
+    parse_xbox_gaming_root,
     parse_storefront_list,
     prepare_action_argv,
     record_play_session,
@@ -134,6 +141,7 @@ from .core import (
     run_action_command,
     save_data,
     scale_wav_bytes,
+    scan_all_storefront_games,
     scan_desktop_for_games,
     scan_folder_for_games,
     scan_maintenance_targets,
@@ -152,7 +160,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v6.9.1 GamesBai Launcher test suite (97 groups)...")
+    print("Running v7.0.0 GamesBai Launcher test suite (100 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1495,7 +1503,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "6.9.1"
+        assert APP_VERSION == "7.0.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1700,11 +1708,135 @@ def run_self_tests() -> int:
         assert 'if sess and sess.get("process_seen") and not sess.get("manual_stop"):' in _mw_txt
         assert "if any(is_process_running_by_name(ex) for ex in watch_guards):" in _mw_txt
 
+        # 98. Smarter Source / Launcher Process Table (multi-API watch_candidates & 35+ known Steam titles)
+        assert len(STEAM_APPID_KNOWN_EXES) >= 35
+        bg3_cands = get_steam_watch_candidates("1086940")
+        assert bg3_cands == ["bg3.exe", "bg3_dx11.exe"]
+        r6_cands = get_steam_watch_candidates("359550")
+        assert r6_cands == ["RainbowSix.exe", "RainbowSix_BE.exe", "RainbowSix_Vulkan.exe"]
+        apex_cands = get_steam_watch_candidates("1172470", "r5apex.exe")
+        assert apex_cands == ["r5apex.exe", "r5apex_dx12.exe"]
+        g_bg3 = make_game_record("Baldur's Gate 3", "", "steam", steam_appid="1086940")
+        lp_bg3 = build_launch_plan(g_bg3, set())
+        assert lp_bg3["action"] == "steam" and lp_bg3["watch_exe"] == "bg3.exe"
+        assert lp_bg3["watch_candidates"] == ["bg3.exe", "bg3_dx11.exe"]
+
+        # 99. Virtualized Grid windowing math (constant memory for 1,000+ games) & VirtualizedTileGrid wiring
+        vg_empty = compute_virtual_grid_layout(0, 1000, 700, 0, 192, 171)
+        assert vg_empty["total_height"] == 0 and vg_empty["start_idx"] == 0 and vg_empty["end_idx"] == 0
+        vg_top = compute_virtual_grid_layout(1000, 1020, 700, 0, 192, 171, h_spacing=14, v_spacing=14, overscan_rows=2)
+        assert vg_top["cols"] == 5 and vg_top["rows"] == 200
+        assert vg_top["total_height"] == 200 * 171 + 199 * 14
+        assert vg_top["start_idx"] == 0 and vg_top["end_idx"] <= 35  # Only visible + 2 overscan rows materialized!
+        vg_mid = compute_virtual_grid_layout(1000, 1020, 700, 18500, 192, 171, h_spacing=14, v_spacing=14, overscan_rows=2)
+        assert vg_mid["start_idx"] > 450 and (vg_mid["end_idx"] - vg_mid["start_idx"]) <= 45
+        assert "class VirtualizedTileGrid(QWidget):" in _ui_txt
+        assert "self._virtual_grid = vgrid" in _mw_txt
+
+        # 100. Native Epic (.item + v2 jsonl), GOG (Registry), Riot (Metadata YAML), and Xbox (.GamingRoot + XML) Importers
+        sf_root = tmp_dir / "StorefrontTests"
+        # Epic legacy .item + DLC skip + v2 installations.jsonl
+        ep_man = sf_root / "EpicManifests"
+        ep_game_dir = sf_root / "EpicGames" / "RocketLeague"
+        ep_v2_dir = sf_root / "EpicGames" / "AlanWake2"
+        (ep_game_dir / "Binaries" / "Win64").mkdir(parents=True)
+        ep_v2_dir.mkdir(parents=True)
+        ep_man.mkdir(parents=True)
+        ep_rl_exe = ep_game_dir / "Binaries" / "Win64" / "RocketLeague.exe"
+        ep_aw_exe = ep_v2_dir / "AlanWake2.exe"
+        ep_rl_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        ep_aw_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        (ep_man / "rl.item").write_text(json.dumps({
+            "DisplayName": "Rocket League",
+            "InstallLocation": str(ep_game_dir),
+            "LaunchExecutable": r"Binaries\Win64\RocketLeague.exe",
+            "AppName": "Sugar",
+            "MainGameAppName": "Sugar",
+            "CatalogNamespace": "9773aa1aa54f4f7b80e44bef04986cea",
+            "CatalogItemId": "530145df28a24424923f5828cc9031a1",
+            "AppCategories": ["games"],
+            "bIsIncompleteInstall": False,
+        }), encoding="utf-8")
+        (ep_man / "rl_dlc.item").write_text(json.dumps({
+            "DisplayName": "Rocket League DLC",
+            "InstallLocation": str(ep_game_dir),
+            "AppName": "SugarDLC",
+            "MainGameAppName": "Sugar",
+            "bIsIncompleteInstall": False,
+        }), encoding="utf-8")
+        ep_v2_jsonl = sf_root / "installations.jsonl"
+        ep_v2_jsonl.write_text(
+            json.dumps({"displayName": "Alan Wake 2", "installLocation": str(ep_v2_dir), "appName": "AW2", "launchExecutable": "AlanWake2.exe"}) + "\n",
+            encoding="utf-8",
+        )
+        assert parse_epic_item_manifest((ep_man / "rl_dlc.item").read_text(encoding="utf-8")) is None
+        assert len(parse_epic_v2_installations_jsonl(ep_v2_jsonl.read_text(encoding="utf-8"))) == 1
+
+        # GOG Registry entries (1 game + 1 DLC skipped)
+        gog_dir = sf_root / "GOGGames" / "Cyberpunk"
+        gog_dir.mkdir(parents=True)
+        gog_exe = gog_dir / "Cyberpunk2077.exe"
+        gog_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        gog_entries = [
+            {"game_id": "1423049311", "gameName": "Cyberpunk 2077", "path": str(gog_dir), "exe": str(gog_exe), "launchParam": "--skipStartScreen", "dependsOn": ""},
+            {"game_id": "1423049312", "gameName": "Phantom Liberty DLC", "path": str(gog_dir), "exe": str(gog_exe), "launchParam": "", "dependsOn": "1423049311"},
+        ]
+
+        # Riot Metadata YAML
+        riot_sf_pd = sf_root / "RiotPD"
+        riot_sf_client = sf_root / "Riot Client" / "RiotClientServices.exe"
+        riot_sf_client.parent.mkdir(parents=True)
+        riot_sf_client.write_bytes(b"MZ" + b"\x00" * 256)
+        lol_sf_dir = sf_root / "Riot Games" / "League of Legends"
+        lol_sf_dir.mkdir(parents=True)
+        (lol_sf_dir / "LeagueClient.exe").write_bytes(b"MZ" + b"\x00" * 256)
+        (riot_sf_pd / "Riot Games" / "Metadata" / "league_of_legends.live").mkdir(parents=True)
+        (riot_sf_pd / "Riot Games" / "Metadata" / "league_of_legends.live" / "league_of_legends.live.product_settings.yaml").write_text(
+            f'product_install_full_path: "{str(lol_sf_dir)}"\n',
+            encoding="utf-8",
+        )
+
+        # Xbox .GamingRoot + MicrosoftGame.config
+        xb_root_bytes = b"RGBX\x01\x00\x00\x00" + "XboxGames\x00".encode("utf-16-le")
+        assert parse_xbox_gaming_root(xb_root_bytes, "D:\\").endswith("XboxGames")
+        xb_dir = sf_root / "XboxGames" / "ForzaHorizon5" / "Content"
+        xb_dir.mkdir(parents=True)
+        xb_exe = xb_dir / "ForzaHorizon5.exe"
+        xb_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        xb_xml = (
+            '<Game configVersion="1">'
+            '<Identity Name="Microsoft.624F8B84B80" Publisher="CN=Microsoft"/>'
+            '<ExecutableList><Executable Name="ForzaHorizon5.exe" Id="AppForza"/></ExecutableList>'
+            '<ShellVisuals DefaultDisplayName="Forza Horizon 5"/>'
+            '</Game>'
+        )
+        (xb_dir / "MicrosoftGame.config").write_text(xb_xml, encoding="utf-8")
+        xb_meta = parse_xbox_game_manifest(xb_xml)
+        assert xb_meta["name"] == "Forza Horizon 5" and xb_meta["executable"] == "ForzaHorizon5.exe" and xb_meta["app_id"] == "AppForza"
+
+        all_sf = scan_all_storefront_games(
+            stores=("epic", "gog", "riot", "xbox"),
+            epic_manifests_dir=ep_man,
+            epic_v2_jsonl=ep_v2_jsonl,
+            gog_reg_entries=gog_entries,
+            riot_programdata_dir=riot_sf_pd,
+            riot_client_override=str(riot_sf_client),
+            xbox_roots=[sf_root / "XboxGames"],
+            xbox_appx_map={"Microsoft.624F8B84B80": "Microsoft.624F8B84B80_8wekyb3d8bbwe"},
+        )
+        sf_by_name = {g["name"]: g for g in all_sf}
+        assert {"Rocket League", "Alan Wake 2", "Cyberpunk 2077", "League of Legends", "Forza Horizon 5"} == set(sf_by_name.keys())
+        lp_ep = build_launch_plan(sf_by_name["Rocket League"], set())
+        assert lp_ep["action"] == "uri" and lp_ep["uri"].startswith("com.epicgames.launcher://apps/") and lp_ep["watch_exe"] == "RocketLeague.exe"
+        lp_xb = build_launch_plan(sf_by_name["Forza Horizon 5"], set())
+        assert lp_xb["action"] == "uri" and lp_xb["uri"] == "shell:AppsFolder\\Microsoft.624F8B84B80_8wekyb3d8bbwe!AppForza" and lp_xb["watch_exe"] == "ForzaHorizon5.exe"
+        assert "show_store_import_dialog" in _dlg_methods
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 97 v6.9.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 100 v7.0.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
