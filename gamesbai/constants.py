@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.1.0"
+APP_VERSION = "7.1.1"
 
 TARGET_FPS = 100
 
@@ -400,4 +400,10 @@ SVG_ICONS = {
     "storage": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="{c}"/><line x1="12" y1="17" x2="17" y2="17"/></svg>',
     "store": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>',
     "brand_pad": '<svg viewBox="0 0 48 32" fill="none"><rect x="3" y="4" width="42" height="24" rx="12" fill="#ffffff"/><line x1="15" y1="11" x2="15" y2="21" stroke="#181828" stroke-width="3" stroke-linecap="round"/><line x1="10" y1="16" x2="20" y2="16" stroke="#181828" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="13" r="2.2" fill="#a855f7"/><circle cx="37" cy="17.5" r="2.2" fill="#14b8a6"/></svg>',
+    "store_steam": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><circle cx="15" cy="9.2" r="2.3"/><circle cx="9.2" cy="15.2" r="1.9"/><line x1="13.2" y1="11" x2="10.7" y2="13.7"/><line x1="3.4" y1="13.5" x2="7.5" y2="15"/></svg>',
+    "store_epic": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h14v11.5l-7 5.5-7-5.5V3.5z"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="9" y1="11.5" x2="14" y2="11.5"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="8" x2="9" y2="15"/></svg>',
+    "store_gog": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.4"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/></svg>',
+    "store_riot": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13.5V8.5l4-3h7l3 3.5-1.5 6.5H7.5L5 13.5z"/><path d="M8.5 15.5l1.2 3.5h6.6l1-3.5"/><line x1="9.5" y1="9" x2="9.5" y2="12.5"/><line x1="12.5" y1="8.5" x2="12.5" y2="12.5"/><line x1="15.5" y1="9" x2="15.5" y2="12.5"/></svg>',
+    "store_xbox": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><path d="M6.8 6.8c2.6 1.4 4.4 3.2 5.2 5.2.8-2 2.6-3.8 5.2-5.2"/><path d="M7.2 17.4c1.5-2.6 3.1-4.4 4.8-5.4 1.7 1 3.3 2.8 4.8 5.4"/></svg>',
+    "store_local": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="8.5" y1="20" x2="15.5" y2="20"/><line x1="12" y1="16.5" x2="12" y2="20"/></svg>',
 }

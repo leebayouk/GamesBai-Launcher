@@ -1,11 +1,12 @@
-### What's New in v7.1.0
+### What's New in v7.1.1
 
-* **Full-Bleed Portrait Cover Art Tiles (Auto-Fetched Online or Manual)**
-  - Replaced icon-pedestal grid tiles with full-bleed 2:3 portrait cover art cards (`FullCoverTile`) and a crisp bottom gradient scrim for titles and last-played timestamps (falls back gracefully to the icon pedestal when a cover is unavailable).
-  - Added a **zero-API-key automatic online cover fetcher** (`search_online_steam_appid()` & `fetch_online_cover_for_game()`) that automatically downloads official 600×900 portrait box art for Steam, Epic, GOG, Riot, Xbox, and local games in the background — plus SteamGridDB v2 when configured, manual local file selection (**Change cover...**), direct URL download, and **Auto-fetch cover online** in the right-click menu.
-* **Continue Playing Quick-Launch Strip & Quick Actions Panel**
-  - Replaced the tall auto-cycling featured banner with a compact zero-timer **Continue Playing** strip showing your 4 most recently played games with cover thumbnails and one-click `▶ PLAY` buttons, paired with a **Quick Actions** panel (`Clean RAM` & `Surprise Me`).
-* **One-Click Store Filter Pills**
-  - Added a clean library section header (`ALL GAMES (N)`) with clickable storefront filter pills (`All`, `Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`) right above the virtualized grid.
-* **Expanded Self-Test Suite (103 Groups)**
-  - Added test groups #101–#103 verifying zero-key online portrait cover lookup & download, Continue Playing sorting, storefront pill filtering, and full-bleed cover tile rendering.
+* **Full-Width Continue Playing Strip (Quick Actions Removed)**
+  - Removed the right-hand Quick Actions panel so **Continue Playing** spans 100% of the top header width cleanly.
+  - Added responsive windowed layout (`update_responsive_layout()`) with automatic title eliding and adaptive 2/3/4-card scaling so narrow windowed sizes never clip or squish.
+* **Icon-Only Storefront Filter Pills**
+  - Replaced text store labels (`Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`) with crisp custom SVG storefront icon buttons (`34×30` rounded pills with tooltips and themed active state) next to the `All` grid pill.
+* **Crisp Grid Lining & Windowed-Mode Alignment**
+  - Updated `compute_virtual_grid_layout()` and `VirtualizedTileGrid` to distribute horizontal column spacing edge-to-edge so the left and right edges of the tile grid align flush with the Continue Playing panel and Store Filter bar in both windowed and maximized modes.
+  - Tightened `FullCoverTile` idle inset to `3px` and re-synced grid/header alignment immediately on resize and windowed/maximized transitions.
+* **Expanded Self-Test Suite (105 Groups)**
+  - Added test groups #104–#105 verifying edge-to-edge virtual grid justification, Quick Actions removal, storefront SVG icon pills, and responsive Continue Playing wiring.

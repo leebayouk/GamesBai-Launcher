@@ -3949,7 +3949,22 @@ def compute_virtual_grid_layout(
             "last_row": -1,
             "start_idx": 0,
             "end_idx": 0,
+            "h_gap": float(hs),
+            "x_offset": 0.0,
         }
+
+    # Distribute leftover horizontal slack evenly across columns so left & right grid edges align cleanly
+    # with Continue Playing and Store Filter headers in both windowed and maximized states.
+    if cols > 1 and n >= cols:
+        used_w = cols * tw + (cols - 1) * hs
+        slack = max(0, vw - used_w)
+        max_gap = float(hs) + float(tw) * 0.45
+        eff_hs = min(max_gap, float(hs) + (float(slack) / float(cols - 1)))
+        final_w = cols * tw + (cols - 1) * eff_hs
+        x_off = max(0.0, (float(vw) - final_w) * 0.5)
+    else:
+        eff_hs = float(hs)
+        x_off = 0.0
 
     rows = (n + cols - 1) // cols
     row_step = th + vs
@@ -3966,6 +3981,8 @@ def compute_virtual_grid_layout(
         "last_row": vis_last,
         "start_idx": start_idx,
         "end_idx": end_idx,
+        "h_gap": eff_hs,
+        "x_offset": x_off,
     }
 
 

@@ -1,4 +1,4 @@
-"""Automated 103-group self-test suite for GamesBai Launcher."""
+"""Automated 105-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -29,6 +29,7 @@ from .constants import (
     POWER_PLAN_HIGH_PERF,
     POWER_PLAN_ULTIMATE,
     STEAM_APPID_KNOWN_EXES,
+    SVG_ICONS,
     SMOOTH_INTERVAL_MS,
     TARGET_FPS,
     TILE_ASPECT_MODES,
@@ -164,7 +165,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.1.0 GamesBai Launcher test suite (103 groups)...")
+    print("Running v7.1.1 GamesBai Launcher test suite (105 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1507,7 +1508,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.1.0"
+        assert APP_VERSION == "7.1.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1898,11 +1899,28 @@ def run_self_tests() -> int:
         assert "self.set_store_filter(" in _mw_txt
         assert "def auto_fetch_cover_for_game(self, gid: str):" in _mw_txt
 
+        # 104. Edge-to-edge virtual grid column justification & windowed/maximized alignment math
+        vg_win = compute_virtual_grid_layout(17, 1000, 700, 0, 147, 214, h_spacing=14, v_spacing=14)
+        assert vg_win["cols"] == 6 and vg_win["h_gap"] > 14.0
+        span_w = vg_win["x_offset"] + (vg_win["cols"] - 1) * (147 + vg_win["h_gap"]) + 147
+        assert abs(span_w - 1000.0) <= 1.0, f"Expected flush right edge near 1000, got {span_w}"
+        vg_short = compute_virtual_grid_layout(3, 1000, 700, 0, 147, 214, h_spacing=14, v_spacing=14)
+        assert vg_short["x_offset"] == 0.0 and vg_short["h_gap"] == 14.0
+
+        # 105. Quick Actions removal, icon-only storefront filter pills & responsive Continue Playing strip
+        assert "QuickActionsPanel" not in _ui_txt
+        assert "clean_ram_requested" not in _ui_txt and "surprise_requested" not in _ui_txt
+        assert "def update_responsive_layout(self):" in _ui_txt
+        for _sk in ("store_steam", "store_epic", "store_gog", "store_riot", "store_xbox", "store_local"):
+            assert _sk in SVG_ICONS, f"Missing storefront SVG icon: {_sk}"
+        assert "self._store_pill_meta = {" in _mw_txt
+        assert "pb.setFixedSize(34, 30)" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 103 v7.1.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 105 v7.1.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

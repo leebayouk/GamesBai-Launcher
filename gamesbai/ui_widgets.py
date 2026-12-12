@@ -979,8 +979,10 @@ if HAS_PYSIDE6:
                     tile.hide()
                     tile.deleteLater()
 
-            # Materialize & position visible + overscan tiles
-            col_step = self._tile_w + self._h_spacing
+            # Materialize & position visible + overscan tiles with edge-to-edge column alignment
+            eff_hs = float(lay.get("h_gap", self._h_spacing))
+            x_off = float(lay.get("x_offset", 0.0))
+            col_step = float(self._tile_w) + eff_hs
             row_step = self._tile_h + self._v_spacing
             for i in range(start_idx, end_idx):
                 g = self._games[i]
@@ -995,7 +997,7 @@ if HAS_PYSIDE6:
                     tile.show()
                 r = i // cols
                 c = i % cols
-                tx = c * col_step
+                tx = int(round(x_off + c * col_step))
                 ty = r * row_step
                 if tile.x() != tx or tile.y() != ty or tile.width() != self._tile_w or tile.height() != self._tile_h:
                     tile.setGeometry(tx, ty, self._tile_w, self._tile_h)
@@ -1609,25 +1611,23 @@ if HAS_PYSIDE6:
                     p.restore()
 
     class ContinuePlayingStrip(QFrame):
-        """Compact zero-timer top strip: Continue Playing recent quick-launch cards + Quick Actions panel."""
+        """Full-width zero-timer Continue Playing quick-launch strip with responsive windowed alignment."""
         launch_requested = Signal(str)
-        clean_ram_requested = Signal()
-        surprise_requested = Signal()
 
         def __init__(self, parent=None):
             super().__init__(parent)
             self.setObjectName("ContinuePlayingStrip")
             self.games = []
             self.running_ids = set()
-            self.accent = "#10b981"
-            self.btn_color = "#34d399"
+            self.accent = "#a855f7"
+            self.btn_color = "#b482ff"
             self._card_play_btns = {}
+            self._card_entries = []  # list of (card_frame, title_lbl, full_title, sub_lbl, full_sub)
 
             outer = QHBoxLayout(self)
-            outer.setContentsMargins(0, 0, 0, 0)
-            outer.setSpacing(14)
+            outer.setContentsMargins(3, 0, 3, 0)
+            outer.setSpacing(0)
 
-            # Left: Continue Playing panel
             self._left_box = QFrame()
             self._left_box.setObjectName("ContinuePanel")
             self._left_box.setStyleSheet(
@@ -1649,54 +1649,13 @@ if HAS_PYSIDE6:
             l_lay.addLayout(hdr)
 
             self._cards_row = QHBoxLayout()
-            self._cards_row.setSpacing(10)
+            self._cards_row.setSpacing(12)
             l_lay.addLayout(self._cards_row)
             outer.addWidget(self._left_box, 1)
-
-            # Right: Compact Quick Actions / RAM Booster panel
-            self._right_box = QFrame()
-            self._right_box.setObjectName("QuickActionsPanel")
-            self._right_box.setFixedWidth(218)
-            self._right_box.setStyleSheet(
-                "QFrame#QuickActionsPanel { background: rgba(18, 22, 34, 225); border: 1px solid #262940; border-radius: 14px; }"
-            )
-            r_lay = QVBoxLayout(self._right_box)
-            r_lay.setContentsMargins(14, 12, 14, 12)
-            r_lay.setSpacing(8)
-
-            self._boost_lbl = QLabel("⚡  Quick Actions")
-            self._boost_lbl.setStyleSheet("color: #34d399; font-size: 11.5px; font-weight: 800; background: transparent; border: none;")
-            r_lay.addWidget(self._boost_lbl)
-
-            act_row = QHBoxLayout()
-            act_row.setSpacing(8)
-            q_ss = (
-                "QPushButton { background: #1e2235; color: #e5e7eb; border: 1px solid #2e334d; border-radius: 9px; "
-                "padding: 8px 6px; font-size: 11.5px; font-weight: 600; }"
-                "QPushButton:hover { background: #292e47; border-color: #454c73; color: #ffffff; }"
-            )
-            self._btn_ram = QPushButton("Clean RAM")
-            self._btn_ram.setFixedHeight(52)
-            self._btn_ram.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._btn_ram.setStyleSheet(q_ss)
-            self._btn_ram.clicked.connect(self.clean_ram_requested.emit)
-
-            self._btn_surp = QPushButton("Surprise Me")
-            self._btn_surp.setFixedHeight(52)
-            self._btn_surp.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._btn_surp.setStyleSheet(q_ss)
-            self._btn_surp.clicked.connect(self.surprise_requested.emit)
-
-            act_row.addWidget(self._btn_ram, 1)
-            act_row.addWidget(self._btn_surp, 1)
-            r_lay.addLayout(act_row)
-            r_lay.addStretch()
-            outer.addWidget(self._right_box)
 
         def set_theme(self, accent: str, btn_color: str):
             self.accent = accent
             self.btn_color = btn_color
-            self._boost_lbl.setStyleSheet(f"color: {btn_color}; font-size: 11.5px; font-weight: 800; background: transparent; border: none;")
             self._sync_labels()
 
         def set_power_interval(self, ms: int):
@@ -1707,11 +1666,35 @@ if HAS_PYSIDE6:
 
         def _clear_cards(self):
             self._card_play_btns.clear()
+            self._card_entries.clear()
             while self._cards_row.count():
                 it = self._cards_row.takeAt(0)
                 if it.widget() is not None:
                     it.widget().hide()
                     it.widget().deleteLater()
+
+        def update_responsive_layout(self):
+            if not self._card_entries:
+                return
+            w = self.width()
+            if w <= 0:
+                w = 960
+            max_vis = 2 if w < 640 else (3 if w < 860 else 4)
+            vis_cnt = min(len(self._card_entries), max_vis)
+            inner_w = max(120, w - 38 - max(0, vis_cnt - 1) * 12)
+            card_w = inner_w // max(1, vis_cnt)
+            text_px = max(56, card_w - 76)
+            for idx, (card, t_lbl, full_t, sub_lbl, full_s) in enumerate(self._card_entries):
+                show_it = idx < max_vis
+                if card.isVisible() != show_it:
+                    card.setVisible(show_it)
+                if show_it:
+                    t_lbl.setText(QFontMetrics(t_lbl.font()).elidedText(full_t, Qt.TextElideMode.ElideRight, text_px))
+                    sub_lbl.setText(QFontMetrics(sub_lbl.font()).elidedText(full_s, Qt.TextElideMode.ElideRight, text_px))
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.update_responsive_layout()
 
         def set_games(self, games: list, running_ids: set):
             self.games = list(games or ())[:4]
@@ -1726,6 +1709,8 @@ if HAS_PYSIDE6:
                 card = QFrame()
                 card.setObjectName("ContinueCard")
                 card.setFixedHeight(74)
+                card.setMinimumWidth(0)
+                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 card.setStyleSheet(
                     "QFrame#ContinueCard { background: #141724; border: 1px solid #262a40; border-radius: 11px; }"
                     f"QFrame#ContinueCard:hover {{ border-color: {self.accent}; }}"
@@ -1752,10 +1737,17 @@ if HAS_PYSIDE6:
                 meta_col = QVBoxLayout()
                 meta_col.setContentsMargins(0, 0, 0, 0)
                 meta_col.setSpacing(2)
-                t_lbl = QLabel(g.get("name", "Game"))
+                full_t = g.get("name", "Game")
+                t_lbl = QLabel(full_t)
+                t_lbl.setMinimumWidth(0)
+                t_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                t_lbl.setToolTip(full_t)
                 t_lbl.setStyleSheet("color: #ffffff; font-size: 12.5px; font-weight: 700; background: transparent; border: none;")
                 lp_txt = fmt_last_played(g.get("last_played"))
-                sub_lbl = QLabel(f"Last played: {lp_txt}" if g.get("last_played") else "Ready to play")
+                full_s = f"Last played: {lp_txt}" if g.get("last_played") else "Ready to play"
+                sub_lbl = QLabel(full_s)
+                sub_lbl.setMinimumWidth(0)
+                sub_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 sub_lbl.setStyleSheet("color: #8b8ca6; font-size: 10.5px; background: transparent; border: none;")
 
                 b_play = QPushButton("▶ PLAY")
@@ -1770,8 +1762,10 @@ if HAS_PYSIDE6:
                 meta_col.addWidget(b_play)
                 cl.addLayout(meta_col, 1)
                 self._cards_row.addWidget(card, 1)
+                self._card_entries.append((card, t_lbl, full_t, sub_lbl, full_s))
 
             self._sync_labels()
+            self.update_responsive_layout()
 
         def _sync_labels(self):
             for gid, btn in self._card_play_btns.items():
@@ -2253,7 +2247,7 @@ if HAS_PYSIDE6:
 
             w, h = float(self.width()), float(self.height())
             ht = ease_out_cubic(self._hover_t)
-            inset = 6.0 - 3.2 * ht
+            inset = 3.0 - 2.2 * ht
             rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
             ckey = (w, h, round(inset, 2))
             if self._clip_cache_key != ckey or self._clip_cache_path is None:

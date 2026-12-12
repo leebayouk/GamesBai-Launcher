@@ -700,6 +700,10 @@ if HAS_PYSIDE6:
             if et == QEvent.Type.WindowStateChange:
                 self._clear_resize_cursor()
                 self._update_shell_rounding()
+                if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "update_responsive_layout"):
+                    QTimer.singleShot(0, self.hero_widget.update_responsive_layout)
+                if self._virtual_grid is not None:
+                    QTimer.singleShot(0, self._virtual_grid.sync_viewport)
                 self._sync_power_state()
             elif et == QEvent.Type.ActivationChange:
                 self._clear_resize_cursor()
@@ -733,6 +737,10 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sb_nav_body.rect())
                 self._sync_sidebar_rail(animate=False)
+            if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "update_responsive_layout"):
+                self.hero_widget.update_responsive_layout()
+            if self._virtual_grid is not None:
+                self._virtual_grid.sync_viewport()
             self._sync_topbar_responsive()
             self._schedule_window_state_save()
 
@@ -1510,33 +1518,38 @@ if HAS_PYSIDE6:
 
             self.hero_widget = ContinuePlayingStrip()
             self.hero_widget.launch_requested.connect(self.launch_game)
-            self.hero_widget.clean_ram_requested.connect(lambda: self._run_standby_ram_cleaner_async(manual=True))
-            self.hero_widget.surprise_requested.connect(self.surprise_me)
             self.content_lay.addWidget(self.hero_widget)
 
-            # Library section header + one-click Store Filter Pills (matching preview design)
+            # Library section header + crisp icon Store Filter Pills (aligned flush with Continue Playing & grid)
             self.store_bar = QWidget()
             self.store_bar.setStyleSheet("background: transparent;")
             sb_row = QHBoxLayout(self.store_bar)
-            sb_row.setContentsMargins(0, 2, 0, 0)
-            sb_row.setSpacing(6)
+            sb_row.setContentsMargins(3, 2, 3, 0)
+            sb_row.setSpacing(7)
             self.grid_hdr_lbl = QLabel("ALL GAMES (0)")
             self.grid_hdr_lbl.setStyleSheet("color: #f3f4f6; font-size: 13px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
             sb_row.addWidget(self.grid_hdr_lbl)
             sb_row.addStretch()
             self._store_pill_btns = {}
-            for skey, slbl in (
-                ("all", "All"),
-                ("steam", "Steam"),
-                ("epic", "Epic"),
-                ("gog", "GOG"),
-                ("riot", "Riot"),
-                ("xbox", "Xbox"),
-                ("local", "Local"),
-            ):
-                pb = QPushButton(slbl)
+            self._store_pill_meta = {
+                "all": ("grid", "All Games", "#ffffff"),
+                "steam": ("store_steam", "Steam", "#60a5fa"),
+                "epic": ("store_epic", "Epic Games", "#e2e8f0"),
+                "gog": ("store_gog", "GOG", "#c084fc"),
+                "riot": ("store_riot", "Riot Games", "#f87171"),
+                "xbox": ("store_xbox", "Xbox", "#4ade80"),
+                "local": ("store_local", "Local / PC", "#cbd5e1"),
+            }
+            for skey in ("all", "steam", "epic", "gog", "riot", "xbox", "local"):
+                _ic_name, _tip, _tint = self._store_pill_meta[skey]
+                pb = QPushButton(" All" if skey == "all" else "")
                 pb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                pb.setFixedHeight(28)
+                pb.setToolTip(_tip)
+                if skey == "all":
+                    pb.setFixedHeight(30)
+                else:
+                    pb.setFixedSize(34, 30)
+                pb.setIconSize(QSize(15, 15))
                 pb.setCursor(Qt.CursorShape.PointingHandCursor)
                 pb.clicked.connect(lambda _, sk=skey: self.set_store_filter(sk))
                 sb_row.addWidget(pb)
@@ -1895,14 +1908,17 @@ if HAS_PYSIDE6:
             t = self._cur_theme()
             for skey, pb in self._store_pill_btns.items():
                 active = (self.store_filter == skey)
+                ic_name, _tip, tint = self._store_pill_meta[skey]
+                pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, 15))
+                pad = "0 12px" if skey == "all" else "0"
                 if active:
                     pb.setStyleSheet(
-                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 14px; padding: 0 12px; font-size: 11.5px; font-weight: 800; }}"
+                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 800; }}"
                     )
                 else:
                     pb.setStyleSheet(
-                        "QPushButton { background: #161826; color: #b4b6cc; border: 1px solid #262940; border-radius: 14px; padding: 0 11px; font-size: 11.5px; font-weight: 600; }"
-                        "QPushButton:hover { background: #22253a; color: #ffffff; }"
+                        f"QPushButton {{ background: #161826; color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
+                        f"QPushButton:hover {{ background: #22253a; border-color: {t['accent']}; color: #ffffff; }}"
                     )
 
         def set_store_filter(self, sf: str):
