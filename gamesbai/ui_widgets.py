@@ -329,6 +329,37 @@ if HAS_PYSIDE6:
         _TILE_ICON_CACHE[cache_key] = pair
         return pair
 
+    _COVER_ART_CACHE = {}
+
+    def get_cached_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool = False):
+        """Load, center-crop-scale, and LRU-cache full-bleed cover art pixmaps for tiles and Continue Playing."""
+        if not cover_path or not os.path.isfile(cover_path):
+            return None
+        try:
+            mt = os.path.getmtime(cover_path)
+        except OSError:
+            return None
+        tw = max(48, int(target_w))
+        th = max(48, int(target_h))
+        ckey = (cover_path, mt, tw, th, bool(is_missing))
+        if ckey in _COVER_ART_CACHE:
+            val = _COVER_ART_CACHE.pop(ckey)
+            _COVER_ART_CACHE[ckey] = val
+            return val
+        pm = load_best_pixmap(cover_path)
+        if pm is None or pm.isNull():
+            return None
+        if is_missing:
+            pm = to_grayscale(pm)
+        scaled = pm.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        cx0 = max(0, (scaled.width() - tw) // 2)
+        cy0 = max(0, (scaled.height() - th) // 2)
+        cropped = scaled.copy(cx0, cy0, min(tw, scaled.width()), min(th, scaled.height()))
+        if len(_COVER_ART_CACHE) >= 96:
+            _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
+        _COVER_ART_CACHE[ckey] = cropped
+        return cropped
+
     class _SmoothFrameClock:
         """Single shared 60+ FPS (16ms) frame clock for all interactive UI transitions.
         Auto-starts when any widget animates and auto-stops the moment all animations settle.
@@ -1577,6 +1608,185 @@ if HAS_PYSIDE6:
                         p.drawText(QRectF(r_box.x(), r_box.y() - 2, r_box.width(), r_box.height()), Qt.AlignmentFlag.AlignCenter, symbol)
                     p.restore()
 
+    class ContinuePlayingStrip(QFrame):
+        """Compact zero-timer top strip: Continue Playing recent quick-launch cards + Quick Actions panel."""
+        launch_requested = Signal(str)
+        clean_ram_requested = Signal()
+        surprise_requested = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setObjectName("ContinuePlayingStrip")
+            self.games = []
+            self.running_ids = set()
+            self.accent = "#10b981"
+            self.btn_color = "#34d399"
+            self._card_play_btns = {}
+
+            outer = QHBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(14)
+
+            # Left: Continue Playing panel
+            self._left_box = QFrame()
+            self._left_box.setObjectName("ContinuePanel")
+            self._left_box.setStyleSheet(
+                "QFrame#ContinuePanel { background: rgba(18, 22, 34, 225); border: 1px solid #262940; border-radius: 14px; }"
+            )
+            l_lay = QVBoxLayout(self._left_box)
+            l_lay.setContentsMargins(16, 12, 16, 14)
+            l_lay.setSpacing(10)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(8)
+            h_lbl = QLabel("CONTINUE PLAYING")
+            h_lbl.setStyleSheet("color: #f3f4f6; font-size: 11.5px; font-weight: 800; letter-spacing: 0.9px; background: transparent; border: none;")
+            self._rec_pill = QLabel("Recent Activity")
+            self._rec_pill.setStyleSheet("background: #23273d; color: #9ca3af; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px;")
+            hdr.addWidget(h_lbl)
+            hdr.addWidget(self._rec_pill)
+            hdr.addStretch()
+            l_lay.addLayout(hdr)
+
+            self._cards_row = QHBoxLayout()
+            self._cards_row.setSpacing(10)
+            l_lay.addLayout(self._cards_row)
+            outer.addWidget(self._left_box, 1)
+
+            # Right: Compact Quick Actions / RAM Booster panel
+            self._right_box = QFrame()
+            self._right_box.setObjectName("QuickActionsPanel")
+            self._right_box.setFixedWidth(218)
+            self._right_box.setStyleSheet(
+                "QFrame#QuickActionsPanel { background: rgba(18, 22, 34, 225); border: 1px solid #262940; border-radius: 14px; }"
+            )
+            r_lay = QVBoxLayout(self._right_box)
+            r_lay.setContentsMargins(14, 12, 14, 12)
+            r_lay.setSpacing(8)
+
+            self._boost_lbl = QLabel("⚡  Quick Actions")
+            self._boost_lbl.setStyleSheet("color: #34d399; font-size: 11.5px; font-weight: 800; background: transparent; border: none;")
+            r_lay.addWidget(self._boost_lbl)
+
+            act_row = QHBoxLayout()
+            act_row.setSpacing(8)
+            q_ss = (
+                "QPushButton { background: #1e2235; color: #e5e7eb; border: 1px solid #2e334d; border-radius: 9px; "
+                "padding: 8px 6px; font-size: 11.5px; font-weight: 600; }"
+                "QPushButton:hover { background: #292e47; border-color: #454c73; color: #ffffff; }"
+            )
+            self._btn_ram = QPushButton("Clean RAM")
+            self._btn_ram.setFixedHeight(52)
+            self._btn_ram.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._btn_ram.setStyleSheet(q_ss)
+            self._btn_ram.clicked.connect(self.clean_ram_requested.emit)
+
+            self._btn_surp = QPushButton("Surprise Me")
+            self._btn_surp.setFixedHeight(52)
+            self._btn_surp.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._btn_surp.setStyleSheet(q_ss)
+            self._btn_surp.clicked.connect(self.surprise_requested.emit)
+
+            act_row.addWidget(self._btn_ram, 1)
+            act_row.addWidget(self._btn_surp, 1)
+            r_lay.addLayout(act_row)
+            r_lay.addStretch()
+            outer.addWidget(self._right_box)
+
+        def set_theme(self, accent: str, btn_color: str):
+            self.accent = accent
+            self.btn_color = btn_color
+            self._boost_lbl.setStyleSheet(f"color: {btn_color}; font-size: 11.5px; font-weight: 800; background: transparent; border: none;")
+            self._sync_labels()
+
+        def set_power_interval(self, ms: int):
+            pass  # Zero background timers (0% idle CPU)
+
+        def clear_caches(self):
+            pass
+
+        def _clear_cards(self):
+            self._card_play_btns.clear()
+            while self._cards_row.count():
+                it = self._cards_row.takeAt(0)
+                if it.widget() is not None:
+                    it.widget().hide()
+                    it.widget().deleteLater()
+
+        def set_games(self, games: list, running_ids: set):
+            self.games = list(games or ())[:4]
+            self.running_ids = set(running_ids or ())
+            self.setVisible(bool(self.games))
+            self._clear_cards()
+            if not self.games:
+                return
+
+            for g in self.games:
+                gid = g["id"]
+                card = QFrame()
+                card.setObjectName("ContinueCard")
+                card.setFixedHeight(74)
+                card.setStyleSheet(
+                    "QFrame#ContinueCard { background: #141724; border: 1px solid #262a40; border-radius: 11px; }"
+                    f"QFrame#ContinueCard:hover {{ border-color: {self.accent}; }}"
+                )
+                cl = QHBoxLayout(card)
+                cl.setContentsMargins(8, 8, 10, 8)
+                cl.setSpacing(10)
+
+                thumb = QLabel()
+                thumb.setFixedSize(44, 58)
+                thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                thumb.setStyleSheet("background: #0d0f18; border-radius: 7px; border: 1px solid rgba(255,255,255,24);")
+                cov_pm = get_cached_cover_pixmap(g.get("cover_path", ""), 44, 58, is_missing=False)
+                if cov_pm is not None and not cov_pm.isNull():
+                    thumb.setPixmap(cov_pm)
+                else:
+                    ic_pm, _ = get_cached_tile_icon(g.get("icon_path", ""), g.get("exe_path", ""), has_cover=False, is_missing=False)
+                    if ic_pm is not None and not ic_pm.isNull():
+                        thumb.setPixmap(ic_pm.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                    else:
+                        thumb.setPixmap(svg_pixmap("gamepad", self.btn_color, 24, 16))
+                cl.addWidget(thumb)
+
+                meta_col = QVBoxLayout()
+                meta_col.setContentsMargins(0, 0, 0, 0)
+                meta_col.setSpacing(2)
+                t_lbl = QLabel(g.get("name", "Game"))
+                t_lbl.setStyleSheet("color: #ffffff; font-size: 12.5px; font-weight: 700; background: transparent; border: none;")
+                lp_txt = fmt_last_played(g.get("last_played"))
+                sub_lbl = QLabel(f"Last played: {lp_txt}" if g.get("last_played") else "Ready to play")
+                sub_lbl.setStyleSheet("color: #8b8ca6; font-size: 10.5px; background: transparent; border: none;")
+
+                b_play = QPushButton("▶ PLAY")
+                b_play.setFixedSize(78, 22)
+                b_play.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_play.clicked.connect(lambda _, g_id=gid: self.launch_requested.emit(g_id))
+                self._card_play_btns[gid] = b_play
+
+                meta_col.addWidget(t_lbl)
+                meta_col.addWidget(sub_lbl)
+                meta_col.addSpacing(2)
+                meta_col.addWidget(b_play)
+                cl.addLayout(meta_col, 1)
+                self._cards_row.addWidget(card, 1)
+
+            self._sync_labels()
+
+        def _sync_labels(self):
+            for gid, btn in self._card_play_btns.items():
+                if gid in self.running_ids:
+                    btn.setText("● PLAYING")
+                    btn.setStyleSheet(
+                        "QPushButton { background: #166534; color: #bbf7d0; border: none; border-radius: 6px; font-size: 10px; font-weight: 800; }"
+                    )
+                else:
+                    btn.setText("▶ PLAY")
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background: {self.btn_color}; color: #0e0b16; border: none; border-radius: 6px; font-size: 10px; font-weight: 800; }}"
+                        f"QPushButton:hover {{ background: {self.accent}; color: #ffffff; }}"
+                    )
+
     class InlineTitleWidget(QWidget):
         renamed = Signal(str)
         edit_finished = Signal()
@@ -1728,13 +1938,17 @@ if HAS_PYSIDE6:
             self._card_grad_key = None
             self._card_grad_brush = None
 
+            self._cover_sig = (game.get("cover_path", ""), tw, th, bool(is_missing))
+            self.cover_pm = get_cached_cover_pixmap(self._cover_sig[0], tw, th, is_missing=self._cover_sig[3])
             self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
-            self.icon_large, _ = get_cached_tile_icon(
-                self._icon_sig[0],
-                self._icon_sig[1],
-                has_cover=False,
-                is_missing=self._icon_sig[2],
-            )
+            self.icon_large = None
+            if self.cover_pm is None:
+                self.icon_large, _ = get_cached_tile_icon(
+                    self._icon_sig[0],
+                    self._icon_sig[1],
+                    has_cover=False,
+                    is_missing=self._icon_sig[2],
+                )
             self._initials = "".join(word[0] for word in self.game["name"].split()[:2]).upper() or "G"
             if not hasattr(FullCoverTile, "_SHARED_FONT_INITIALS"):
                 FullCoverTile._SHARED_FONT_INITIALS = QFont("Segoe UI", 30, QFont.Weight.Bold)
@@ -1770,8 +1984,14 @@ if HAS_PYSIDE6:
             self.is_running = bool(is_running)
             self.is_missing = bool(is_missing)
             self.is_selected = bool(is_selected)
+            new_cov_sig = (game.get("cover_path", ""), self.width(), self.height(), self.is_missing)
+            if new_cov_sig != self._cover_sig:
+                self._cover_sig = new_cov_sig
+                self.cover_pm = get_cached_cover_pixmap(
+                    new_cov_sig[0], new_cov_sig[1], new_cov_sig[2], is_missing=new_cov_sig[3]
+                )
             new_ic_sig = (game.get("icon_path", ""), game.get("exe_path", ""), self.is_missing)
-            if new_ic_sig != self._icon_sig:
+            if self.cover_pm is None and (new_ic_sig != self._icon_sig or self.icon_large is None):
                 self._icon_sig = new_ic_sig
                 self.icon_large, _ = get_cached_tile_icon(
                     new_ic_sig[0], new_ic_sig[1], has_cover=False, is_missing=new_ic_sig[2]
@@ -1834,6 +2054,12 @@ if HAS_PYSIDE6:
             if self.width() == tw and self.height() == th:
                 return
             self.setFixedSize(tw, th)
+            new_cov_sig = (self.game.get("cover_path", ""), tw, th, self.is_missing)
+            if new_cov_sig != self._cover_sig:
+                self._cover_sig = new_cov_sig
+                self.cover_pm = get_cached_cover_pixmap(
+                    new_cov_sig[0], tw, th, is_missing=self.is_missing
+                )
             self._apply_responsive_chrome(tw)
 
         def _build_overlay_controls(self):
@@ -2056,7 +2282,9 @@ if HAS_PYSIDE6:
                 self._card_grad_brush = QBrush(grad)
             p.fillRect(rect, self._card_grad_brush)
 
-            if self.icon_large is not None:
+            if self.cover_pm is not None and not self.cover_pm.isNull():
+                p.drawPixmap(rect, self.cover_pm, QRectF(0.0, 0.0, float(self.cover_pm.width()), float(self.cover_pm.height())))
+            elif self.icon_large is not None:
                 ic_cx = rect.x() + rect.width() * 0.5
                 ic_cy = rect.y() + rect.height() * 0.37
                 ipw, iph = float(max(1, self.icon_large.width())), float(max(1, self.icon_large.height()))
@@ -2281,14 +2509,17 @@ if HAS_PYSIDE6:
             event.ignore()
 
     class RoundedThumb(QWidget):
-        """Compact rounded icon thumbnail for List View rows."""
-        def __init__(self, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, parent=None):
+        """Compact rounded cover/icon thumbnail for List View rows."""
+        def __init__(self, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, cover_path: str = "", parent=None):
             super().__init__(parent)
             self.setFixedSize(112, 54)
             self.title = title
             self.accent = accent
             self.is_missing = is_missing
-            self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
+            self.cov_pm = get_cached_cover_pixmap(cover_path, 112, 54, is_missing=is_missing) if cover_path else None
+            self.ic_pm = None
+            if self.cov_pm is None:
+                self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
             if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
                 RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
 
@@ -2310,7 +2541,9 @@ if HAS_PYSIDE6:
                 grad.setColorAt(0.0, c1)
                 grad.setColorAt(1.0, QColor("#141322"))
             p.fillRect(0, 0, w, h, QBrush(grad))
-            if self.ic_pm is not None:
+            if self.cov_pm is not None and not self.cov_pm.isNull():
+                p.drawPixmap(QRectF(0.0, 0.0, float(w), float(h)), self.cov_pm, QRectF(0.0, 0.0, float(self.cov_pm.width()), float(self.cov_pm.height())))
+            elif self.ic_pm is not None:
                 iw, ih = float(max(1, self.ic_pm.width())), float(max(1, self.ic_pm.height()))
                 sc_r = min(40.0 / iw, 40.0 / ih)
                 dw, dh = iw * sc_r, ih * sc_r

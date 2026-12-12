@@ -1039,7 +1039,7 @@ if HAS_PYSIDE6:
             cb_tile_aspect = ModernComboBox()
             for _ak in TILE_ASPECT_MODES:
                 cb_tile_aspect.addItem(TILE_ASPECT_LABELS[_ak], _ak)
-            cur_ta = s.get("tile_aspect", "landscape")
+            cur_ta = s.get("tile_aspect", "portrait")
             cb_tile_aspect.setCurrentIndex(TILE_ASPECT_MODES.index(cur_ta) if cur_ta in TILE_ASPECT_MODES else 0)
             cb_tile_aspect.setFixedSize(cb_w, 34)
             cb_tile_aspect.setStyleSheet(combo_ss)

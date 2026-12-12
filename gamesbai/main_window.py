@@ -90,10 +90,10 @@ from .core import (
     configure_valorant_record,
     default_data,
     detect_resize_edges,
-    download_image_bytes,
     download_update_installer,
     enrich_new_game_record,
     ensure_data_dirs,
+    fetch_online_cover_for_game,
     filter_and_sort_games,
     find_local_steam_cover,
     find_main_exe,
@@ -127,9 +127,8 @@ from .core import (
     save_data,
     scan_desktop_for_games,
     scan_folder_for_games,
-    select_featured_hero_games,
+    select_continue_playing_games,
     sgdb_fetch_and_save_game_art,
-    steam_header_url,
     switch_game_variant,
     unmerge_game_variants,
 )
@@ -145,7 +144,7 @@ if HAS_PYSIDE6:
         BrandLogo,
         DraggableTopBar,
         EmptyHeroCircle,
-        FeaturedHeroWidget,
+        ContinuePlayingStrip,
         VirtualizedTileGrid,
         FullCoverTile,
         GameInspectorDrawer,
@@ -195,6 +194,7 @@ if HAS_PYSIDE6:
         ToastOverlay,
         ToggleSwitch,
         _SMOOTH_CLOCK,
+        _COVER_ART_CACHE,
         _TILE_ICON_CACHE,
         _load_highres_exe_pixmap,
         app_brand_icon,
@@ -250,6 +250,7 @@ if HAS_PYSIDE6:
             self._importing_steam = False
 
             self.current_filter = "all"
+            self.store_filter = "all"
             self.current_view = "grid"
             self.running_sessions = {}
             self.selected_ids = set()
@@ -444,6 +445,7 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.clear()
             if hasattr(self, "hero_widget"):
                 self.hero_widget.clear_caches()
+            _COVER_ART_CACHE.clear()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
             try:
@@ -1506,9 +1508,40 @@ if HAS_PYSIDE6:
             self.content_lay.setContentsMargins(24, 20, 24, 24)
             self.content_lay.setSpacing(18)
 
-            self.hero_widget = FeaturedHeroWidget()
+            self.hero_widget = ContinuePlayingStrip()
             self.hero_widget.launch_requested.connect(self.launch_game)
+            self.hero_widget.clean_ram_requested.connect(lambda: self._run_standby_ram_cleaner_async(manual=True))
+            self.hero_widget.surprise_requested.connect(self.surprise_me)
             self.content_lay.addWidget(self.hero_widget)
+
+            # Library section header + one-click Store Filter Pills (matching preview design)
+            self.store_bar = QWidget()
+            self.store_bar.setStyleSheet("background: transparent;")
+            sb_row = QHBoxLayout(self.store_bar)
+            sb_row.setContentsMargins(0, 2, 0, 0)
+            sb_row.setSpacing(6)
+            self.grid_hdr_lbl = QLabel("ALL GAMES (0)")
+            self.grid_hdr_lbl.setStyleSheet("color: #f3f4f6; font-size: 13px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
+            sb_row.addWidget(self.grid_hdr_lbl)
+            sb_row.addStretch()
+            self._store_pill_btns = {}
+            for skey, slbl in (
+                ("all", "All"),
+                ("steam", "Steam"),
+                ("epic", "Epic"),
+                ("gog", "GOG"),
+                ("riot", "Riot"),
+                ("xbox", "Xbox"),
+                ("local", "Local"),
+            ):
+                pb = QPushButton(slbl)
+                pb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                pb.setFixedHeight(28)
+                pb.setCursor(Qt.CursorShape.PointingHandCursor)
+                pb.clicked.connect(lambda _, sk=skey: self.set_store_filter(sk))
+                sb_row.addWidget(pb)
+                self._store_pill_btns[skey] = pb
+            self.content_lay.addWidget(self.store_bar)
 
             self.library_container = QWidget()
             self.library_container.setStyleSheet("background: transparent;")
@@ -1726,6 +1759,7 @@ if HAS_PYSIDE6:
                     QComboBox QAbstractItemView { background: #171626; color: #e5e7eb; border: 1px solid #2c2a44; selection-background-color: #2c2848; outline: none; padding: 4px; }
                 """ + build_scrollbar_qss(t["accent"], t["btn"]))
             self._update_nav_styles()
+            self._update_store_pills()
             self._update_view_buttons()
             if rerender:
                 self.render_games()
@@ -1748,9 +1782,9 @@ if HAS_PYSIDE6:
             self.btn_list.setIcon(svg_icon("list", t["btn"] if self.current_view == "list" else "#b4b6cc", 16))
             self.btn_refresh.setStyleSheet(idle_ss)
             if hasattr(self, "btn_aspect"):
-                asp = self.data["settings"].get("tile_aspect", "landscape")
+                asp = self.data["settings"].get("tile_aspect", "portrait")
                 if asp not in TILE_ASPECT_MODES:
-                    asp = "landscape"
+                    asp = "portrait"
                 self.btn_aspect.setStyleSheet(idle_ss)
                 self.btn_aspect.setIcon(svg_icon(f"aspect_{asp}", t["btn"] if asp != "landscape" else "#b4b6cc", 16))
                 self.btn_aspect.setToolTip(f"Tile shape: {TILE_ASPECT_LABELS[asp]} (click to cycle)")
@@ -1855,6 +1889,31 @@ if HAS_PYSIDE6:
             if ins is not None:
                 ins.open_for_game(gid)
 
+        def _update_store_pills(self):
+            if not hasattr(self, "_store_pill_btns"):
+                return
+            t = self._cur_theme()
+            for skey, pb in self._store_pill_btns.items():
+                active = (self.store_filter == skey)
+                if active:
+                    pb.setStyleSheet(
+                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 14px; padding: 0 12px; font-size: 11.5px; font-weight: 800; }}"
+                    )
+                else:
+                    pb.setStyleSheet(
+                        "QPushButton { background: #161826; color: #b4b6cc; border: 1px solid #262940; border-radius: 14px; padding: 0 11px; font-size: 11.5px; font-weight: 600; }"
+                        "QPushButton:hover { background: #22253a; color: #ffffff; }"
+                    )
+
+        def set_store_filter(self, sf: str):
+            if self.store_filter == sf:
+                return
+            self.sfx.play("click")
+            self.store_filter = sf
+            self.clear_selection(rerender=False)
+            self._update_store_pills()
+            self.render_games()
+
         def set_filter(self, f: str):
             if self.current_filter != f:
                 self.sfx.play("nav")
@@ -1888,6 +1947,7 @@ if HAS_PYSIDE6:
 
         def _on_manual_refresh(self):
             _TILE_ICON_CACHE.clear()
+            _COVER_ART_CACHE.clear()
             try:
                 QPixmapCache.clear()
             except Exception:
@@ -2169,27 +2229,37 @@ if HAS_PYSIDE6:
                 has_hero = bool(g.get("hero_path") and os.path.isfile(g["hero_path"]))
                 appid = g.get("steam_appid")
 
-                # 1) Fast local Steam librarycache & Steam header fallback (batched save/render)
+                # 1) Fast local Steam librarycache (prefers 600x900 portrait box art)
                 if not has_cover and appid and gid not in self._fetching_covers:
                     local_art = find_local_steam_cover(appid, steam_dir=steam_dir)
                     if local_art:
                         g["cover_path"] = local_art
                         local_updated = True
                         has_cover = True
-                    elif not sgdb_key:
-                        self._fetching_covers.add(gid)
-                        self._submit_art_task(self._download_steam_cover, gid, str(appid))
-                        continue
 
-                # 2) SteamGridDB v2 auto-art for covers, wide hero banners & icons
+                # 2) SteamGridDB v2 auto-art (when user configured an API key)
                 if sgdb_key and (sgdb_auto or force_sgdb) and gid not in self._fetching_covers:
                     if force_sgdb or not has_cover or not has_hero:
                         self._fetching_covers.add(gid)
                         self._submit_art_task(self._fetch_sgdb_worker, dict(g), sgdb_key, force_sgdb)
+                        continue
+
+                # 3) Zero-API-key automatic online portrait cover fetcher (works for Steam, Epic, GOG, Riot, Xbox & Local)
+                if not has_cover and gid not in self._fetching_covers:
+                    self._fetching_covers.add(gid)
+                    self._submit_art_task(self._download_online_cover, dict(g), False)
 
             if local_updated:
                 save_data(self.data, self.reg_path)
                 self.render_games()
+
+        def auto_fetch_cover_for_game(self, gid: str):
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            self.set_status(f"Searching online cover for {game['name']}...")
+            self._fetching_covers.add(gid)
+            self._submit_art_task(self._download_online_cover, dict(game), True)
 
         def _fetch_sgdb_worker(self, game_snap: dict, api_key: str, force: bool):
             gid = game_snap["id"]
@@ -2220,38 +2290,26 @@ if HAS_PYSIDE6:
                     break
             if changed:
                 _TILE_ICON_CACHE.clear()
+                _COVER_ART_CACHE.clear()
                 if hasattr(self, "hero_widget"):
                     self.hero_widget.clear_caches()
                 self._art_dirty_save = True
                 self._art_render_timer.start(120)
                 self.notify(f"Updated SteamGridDB artwork for {gname}")
 
-        def _download_steam_cover(self, gid: str, appid: str):
-            for ext_try in (".jpg", ".png", ".webp"):
-                existing = COVERS_DIR / f"steam_{appid}{ext_try}"
-                if existing.exists() and existing.stat().st_size > 1000:
-                    self.cover_ready.emit(gid, str(existing))
-                    return
-            for url in (
-                steam_header_url(appid),
-                f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg",
-            ):
-                try:
-                    raw, ext = download_image_bytes(url, timeout=8)
-                    COVERS_DIR.mkdir(parents=True, exist_ok=True)
-                    dest = COVERS_DIR / f"steam_{appid}{ext}"
-                    dest.write_bytes(raw)
-                    self.cover_ready.emit(gid, str(dest))
-                    return
-                except Exception:
-                    continue
-            # Emit empty path so _fetching_covers is discarded safely on the main UI thread
-            self.cover_ready.emit(gid, "")
+        def _download_online_cover(self, game_snap: dict, force: bool = False):
+            gid = game_snap.get("id", "")
+            try:
+                saved = fetch_online_cover_for_game(game_snap, covers_dir=COVERS_DIR, force=force)
+            except Exception:
+                saved = ""
+            self.cover_ready.emit(gid, saved)
 
         def _on_cover_ready(self, gid: str, path: str):
             self._fetching_covers.discard(gid)
             if not path:
                 return
+            _COVER_ART_CACHE.clear()
             for g in self.data.get("games", []):
                 if g["id"] == gid:
                     g["cover_path"] = path
@@ -2268,6 +2326,7 @@ if HAS_PYSIDE6:
                 if g["id"] == gid:
                     g[key] = saved_path
                     _TILE_ICON_CACHE.clear()
+                    _COVER_ART_CACHE.clear()
                     if hasattr(self, "hero_widget"):
                         self.hero_widget.clear_caches()
                     save_data(self.data, self.reg_path)
@@ -2351,7 +2410,7 @@ if HAS_PYSIDE6:
                 return False
             sort_idx = self.sort_combo.currentIndex()
             filtered = filter_and_sort_games(
-                all_games, self.current_filter, self.search_input.text(), sort_idx
+                all_games, self.current_filter, self.search_input.text(), sort_idx, store_filter=self.store_filter
             )
             new_order = [g["id"] for g in filtered]
             if new_order != self._visible_order_ids:
@@ -2398,8 +2457,8 @@ if HAS_PYSIDE6:
             cached_steam_libs = get_steam_libraries() if needs_steam_libs else []
             missing_map = {g["id"]: is_game_missing(g, steam_libs=cached_steam_libs) for g in all_games}
 
-            hero_games = select_featured_hero_games(all_games, max_count=5, missing_map=missing_map)
-            self.hero_widget.set_games(hero_games, set(self.running_sessions.keys()))
+            cont_games = select_continue_playing_games(all_games, max_count=4, missing_map=missing_map)
+            self.hero_widget.set_games(cont_games, set(self.running_sessions.keys()))
 
             saved_scroll_y = self.scroll.verticalScrollBar().value() if hasattr(self, "scroll") else 0
             self.library_container.setUpdatesEnabled(False)
@@ -2421,15 +2480,28 @@ if HAS_PYSIDE6:
 
             if not all_games:
                 self.hero_widget.hide()
+                if hasattr(self, "store_bar"):
+                    self.store_bar.hide()
                 self._render_empty_state(t)
                 return
 
+            if hasattr(self, "store_bar"):
+                self.store_bar.show()
             sort_idx = self.sort_combo.currentIndex()
             is_custom_sort = (sort_idx == 5)
             filtered = filter_and_sort_games(
-                all_games, self.current_filter, self.search_input.text(), sort_idx
+                all_games, self.current_filter, self.search_input.text(), sort_idx, store_filter=self.store_filter
             )
             self._visible_order_ids = [g["id"] for g in filtered]
+            if hasattr(self, "grid_hdr_lbl"):
+                hdr_names = {
+                    "all": "ALL GAMES",
+                    "favorites": "FAVORITES",
+                    "recent": "RECENTLY PLAYED",
+                    "forgotten": "FORGOTTEN",
+                    "hidden": "HIDDEN",
+                }
+                self.grid_hdr_lbl.setText(f"{hdr_names.get(self.current_filter, 'ALL GAMES')} ({len(filtered)})")
             self._update_batch_bar()
 
             if not filtered:
@@ -2609,7 +2681,8 @@ if HAS_PYSIDE6:
 
             thumb = RoundedThumb(
                 g.get("icon_path", ""), g.get("exe_path", ""),
-                g["name"], custom_col or t["accent"], missing
+                g["name"], custom_col or t["accent"], missing,
+                cover_path=g.get("cover_path", ""),
             )
             lay.addWidget(thumb)
 
@@ -2830,6 +2903,10 @@ if HAS_PYSIDE6:
             a_cov = QAction("Change cover...", self)
             a_cov.triggered.connect(lambda: self.change_local_artwork(gid, "cover"))
             menu.addAction(a_cov)
+
+            a_auto_cov = QAction("Auto-fetch cover online", self)
+            a_auto_cov.triggered.connect(lambda: self.auto_fetch_cover_for_game(gid))
+            menu.addAction(a_auto_cov)
 
             a_web = QAction("Download cover / icon from web...", self)
             a_web.triggered.connect(lambda: self.download_artwork_dialog(gid))
@@ -3884,6 +3961,7 @@ if HAS_PYSIDE6:
                 except Exception:
                     dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
+            _COVER_ART_CACHE.clear()
             if hasattr(self, "hero_widget"):
                 self.hero_widget.clear_caches()
             key = "icon_path" if kind == "icon" else "cover_path"

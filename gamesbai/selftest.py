@@ -1,4 +1,4 @@
-"""Automated 100-group self-test suite for GamesBai Launcher."""
+"""Automated 103-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -100,6 +100,7 @@ from .core import (
     exp_damp,
     extract_best_ico_frame,
     extract_dominant_hex_from_rgb_samples,
+    fetch_online_cover_for_game,
     filter_and_sort_games,
     find_duplicate_game_groups,
     find_main_exe,
@@ -145,10 +146,13 @@ from .core import (
     scan_desktop_for_games,
     scan_folder_for_games,
     scan_maintenance_targets,
+    search_online_steam_appid,
+    select_continue_playing_games,
     select_featured_hero_games,
     sgdb_fetch_and_save_game_art,
     should_supersede_toast,
     spring_step,
+    steam_portrait_cover_url,
     switch_game_variant,
     synthesize_wav_bytes,
     unmerge_game_variants,
@@ -160,7 +164,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.0.0 GamesBai Launcher test suite (100 groups)...")
+    print("Running v7.1.0 GamesBai Launcher test suite (103 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -740,7 +744,7 @@ def run_self_tests() -> int:
         pw80, ph80 = compute_tile_dimensions(80, "portrait")
         assert pw80 < ph80 and pw80 == 147 and ph80 == 214
         bad_asp = normalize_data_schema({"settings": {"tile_aspect": "ultrawide"}})
-        assert bad_asp["settings"]["tile_aspect"] == "landscape"
+        assert bad_asp["settings"]["tile_aspect"] == "portrait"
 
         # 33. Auto-Close Storefront Clients parser (allows steam.exe while still blocking OS system processes)
         sf_list = parse_storefront_list("steam, EpicGamesLauncher.exe, explorer.exe, csrss.exe, GamesBaiLauncher.exe, steam.exe")
@@ -1503,7 +1507,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.0.0"
+        assert APP_VERSION == "7.1.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1558,7 +1562,7 @@ def run_self_tests() -> int:
         # 88. All _SMOOTH_CLOCK animated widgets clean up on destroyed + FullCoverTile icon refresh + Inspector sync
         _ui_txt = (_pkg_dir / "ui_widgets.py").read_text(encoding="utf-8")
         assert _ui_txt.count("self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))") >= 7
-        assert "if new_ic_sig != self._icon_sig:" in _ui_txt
+        assert "if new_cov_sig != self._cover_sig:" in _ui_txt
         assert "if self._is_inspector_open() and self.inspector._gid == gid:" in _src_prod
 
         # 89. Dead code & no-op bloat audit across all production modules
@@ -1832,11 +1836,73 @@ def run_self_tests() -> int:
         assert lp_xb["action"] == "uri" and lp_xb["uri"] == "shell:AppsFolder\\Microsoft.624F8B84B80_8wekyb3d8bbwe!AppForza" and lp_xb["watch_exe"] == "ForzaHorizon5.exe"
         assert "show_store_import_dialog" in _dlg_methods
 
+        # 101. Zero-API-key automatic online portrait cover fetcher (Steam + non-Steam store search + fallback)
+        assert steam_portrait_cover_url("1091500").endswith("/1091500/library_600x900_2x.jpg")
+        cov_jpg = b"\xff\xd8\xff\xe0" + (b"C" * 1500)
+
+        class _MockOnlineCover(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path.startswith("/storesearch"):
+                    body = json.dumps({
+                        "items": [
+                            {"id": 1145360, "name": "Hades"},
+                            {"id": 1145350, "name": "Hades II"},
+                        ]
+                    }).encode("utf-8")
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.endswith("/library_600x900_2x.jpg"):
+                    self.send_response(200); self.end_headers(); self.wfile.write(cov_jpg)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockOnlineCover) as srv_cov:
+            port_cov = srv_cov.server_address[1]
+            t_cov = threading.Thread(target=srv_cov.serve_forever, daemon=True)
+            t_cov.start()
+            try:
+                mock_search_url = f"http://127.0.0.1:{port_cov}/storesearch"
+                mock_cdn = (f"http://127.0.0.1:{port_cov}/apps/1145360",)
+                found_aid = search_online_steam_appid("Hades", search_base_url=mock_search_url)
+                assert found_aid == "1145360"
+                non_steam_g = make_game_record("Hades", str(loc_gfx_exe), "epic", install_dir=str(loc_gfx_dir))
+                saved_cov = fetch_online_cover_for_game(
+                    non_steam_g,
+                    covers_dir=tmp_dir / "auto_covers",
+                    search_base_url=mock_search_url,
+                    cdn_bases=mock_cdn,
+                )
+                assert saved_cov and os.path.isfile(saved_cov) and Path(saved_cov).read_bytes().startswith(b"\xff\xd8\xff")
+            finally:
+                srv_cov.shutdown()
+
+        # 102. Continue Playing strip selector & Store Filter Pills filtering
+        cp_g1 = make_game_record("Recent One", str(loc_gfx_exe), "steam", steam_appid="570"); cp_g1["last_played"] = int(now_t - 30)
+        cp_g2 = make_game_record("Epic Title", str(loc_gfx_exe), "epic"); cp_g2["last_played"] = int(now_t - 600)
+        cp_g3 = make_game_record("GOG Title", str(loc_gfx_exe), "gog"); cp_g3["last_played"] = int(now_t - 3600)
+        cp_g4 = make_game_record("Local Indie", str(loc_gfx_exe), "local")
+        cp_pool = [cp_g4, cp_g3, cp_g2, cp_g1]
+        cp_top = select_continue_playing_games(cp_pool, max_count=3)
+        assert [x["name"] for x in cp_top] == ["Recent One", "Epic Title", "GOG Title"]
+        assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="epic")] == ["Epic Title"]
+        assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="gog")] == ["GOG Title"]
+        assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="local")] == ["Local Indie"]
+        assert len(filter_and_sort_games(cp_pool, "all", "", 1, store_filter="all")) == 4
+
+        # 103. Full-bleed portrait cover tiles, ContinuePlayingStrip & Store Filter Pills UI wiring
+        assert default_data()["settings"]["tile_aspect"] == "portrait"
+        assert "class ContinuePlayingStrip(QFrame):" in _ui_txt
+        assert "def get_cached_cover_pixmap(" in _ui_txt
+        assert "if self.cover_pm is not None and not self.cover_pm.isNull():" in _ui_txt
+        assert "self.hero_widget = ContinuePlayingStrip()" in _mw_txt
+        assert "self.set_store_filter(" in _mw_txt
+        assert "def auto_fetch_cover_for_game(self, gid: str):" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 100 v7.0.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 103 v7.1.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

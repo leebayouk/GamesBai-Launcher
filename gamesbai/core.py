@@ -403,6 +403,13 @@ def steam_header_url(appid) -> str:
     return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{sid}/header.jpg"
 
 
+def steam_portrait_cover_url(appid) -> str:
+    sid = str(appid).strip() if appid is not None else ""
+    if not sid:
+        return ""
+    return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{sid}/library_600x900_2x.jpg"
+
+
 def pretty_name_from_exe(exe_path: str) -> str:
     stem = Path(exe_path).stem
     cleaned = re.sub(r"[_\-]+", " ", stem).strip()
@@ -429,7 +436,7 @@ def default_data() -> dict:
             "adaptive_glow": False,
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
             "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
-            "tile_aspect": "landscape",  # "landscape", "portrait" (2:3 box art), "square"
+            "tile_aspect": "portrait",   # "portrait" (2:3 box art), "landscape", "square"
             "ui_font": "Segoe UI",
             "tile_font": "Default",
             "sound_muted": False,
@@ -578,8 +585,8 @@ def normalize_data_schema(raw: dict) -> dict:
         or data["settings"].get("win11_backdrop", "off") not in BACKDROP_MODES
     ):
         data["settings"]["win11_backdrop"] = "off"
-    if data["settings"].get("tile_aspect", "landscape") not in TILE_ASPECT_MODES:
-        data["settings"]["tile_aspect"] = "landscape"
+    if data["settings"].get("tile_aspect", "portrait") not in TILE_ASPECT_MODES:
+        data["settings"]["tile_aspect"] = "portrait"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
     if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
@@ -1018,6 +1025,26 @@ def select_featured_hero_games(games: list, max_count: int = 5, missing_map: dic
     return chosen[:max_count]
 
 
+def select_continue_playing_games(games: list, max_count: int = 4, missing_map: dict = None) -> list:
+    """Return the most recently played playable games for the compact Continue Playing strip."""
+    if missing_map is not None:
+        pool = [g for g in games if not g.get("hidden") and not missing_map.get(g.get("id"), False)]
+    else:
+        pool = [g for g in games if not g.get("hidden") and not is_game_missing(g)]
+    if not pool:
+        return []
+    pool.sort(
+        key=lambda g: (
+            1 if g.get("last_played") else 0,
+            int(g.get("last_played") or 0),
+            int(g.get("playtime_sec", 0)),
+            1 if g.get("favorite") else 0,
+        ),
+        reverse=True,
+    )
+    return pool[:max(1, int(max_count))]
+
+
 def reorder_games_custom(games: list, source_gid: str, target_gid: str) -> bool:
     if not source_gid or not target_gid or source_gid == target_gid:
         return False
@@ -1379,9 +1406,17 @@ def fmt_last_played(ts) -> str:
     return f"{delta}d ago"
 
 
-def filter_and_sort_games(games: list, current_filter: str, query: str, sort_idx: int, now_ts: float = None) -> list:
+def filter_and_sort_games(
+    games: list,
+    current_filter: str,
+    query: str,
+    sort_idx: int,
+    now_ts: float = None,
+    store_filter: str = "all",
+) -> list:
     pool = [g for g in games if g.get("hidden")] if current_filter == "hidden" else [g for g in games if not g.get("hidden")]
     q = (query or "").strip().lower()
+    sf = (store_filter or "all").strip().lower()
     result = []
     for g in pool:
         if current_filter == "favorites" and not g.get("favorite"):
@@ -1390,6 +1425,13 @@ def filter_and_sort_games(games: list, current_filter: str, query: str, sort_idx
             continue
         if current_filter == "forgotten" and not is_game_forgotten(g, now_ts=now_ts):
             continue
+        if sf and sf != "all":
+            g_src = (g.get("source") or "local").strip().lower()
+            if sf == "local":
+                if g_src not in ("local", "folder", "desktop"):
+                    continue
+            elif g_src != sf:
+                continue
         if q and q not in g["name"].lower():
             continue
         result.append(g)
@@ -3619,6 +3661,10 @@ def find_local_steam_cover(appid: str, steam_dir: Path = None) -> str:
         return ""
     cache = sdir / "appcache" / "librarycache"
     for p in (
+        cache / f"{appid}_library_600x900.jpg",
+        cache / str(appid) / "library_600x900.jpg",
+        cache / f"{appid}_library_600x900_2x.jpg",
+        cache / str(appid) / "library_600x900_2x.jpg",
         cache / f"{appid}_header.jpg",
         cache / str(appid) / "header.jpg",
         cache / f"{appid}_library_hero.jpg",
@@ -3626,6 +3672,120 @@ def find_local_steam_cover(appid: str, steam_dir: Path = None) -> str:
     ):
         if p.exists():
             return str(p)
+    return ""
+
+
+def search_online_steam_appid(
+    game_name: str,
+    search_base_url: str = "https://store.steampowered.com/api/storesearch/",
+    timeout: int = 8,
+):
+    """Zero-API-key online lookup using Steam's public Store Search API to find official cover art for any game."""
+    clean = re.sub(r"[™®©]", "", (game_name or "")).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    if len(clean) < 2:
+        return None
+    q = urllib.parse.quote(clean)
+    sep = "&" if "?" in search_base_url else "?"
+    url = f"{search_base_url}{sep}term={q}&l=english&cc=US"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{APP_VERSION}",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not items:
+        return None
+    target_norm = normalize_title_for_merge(clean)
+    best_id = None
+    best_score = -1
+    for item in items[:8]:
+        aid = item.get("id")
+        iname = str(item.get("name") or "").strip()
+        if not aid or not iname:
+            continue
+        inorm = normalize_title_for_merge(iname)
+        score = 0
+        if inorm == target_norm:
+            score = 100
+        elif target_norm and (inorm.startswith(target_norm) or target_norm.startswith(inorm)):
+            score = 75
+        else:
+            t_words = set(target_norm.split())
+            i_words = set(inorm.split())
+            overlap = len(t_words & i_words)
+            if overlap > 0:
+                score = int(50 * overlap / max(1, len(t_words | i_words)))
+        if score > best_score:
+            best_score = score
+            best_id = str(aid)
+    return best_id if best_score >= 30 else None
+
+
+def fetch_online_cover_for_game(
+    game: dict,
+    covers_dir: Path = COVERS_DIR,
+    steam_dir: Path = None,
+    search_base_url: str = "https://store.steampowered.com/api/storesearch/",
+    cdn_bases: tuple = None,
+    timeout: int = 8,
+    force: bool = False,
+) -> str:
+    """Automatically fetch a portrait box-art cover online for any game (Steam or non-Steam) with zero API keys."""
+    if not isinstance(game, dict):
+        return ""
+    gid = game.get("id", "")
+    appid = str(game.get("steam_appid") or "").strip()
+
+    # 1) Fast local Steam cache for Steam games (when not forcing online re-fetch)
+    if appid and not force:
+        local_art = find_local_steam_cover(appid, steam_dir=steam_dir)
+        if local_art:
+            return local_art
+
+    # 2) Reuse cached downloaded portrait cover if present
+    cdir = Path(covers_dir)
+    if appid and not force:
+        for ext_try in (".jpg", ".png", ".webp"):
+            ex_p = cdir / f"cover_steam_{appid}{ext_try}"
+            if ex_p.is_file() and ex_p.stat().st_size > 1000:
+                return str(ex_p)
+
+    # 3) For non-Steam games, resolve matching Steam Store AppID by title (zero API key)
+    if not appid:
+        appid = search_online_steam_appid(game.get("name", ""), search_base_url=search_base_url, timeout=timeout) or ""
+    if not appid:
+        return ""
+
+    # 4) Download portrait 600x900 2x box art first, then standard 600x900, then wide header fallback
+    bases = cdn_bases if cdn_bases is not None else (
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}",
+        f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}",
+    )
+    urls = []
+    for b in bases:
+        b_clean = b.rstrip("/")
+        urls.append(f"{b_clean}/library_600x900_2x.jpg")
+        urls.append(f"{b_clean}/library_600x900.jpg")
+        urls.append(f"{b_clean}/header.jpg")
+
+    for url in urls:
+        try:
+            raw, ext = download_image_bytes(url, timeout=timeout)
+            cdir.mkdir(parents=True, exist_ok=True)
+            fname = f"cover_steam_{appid}{ext}" if game.get("steam_appid") else f"cover_auto_{gid}{ext}"
+            dest = cdir / fname
+            dest.write_bytes(raw)
+            return str(dest)
+        except Exception:
+            continue
     return ""
 
 
