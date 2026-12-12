@@ -1,4 +1,4 @@
-"""Automated 105-group self-test suite for GamesBai Launcher."""
+"""Automated 106-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -90,6 +90,7 @@ from .core import (
     compute_file_sha256,
     compute_play_stats,
     compute_tile_dimensions,
+    compute_window_popup_frame,
     compute_virtual_grid_layout,
     configure_valorant_record,
     default_data,
@@ -148,8 +149,6 @@ from .core import (
     scan_folder_for_games,
     scan_maintenance_targets,
     search_online_steam_appid,
-    select_continue_playing_games,
-    select_featured_hero_games,
     sgdb_fetch_and_save_game_art,
     should_supersede_toast,
     spring_step,
@@ -165,7 +164,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.1.1 GamesBai Launcher test suite (105 groups)...")
+    print("Running v7.1.3 GamesBai Launcher test suite (106 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -192,7 +191,7 @@ def run_self_tests() -> int:
         assert add_game_if_unique(d, r2) is True
         assert add_game_if_unique(d, s1) is True
 
-        # 2. Custom reorder + Forgotten filter + Featured Hero
+        # 2. Custom reorder + Forgotten filter
         assert reorder_games_custom(d["games"], s1["id"], r1["id"]) is True
         now = 1_750_000_000
         r1["last_played"] = now - (5 * 86400)
@@ -200,7 +199,6 @@ def run_self_tests() -> int:
         s1["last_played"] = None
         assert {g["id"] for g in filter_and_sort_games(d["games"], "forgotten", "", 1, now_ts=now)} == {r2["id"], s1["id"]}
         r1["playtime_sec"] = 9000
-        assert select_featured_hero_games(d["games"], 5)[0]["id"] == r1["id"]
 
         # 3. 30-day history, streak, and 8 achievements
         base_day = datetime.date(2026, 12, 4)
@@ -1449,7 +1447,7 @@ def run_self_tests() -> int:
             "repaint", "mapFromGlobal", "mapToGlobal", "mapFrom", "mapTo", "winId", "windowHandle",
             "minimumWidth", "minimumHeight", "screen", "window", "destroyed", "deleteLater",
             "installEventFilter", "removeEventFilter", "setFocus", "hasFocus", "focusWidget",
-            "grab", "setUpdatesEnabled", "setFont", "font", "palette", "setPalette", "style",
+            "grab", "setUpdatesEnabled", "setFont", "font", "palette", "setPalette", "style", "setWindowOpacity",
         }
         _bad_mw_attrs = []
         for _c in _mw_classes:
@@ -1508,7 +1506,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.1.1"
+        assert APP_VERSION == "7.1.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1562,7 +1560,7 @@ def run_self_tests() -> int:
 
         # 88. All _SMOOTH_CLOCK animated widgets clean up on destroyed + FullCoverTile icon refresh + Inspector sync
         _ui_txt = (_pkg_dir / "ui_widgets.py").read_text(encoding="utf-8")
-        assert _ui_txt.count("self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))") >= 7
+        assert _ui_txt.count("self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))") >= 6
         assert "if new_cov_sig != self._cover_sig:" in _ui_txt
         assert "if self._is_inspector_open() and self.inspector._gid == gid:" in _src_prod
 
@@ -1877,25 +1875,21 @@ def run_self_tests() -> int:
             finally:
                 srv_cov.shutdown()
 
-        # 102. Continue Playing strip selector & Store Filter Pills filtering
+        # 102. Store Filter Pills filtering across Steam, Epic, GOG, Local & All
         cp_g1 = make_game_record("Recent One", str(loc_gfx_exe), "steam", steam_appid="570"); cp_g1["last_played"] = int(now_t - 30)
         cp_g2 = make_game_record("Epic Title", str(loc_gfx_exe), "epic"); cp_g2["last_played"] = int(now_t - 600)
         cp_g3 = make_game_record("GOG Title", str(loc_gfx_exe), "gog"); cp_g3["last_played"] = int(now_t - 3600)
         cp_g4 = make_game_record("Local Indie", str(loc_gfx_exe), "local")
         cp_pool = [cp_g4, cp_g3, cp_g2, cp_g1]
-        cp_top = select_continue_playing_games(cp_pool, max_count=3)
-        assert [x["name"] for x in cp_top] == ["Recent One", "Epic Title", "GOG Title"]
         assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="epic")] == ["Epic Title"]
         assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="gog")] == ["GOG Title"]
         assert [x["name"] for x in filter_and_sort_games(cp_pool, "all", "", 1, store_filter="local")] == ["Local Indie"]
         assert len(filter_and_sort_games(cp_pool, "all", "", 1, store_filter="all")) == 4
 
-        # 103. Full-bleed portrait cover tiles, ContinuePlayingStrip & Store Filter Pills UI wiring
+        # 103. Full-bleed portrait cover tiles, icon-only Store Filter Pills & online cover fetch wiring
         assert default_data()["settings"]["tile_aspect"] == "portrait"
-        assert "class ContinuePlayingStrip(QFrame):" in _ui_txt
         assert "def get_cached_cover_pixmap(" in _ui_txt
         assert "if self.cover_pm is not None and not self.cover_pm.isNull():" in _ui_txt
-        assert "self.hero_widget = ContinuePlayingStrip()" in _mw_txt
         assert "self.set_store_filter(" in _mw_txt
         assert "def auto_fetch_cover_for_game(self, gid: str):" in _mw_txt
 
@@ -1907,14 +1901,31 @@ def run_self_tests() -> int:
         vg_short = compute_virtual_grid_layout(3, 1000, 700, 0, 147, 214, h_spacing=14, v_spacing=14)
         assert vg_short["x_offset"] == 0.0 and vg_short["h_gap"] == 14.0
 
-        # 105. Quick Actions removal, icon-only storefront filter pills & responsive Continue Playing strip
-        assert "QuickActionsPanel" not in _ui_txt
-        assert "clean_ram_requested" not in _ui_txt and "surprise_requested" not in _ui_txt
-        assert "def update_responsive_layout(self):" in _ui_txt
+        # 105. Complete removal of Continue Playing & Featured Hero bars + snappy feel optimizations
+        for _removed_bar in ("ContinuePlayingStrip", "FeaturedHeroWidget", "select_continue_playing_games", "select_featured_hero_games", "hero_widget", "QuickActionsPanel"):
+            assert _removed_bar not in _src_prod, f"Removed bar symbol still present: {_removed_bar}"
+        assert "(self._velocity * impulse < 0.0)" in _ui_txt
+        assert "self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)" in _ui_txt
+        assert "self._search_timer.start(50)" in _mw_txt
         for _sk in ("store_steam", "store_epic", "store_gog", "store_riot", "store_xbox", "store_local"):
             assert _sk in SVG_ICONS, f"Missing storefront SVG icon: {_sk}"
         assert "self._store_pill_meta = {" in _mw_txt
-        assert "pb.setFixedSize(34, 30)" in _mw_txt
+        assert "pb.setFixedSize(38, 30)" in _mw_txt
+
+        # 106. Redesigned bold storefront icons & 60 FPS smooth post-game launcher pop-up animation
+        for _sk_bold in ("store_steam", "store_epic", "store_riot", "store_xbox", "store_local"):
+            assert 'fill="{c}"' in SVG_ICONS[_sk_bold], f"Expected filled silhouette for {_sk_bold}"
+        assert "rect x=\"10.2\"" in SVG_ICONS["store_gog"]
+        op0, y0 = compute_window_popup_frame(0.0, 200, slide_px=20, is_maximized=False)
+        op5, y5 = compute_window_popup_frame(0.5, 200, slide_px=20, is_maximized=False)
+        op1, y1 = compute_window_popup_frame(1.0, 200, slide_px=20, is_maximized=False)
+        assert abs(op0 - 0.08) < 1e-6 and y0 == 220
+        assert 0.80 < op5 < 0.95 and 200 < y5 < 210
+        assert abs(op1 - 1.0) < 1e-6 and y1 == 200
+        op_m, y_m = compute_window_popup_frame(0.3, 0, slide_px=20, is_maximized=True)
+        assert y_m == 0 and 0.08 < op_m < 1.0
+        assert "self.restore_from_tray(smooth_popup=True)" in _mw_txt
+        assert "_SMOOTH_CLOCK.add(anim_key, _step_reveal)" in _mw_txt
 
     if winreg is not None:
         try:
@@ -1922,5 +1933,5 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 105 v7.1.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 106 v7.1.3 AUTOMATED TEST GROUPS PASSED!")
     return 0

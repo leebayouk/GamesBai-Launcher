@@ -87,6 +87,7 @@ from .core import (
     clamp_window_geometry,
     close_storefront_clients,
     compute_tile_dimensions,
+    compute_window_popup_frame,
     configure_valorant_record,
     default_data,
     detect_resize_edges,
@@ -127,7 +128,6 @@ from .core import (
     save_data,
     scan_desktop_for_games,
     scan_folder_for_games,
-    select_continue_playing_games,
     sgdb_fetch_and_save_game_art,
     switch_game_variant,
     unmerge_game_variants,
@@ -144,7 +144,6 @@ if HAS_PYSIDE6:
         BrandLogo,
         DraggableTopBar,
         EmptyHeroCircle,
-        ContinuePlayingStrip,
         VirtualizedTileGrid,
         FullCoverTile,
         GameInspectorDrawer,
@@ -262,6 +261,7 @@ if HAS_PYSIDE6:
             self._tile_widgets = {}
             self._list_row_widgets = {}
             self._cleaned_up = False
+            self._animating_reveal = False
             self._virtual_grid = None
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
@@ -443,8 +443,6 @@ if HAS_PYSIDE6:
             if hasattr(self, "toast_overlay"):
                 self.toast_overlay.clear()
             _SMOOTH_CLOCK.clear()
-            if hasattr(self, "hero_widget"):
-                self.hero_widget.clear_caches()
             _COVER_ART_CACHE.clear()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
@@ -469,8 +467,6 @@ if HAS_PYSIDE6:
 
             if hasattr(self, "canvas"):
                 self.canvas.set_power_interval(ms)
-            if hasattr(self, "hero_widget"):
-                self.hero_widget.set_power_interval(ms)
             if hasattr(self, "_clock_timer"):
                 if visible:
                     if not self._clock_timer.isActive():
@@ -700,8 +696,6 @@ if HAS_PYSIDE6:
             if et == QEvent.Type.WindowStateChange:
                 self._clear_resize_cursor()
                 self._update_shell_rounding()
-                if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "update_responsive_layout"):
-                    QTimer.singleShot(0, self.hero_widget.update_responsive_layout)
                 if self._virtual_grid is not None:
                     QTimer.singleShot(0, self._virtual_grid.sync_viewport)
                 self._sync_power_state()
@@ -713,6 +707,7 @@ if HAS_PYSIDE6:
             if (
                 self._first_render_done
                 and not self._quitting
+                and not getattr(self, "_animating_reveal", False)
                 and self.isVisible()
                 and not self.isMaximized()
                 and not self.isMinimized()
@@ -737,8 +732,6 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sb_nav_body.rect())
                 self._sync_sidebar_rail(animate=False)
-            if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "update_responsive_layout"):
-                self.hero_widget.update_responsive_layout()
             if self._virtual_grid is not None:
                 self._virtual_grid.sync_viewport()
             self._sync_topbar_responsive()
@@ -762,7 +755,6 @@ if HAS_PYSIDE6:
                 getattr(self, "_clock_timer", None),
                 getattr(self, "_play_timer", None),
                 getattr(self, "_pad_timer", None),
-                getattr(getattr(self, "hero_widget", None), "_cycle_timer", None),
                 getattr(self, "_zoom_save_timer", None),
                 getattr(self, "_win_geo_save_timer", None),
                 getattr(self, "_search_timer", None),
@@ -814,9 +806,19 @@ if HAS_PYSIDE6:
             event.accept()
             QApplication.quit()
 
-        def reveal_animated(self):
-            """Instant, zero-timer window reveal."""
-            if self.data["settings"].get("window", {}).get("maximized"):
+        def reveal_animated(self, smooth_popup: bool = False):
+            """Reveal launcher window, optionally with a silky 60 FPS fade + slide-up pop-up via _SMOOTH_CLOCK."""
+            anim_key = ("win_reveal", id(self))
+            _SMOOTH_CLOCK.remove(anim_key)
+            self._animating_reveal = False
+
+            want_max = bool(self.data["settings"].get("window", {}).get("maximized"))
+            if smooth_popup and not self._quitting:
+                self.setWindowOpacity(0.08)
+            else:
+                self.setWindowOpacity(1.0)
+
+            if want_max:
                 self.showMaximized()
             else:
                 self.showNormal()
@@ -839,6 +841,38 @@ if HAS_PYSIDE6:
                 self._sync_sidebar_rail(animate=False)
             self._sync_power_state()
 
+            if smooth_popup and not self._quitting:
+                is_max = self.isMaximized()
+                target_x = self.x()
+                target_y = self.y()
+                slide_px = 0 if is_max else 20
+                duration = 0.22
+                elapsed_box = [0.0]
+                self._animating_reveal = True
+                if slide_px > 0:
+                    self.move(target_x, target_y + slide_px)
+
+                def _step_reveal(dt: float) -> bool:
+                    if self._quitting or not self.isVisible():
+                        self._animating_reveal = False
+                        self.setWindowOpacity(1.0)
+                        return False
+                    elapsed_box[0] += dt
+                    prog = min(1.0, elapsed_box[0] / duration)
+                    op, cur_y = compute_window_popup_frame(prog, target_y, slide_px=slide_px, is_maximized=is_max)
+                    self.setWindowOpacity(op)
+                    if not is_max and self.y() != cur_y:
+                        self.move(target_x, cur_y)
+                    if prog >= 1.0:
+                        self._animating_reveal = False
+                        self.setWindowOpacity(1.0)
+                        if not is_max and self.y() != target_y:
+                            self.move(target_x, target_y)
+                        return False
+                    return True
+
+                _SMOOTH_CLOCK.add(anim_key, _step_reveal)
+
         def toggle_maximize(self):
             if self.isMaximized():
                 self.showNormal()
@@ -848,6 +882,9 @@ if HAS_PYSIDE6:
             self._save_window_state()
 
         def minimize_to_tray(self):
+            _SMOOTH_CLOCK.remove(("win_reveal", id(self)))
+            self._animating_reveal = False
+            self.setWindowOpacity(1.0)
             self._clear_resize_cursor()
             self._save_window_state()
             if self.tray and QSystemTrayIcon.isSystemTrayAvailable():
@@ -858,8 +895,8 @@ if HAS_PYSIDE6:
                 self.showMinimized()
                 self._sync_power_state()
 
-        def restore_from_tray(self):
-            self.reveal_animated()
+        def restore_from_tray(self, smooth_popup: bool = True):
+            self.reveal_animated(smooth_popup=smooth_popup)
 
         def toggle_visibility_hotkey(self):
             if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
@@ -1513,12 +1550,8 @@ if HAS_PYSIDE6:
             self.content_holder = QWidget()
             self.content_holder.setStyleSheet("background: transparent;")
             self.content_lay = QVBoxLayout(self.content_holder)
-            self.content_lay.setContentsMargins(24, 20, 24, 24)
-            self.content_lay.setSpacing(18)
-
-            self.hero_widget = ContinuePlayingStrip()
-            self.hero_widget.launch_requested.connect(self.launch_game)
-            self.content_lay.addWidget(self.hero_widget)
+            self.content_lay.setContentsMargins(22, 14, 22, 22)
+            self.content_lay.setSpacing(12)
 
             # Library section header + crisp icon Store Filter Pills (aligned flush with Continue Playing & grid)
             self.store_bar = QWidget()
@@ -1547,9 +1580,10 @@ if HAS_PYSIDE6:
                 pb.setToolTip(_tip)
                 if skey == "all":
                     pb.setFixedHeight(30)
+                    pb.setIconSize(QSize(15, 15))
                 else:
-                    pb.setFixedSize(34, 30)
-                pb.setIconSize(QSize(15, 15))
+                    pb.setFixedSize(38, 30)
+                    pb.setIconSize(QSize(18, 18))
                 pb.setCursor(Qt.CursorShape.PointingHandCursor)
                 pb.clicked.connect(lambda _, sk=skey: self.set_store_filter(sk))
                 sb_row.addWidget(pb)
@@ -1743,7 +1777,6 @@ if HAS_PYSIDE6:
                 self.sidebar_rail.update()
             if hasattr(self, "toast_overlay"):
                 self.toast_overlay.accent = t["accent"]
-            self.hero_widget.set_theme(t["accent"], t["btn"])
             for sw in (self.sw_gpu, self.sw_startup, self.sw_start_tray):
                 sw.accent = t["accent"]
                 sw.update()
@@ -1909,7 +1942,8 @@ if HAS_PYSIDE6:
             for skey, pb in self._store_pill_btns.items():
                 active = (self.store_filter == skey)
                 ic_name, _tip, tint = self._store_pill_meta[skey]
-                pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, 15))
+                ic_sz = 15 if skey == "all" else 18
+                pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, ic_sz))
                 pad = "0 12px" if skey == "all" else "0"
                 if active:
                     pb.setStyleSheet(
@@ -1959,7 +1993,7 @@ if HAS_PYSIDE6:
                     self._search_timer.stop()
                 self.render_games()
             else:
-                self._search_timer.start(85)
+                self._search_timer.start(50)
 
         def _on_manual_refresh(self):
             _TILE_ICON_CACHE.clear()
@@ -1968,8 +2002,6 @@ if HAS_PYSIDE6:
                 QPixmapCache.clear()
             except Exception:
                 pass
-            if hasattr(self, "hero_widget") and hasattr(self.hero_widget, "clear_caches"):
-                self.hero_widget.clear_caches()
             self.refresh_ui("Library refreshed", reload_disk=True)
             self._queue_missing_covers()
 
@@ -2307,10 +2339,8 @@ if HAS_PYSIDE6:
             if changed:
                 _TILE_ICON_CACHE.clear()
                 _COVER_ART_CACHE.clear()
-                if hasattr(self, "hero_widget"):
-                    self.hero_widget.clear_caches()
                 self._art_dirty_save = True
-                self._art_render_timer.start(120)
+                self._art_render_timer.start(80)
                 self.notify(f"Updated SteamGridDB artwork for {gname}")
 
         def _download_online_cover(self, game_snap: dict, force: bool = False):
@@ -2330,7 +2360,7 @@ if HAS_PYSIDE6:
                 if g["id"] == gid:
                     g["cover_path"] = path
                     self._art_dirty_save = True
-                    self._art_render_timer.start(120)
+                    self._art_render_timer.start(80)
                     break
 
         def _on_web_art_result(self, gid: str, kind: str, saved_path: str, error_msg: str):
@@ -2343,8 +2373,6 @@ if HAS_PYSIDE6:
                     g[key] = saved_path
                     _TILE_ICON_CACHE.clear()
                     _COVER_ART_CACHE.clear()
-                    if hasattr(self, "hero_widget"):
-                        self.hero_widget.clear_caches()
                     save_data(self.data, self.reg_path)
                     self.refresh_ui(f"Downloaded {kind} for {g['name']}")
                     if self._is_inspector_open() and self.inspector._gid == gid:
@@ -2440,9 +2468,6 @@ if HAS_PYSIDE6:
                     is_missing=is_game_missing(game),
                     is_selected=(gid in self.selected_ids),
                 )
-            if hasattr(self, "hero_widget"):
-                self.hero_widget.running_ids = set(self.running_sessions.keys())
-                self.hero_widget._sync_labels()
             if self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector.refresh_content()
             return True
@@ -2473,9 +2498,6 @@ if HAS_PYSIDE6:
             cached_steam_libs = get_steam_libraries() if needs_steam_libs else []
             missing_map = {g["id"]: is_game_missing(g, steam_libs=cached_steam_libs) for g in all_games}
 
-            cont_games = select_continue_playing_games(all_games, max_count=4, missing_map=missing_map)
-            self.hero_widget.set_games(cont_games, set(self.running_sessions.keys()))
-
             saved_scroll_y = self.scroll.verticalScrollBar().value() if hasattr(self, "scroll") else 0
             self.library_container.setUpdatesEnabled(False)
             try:
@@ -2495,7 +2517,6 @@ if HAS_PYSIDE6:
             t = self._cur_theme()
 
             if not all_games:
-                self.hero_widget.hide()
                 if hasattr(self, "store_bar"):
                     self.store_bar.hide()
                 self._render_empty_state(t)
@@ -3458,7 +3479,7 @@ if HAS_PYSIDE6:
             self._sync_discord_rpc_async()
             self._update_now_playing_bar()
             if not self.running_sessions and self.data["settings"].get("hide_on_play", True) and not self._quitting:
-                self.restore_from_tray()
+                self.restore_from_tray(smooth_popup=True)
             msg = f"Rescued {gname}" if was_rescued else f"Finished playing {gname}"
             self._sync_inspector_after_mutation()
             self.set_status(msg)
@@ -3911,8 +3932,6 @@ if HAS_PYSIDE6:
                 tw._initials = "".join(word[0] for word in new_name.split()[:2]).upper() or "G"
                 tw.update()
             save_data(self.data, self.reg_path)
-            if hasattr(self, "hero_widget"):
-                self.hero_widget._sync_labels()
             if self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector.refresh_content()
             self.set_status(f"Renamed to {new_name}")
@@ -3978,8 +3997,6 @@ if HAS_PYSIDE6:
                     dest = Path(img_path)
             _TILE_ICON_CACHE.clear()
             _COVER_ART_CACHE.clear()
-            if hasattr(self, "hero_widget"):
-                self.hero_widget.clear_caches()
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
                 if g["id"] == gid:

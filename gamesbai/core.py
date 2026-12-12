@@ -220,6 +220,21 @@ def spring_step(value: float, velocity: float, target: float, stiffness: float, 
     return new_val, new_vel
 
 
+def compute_window_popup_frame(
+    progress: float,
+    target_y: int,
+    slide_px: int = 20,
+    is_maximized: bool = False,
+) -> tuple:
+    """Compute (opacity, y_pos) for a 60 FPS smooth ease-out-cubic launcher pop-up animation."""
+    eased = ease_out_cubic(progress)
+    opacity = 0.08 + 0.92 * eased
+    if is_maximized:
+        return min(1.0, opacity), int(target_y)
+    cur_y = int(round(float(target_y) + float(slide_px) * (1.0 - eased)))
+    return min(1.0, opacity), cur_y
+
+
 def scale_wav_bytes(raw_wav: bytes, volume: float) -> bytes:
     """Scale 16-bit PCM WAV bytes by volume (0.0..1.0) using pure stdlib."""
     gain = max(0.0, min(1.0, float(volume)))
@@ -1007,42 +1022,6 @@ def is_game_forgotten(game: dict, now_ts: float = None) -> bool:
     if not lp:
         return True
     return (now - float(lp)) >= FORGOTTEN_SECONDS
-
-
-def select_featured_hero_games(games: list, max_count: int = 5, missing_map: dict = None) -> list:
-    if missing_map is not None:
-        pool = [g for g in games if not g.get("hidden") and not missing_map.get(g.get("id"), False)]
-    else:
-        pool = [g for g in games if not g.get("hidden") and not is_game_missing(g)]
-    if not pool:
-        return []
-    with_cov = [g for g in pool if g.get("cover_path") and os.path.isfile(g["cover_path"])]
-    chosen = with_cov if with_cov else pool
-    chosen.sort(
-        key=lambda g: (int(g.get("playtime_sec", 0)), int(g.get("last_played") or 0), bool(g.get("favorite"))),
-        reverse=True,
-    )
-    return chosen[:max_count]
-
-
-def select_continue_playing_games(games: list, max_count: int = 4, missing_map: dict = None) -> list:
-    """Return the most recently played playable games for the compact Continue Playing strip."""
-    if missing_map is not None:
-        pool = [g for g in games if not g.get("hidden") and not missing_map.get(g.get("id"), False)]
-    else:
-        pool = [g for g in games if not g.get("hidden") and not is_game_missing(g)]
-    if not pool:
-        return []
-    pool.sort(
-        key=lambda g: (
-            1 if g.get("last_played") else 0,
-            int(g.get("last_played") or 0),
-            int(g.get("playtime_sec", 0)),
-            1 if g.get("favorite") else 0,
-        ),
-        reverse=True,
-    )
-    return pool[:max(1, int(max_count))]
 
 
 def reorder_games_custom(games: list, source_gid: str, target_gid: str) -> bool:
