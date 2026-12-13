@@ -1431,15 +1431,6 @@ if HAS_PYSIDE6:
                 self.title_w.full_title = new_name
                 self.title_w.lbl.setToolTip(new_name)
                 self.title_w._apply_elided()
-            fav = bool(game.get("favorite"))
-            hidden = bool(game.get("hidden"))
-            if hasattr(self, "btn_fav"):
-                self.btn_fav.setIcon(svg_icon("star_fill" if fav else "star", "#facc15" if fav else "#e5e7eb", 12))
-                if not self._hovered:
-                    self.btn_fav.setVisible(fav)
-            if hasattr(self, "btn_hid"):
-                self.btn_hid.setToolTip("Unhide" if hidden else "Hide")
-                self.btn_hid.setIcon(svg_icon("eye" if hidden else "eye_off", "#e5e7eb", 12))
             if hasattr(self, "meta_lbl"):
                 pt_sec = int(game.get("playtime_sec", 0))
                 lp = game.get("last_played")
@@ -1464,15 +1455,9 @@ if HAS_PYSIDE6:
         def _apply_responsive_chrome(self, tw: int):
             compact = tw < 205
             side_m = 10 if compact else 14
-            btn_sz = 22 if compact else 24
             if hasattr(self, "_main_lay"):
                 self._main_lay.setContentsMargins(side_m, 10 if compact else 12, side_m, 9 if compact else 13)
                 self._main_lay.setSpacing(3 if compact else 5)
-            if hasattr(self, "_top_row"):
-                self._top_row.setSpacing(2 if compact else 3)
-            if hasattr(self, "_hover_btns"):
-                for b in self._hover_btns:
-                    b.setFixedSize(btn_sz, btn_sz)
             if hasattr(self, "title_w"):
                 new_max = max(96, tw - (side_m * 2 + 4))
                 if self.title_w.max_px != new_max:
@@ -1496,61 +1481,6 @@ if HAS_PYSIDE6:
             self._main_lay = lay
             lay.setContentsMargins(15, 13, 15, 15)
             lay.setSpacing(6)
-
-            top_row = QHBoxLayout()
-            self._top_row = top_row
-            top_row.setSpacing(3)
-            top_row.addStretch()
-
-            mini_ss = (
-                "QPushButton { background: rgba(12, 12, 22, 208); border: 1px solid rgba(255,255,255,38); border-radius: 7px; }"
-                "QPushButton:hover { background: rgba(38, 35, 64, 240); border-color: rgba(255,255,255,95); }"
-            )
-            fav = bool(self.game.get("favorite"))
-            hidden = bool(self.game.get("hidden"))
-
-            self.btn_fav = QPushButton()
-            self.btn_fav.setFixedSize(24, 24)
-            self.btn_fav.setToolTip("Favorite")
-            self.btn_fav.setIcon(svg_icon("star_fill" if fav else "star", "#facc15" if fav else "#e5e7eb", 12))
-            self.btn_fav.setStyleSheet(mini_ss)
-
-            self.btn_info = QPushButton()
-            self.btn_info.setFixedSize(24, 24)
-            self.btn_info.setToolTip("Game Inspector (or middle-click)")
-            self.btn_info.setIcon(svg_icon("info", "#e5e7eb", 12))
-            self.btn_info.setStyleSheet(mini_ss)
-
-            self.btn_ren = QPushButton()
-            self.btn_ren.setFixedSize(24, 24)
-            self.btn_ren.setToolTip("Rename on tile")
-            self.btn_ren.setIcon(svg_icon("edit", "#e5e7eb", 12))
-            self.btn_ren.setStyleSheet(mini_ss)
-
-            self.btn_hid = QPushButton()
-            self.btn_hid.setFixedSize(24, 24)
-            self.btn_hid.setToolTip("Unhide" if hidden else "Hide")
-            self.btn_hid.setIcon(svg_icon("eye" if hidden else "eye_off", "#e5e7eb", 12))
-            self.btn_hid.setStyleSheet(mini_ss)
-
-            self.btn_del = QPushButton()
-            self.btn_del.setFixedSize(24, 24)
-            self.btn_del.setToolTip("Remove")
-            self.btn_del.setIcon(svg_icon("trash", "#fca5a5", 12))
-            self.btn_del.setStyleSheet(mini_ss)
-
-            self.btn_more = QPushButton()
-            self.btn_more.setFixedSize(24, 24)
-            self.btn_more.setToolTip("More options")
-            self.btn_more.setIcon(svg_icon("more", "#e5e7eb", 12))
-            self.btn_more.setStyleSheet(mini_ss)
-
-            self._hover_btns = (self.btn_fav, self.btn_info, self.btn_ren, self.btn_hid, self.btn_del, self.btn_more)
-            for b in self._hover_btns:
-                b.setVisible(fav if b is self.btn_fav else False)
-                top_row.addWidget(b)
-            lay.addLayout(top_row)
-
             lay.addStretch()
 
             self.title_w = InlineTitleWidget(
@@ -1589,8 +1519,6 @@ if HAS_PYSIDE6:
 
         def enterEvent(self, event):
             self._hovered = True
-            for b in self._hover_btns:
-                b.show()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().enterEvent(event)
@@ -1598,18 +1526,11 @@ if HAS_PYSIDE6:
         def _sync_hover_after_edit(self):
             if not self.underMouse():
                 self._hovered = False
-                fav = bool(self.game.get("favorite"))
-                for b in self._hover_btns:
-                    b.setVisible(fav if b is self.btn_fav else False)
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 self.update()
 
         def leaveEvent(self, event):
             self._hovered = False
-            if not getattr(self.title_w, "_editing", False):
-                fav = bool(self.game.get("favorite"))
-                for b in self._hover_btns:
-                    b.setVisible(fav if b is self.btn_fav else False)
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().leaveEvent(event)
@@ -1767,39 +1688,42 @@ if HAS_PYSIDE6:
                 self._dark_grad_brush = QBrush(dark_grad)
             p.fillRect(rect, self._dark_grad_brush)
 
-            # 5) Top-left status pill (clamped so it never collides with top-right buttons on narrow portrait tiles)
-            if (not self._hovered) or (self.width() >= 310):
-                x_cur, y_cur = int(rect.x()) + 10, int(rect.y()) + 10
-                max_pill_x = int(rect.right()) - (36 if self.game.get("favorite") else 12)
-                pills = []
-                if self.is_missing:
-                    pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")))
-                elif self.is_running:
-                    pills.append(("● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")))
-                elif self.is_selected:
-                    pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
-                else:
-                    _src = (self.game.get("source") or "").lower()
-                    if _src == "steam":
-                        pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
-                    elif _src == "epic":
-                        pills.append(("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")))
-                    elif _src == "gog":
-                        pills.append(("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")))
-                    elif _src == "riot":
-                        pills.append(("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")))
-                    elif _src == "xbox":
-                        pills.append(("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")))
-                v_cnt = len(self.game.get("variants") or [])
-                if v_cnt > 0:
-                    pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
-                p.setFont(self._font_pill)
-                fm_p = p.fontMetrics()
-                for p_txt, p_bg, p_fg in pills:
-                    pw_need = fm_p.horizontalAdvance(p_txt) + 14
-                    if x_cur + pw_need > max_pill_x:
-                        break
-                    x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
+            # 5) Top-left status pill & subtle favorite star indicator
+            x_cur, y_cur = int(rect.x()) + 10, int(rect.y()) + 10
+            is_fav = bool(self.game.get("favorite"))
+            max_pill_x = int(rect.right()) - (28 if is_fav else 10)
+            pills = []
+            if self.is_missing:
+                pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")))
+            elif self.is_running:
+                pills.append(("● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")))
+            elif self.is_selected:
+                pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
+            else:
+                _src = (self.game.get("source") or "").lower()
+                if _src == "steam":
+                    pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
+                elif _src == "epic":
+                    pills.append(("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")))
+                elif _src == "gog":
+                    pills.append(("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")))
+                elif _src == "riot":
+                    pills.append(("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")))
+                elif _src == "xbox":
+                    pills.append(("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")))
+            v_cnt = len(self.game.get("variants") or [])
+            if v_cnt > 0:
+                pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
+            p.setFont(self._font_pill)
+            fm_p = p.fontMetrics()
+            for p_txt, p_bg, p_fg in pills:
+                pw_need = fm_p.horizontalAdvance(p_txt) + 14
+                if x_cur + pw_need > max_pill_x:
+                    break
+                x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
+            if is_fav:
+                star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
+                p.drawPixmap(int(rect.right()) - 23, int(rect.y()) + 12, star_pm)
 
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)

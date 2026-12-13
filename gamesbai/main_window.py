@@ -2610,14 +2610,6 @@ if HAS_PYSIDE6:
                     tile.inspect_requested.connect(self.open_game_inspector)
                     tile.title_w.renamed.connect(lambda new_name, g_id=gid_i: self.rename_game(g_id, new_name))
                     tile.title_w.edit_finished.connect(self._on_inline_edit_finished)
-                    tile.btn_fav.clicked.connect(lambda _, g_id=gid_i: self.toggle_favorite(g_id))
-                    tile.btn_info.clicked.connect(lambda _, g_id=gid_i: self.open_game_inspector(g_id))
-                    tile.btn_ren.clicked.connect(tile.title_w.start_edit)
-                    tile.btn_hid.clicked.connect(lambda _, g_id=gid_i: self.toggle_hidden(g_id))
-                    tile.btn_del.clicked.connect(lambda _, g_id=gid_i: self.delete_game(g_id))
-                    tile.btn_more.clicked.connect(
-                        lambda _, g_id=gid_i, b=tile.btn_more: self._show_card_menu(g_id, b.mapToGlobal(QPoint(0, b.height())))
-                    )
                     return tile
 
                 def _on_mat(g_id: str, tile_w: FullCoverTile):
@@ -2700,7 +2692,6 @@ if HAS_PYSIDE6:
             missing = is_game_missing(g) if missing_override is None else bool(missing_override)
             is_running = g["id"] in self.running_sessions
             is_selected = g["id"] in self.selected_ids
-            hidden = bool(g.get("hidden"))
             custom_col = (g.get("custom_color") or "").strip()
             tile_font = self.data["settings"].get("tile_font", "Default")
             gid = g["id"]
@@ -2811,32 +2802,13 @@ if HAS_PYSIDE6:
                 run_pill.clicked.connect(lambda _, g_id=gid: self.stop_tracking_game(g_id))
                 lay.addWidget(run_pill)
 
-            mini_ss = "QPushButton { background: #10101b; border: 1px solid #26253b; border-radius: 8px; } QPushButton:hover { background: #1e1d30; }"
-            fav = bool(g.get("favorite"))
-            for ic, col, tip, fn in (
-                ("star_fill" if fav else "star", "#facc15" if fav else "#9ca3af", "Favorite", lambda _, g_id=gid: self.toggle_favorite(g_id)),
-                ("info", "#9ca3af", "Game Inspector", lambda _, g_id=gid: self.open_game_inspector(g_id)),
-                ("edit", "#9ca3af", "Rename", lambda _, tw=title_w: tw.start_edit()),
-                ("eye" if hidden else "eye_off", "#9ca3af", "Unhide" if hidden else "Hide", lambda _, g_id=gid: self.toggle_hidden(g_id)),
-                ("trash", "#fca5a5", "Remove", lambda _, g_id=gid: self.delete_game(g_id)),
-            ):
-                b = QPushButton()
-                b.setFixedSize(30, 32)
-                b.setToolTip(tip)
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.setIcon(svg_icon(ic, col, 14))
-                b.setStyleSheet(mini_ss)
-                b.clicked.connect(fn)
-                lay.addWidget(b)
-
-            more_btn = QPushButton()
-            more_btn.setFixedSize(30, 32)
-            more_btn.setToolTip("More options")
-            more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            more_btn.setIcon(svg_icon("more", "#9ca3af", 14))
-            more_btn.setStyleSheet(mini_ss)
-            more_btn.clicked.connect(lambda _, g_id=gid, b=more_btn: self._show_card_menu(g_id, b.mapToGlobal(QPoint(0, b.height()))))
-            lay.addWidget(more_btn)
+            if g.get("favorite"):
+                fav_ic = QLabel()
+                fav_ic.setFixedSize(18, 18)
+                fav_ic.setPixmap(svg_pixmap("star_fill", "#facc15", 14, 14))
+                fav_ic.setToolTip("Favorite")
+                fav_ic.setStyleSheet("background: transparent; border: none;")
+                lay.addWidget(fav_ic)
             return row
 
         # ---- Right-Click Menu ----
@@ -2855,11 +2827,11 @@ if HAS_PYSIDE6:
 
             menu = QMenu(self)
             menu.setStyleSheet("""
-                QMenu { background: #171626; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 10px; padding: 6px; }
-                QMenu::item { padding: 7px 18px; border-radius: 6px; font-size: 13px; }
+                QMenu { background: #171626; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 8px; padding: 4px; }
+                QMenu::item { padding: 4px 14px; border-radius: 5px; font-size: 12px; }
                 QMenu::item:selected { background: #292642; color: #ffffff; }
                 QMenu::item:disabled { color: #5b5d76; }
-                QMenu::separator { height: 1px; background: #26253b; margin: 4px 8px; }
+                QMenu::separator { height: 1px; background: #26253b; margin: 3px 6px; }
             """)
 
             if multi:
@@ -2943,25 +2915,32 @@ if HAS_PYSIDE6:
 
             menu.addSeparator()
 
+            art_menu = menu.addMenu("Artwork")
+            art_menu.setStyleSheet(menu.styleSheet())
+
             a_icon = QAction("Change icon...", self)
             a_icon.triggered.connect(lambda: self.change_local_artwork(gid, "icon"))
-            menu.addAction(a_icon)
+            art_menu.addAction(a_icon)
 
             a_auto_ic = QAction("Auto-detect icon", self)
             a_auto_ic.triggered.connect(lambda: self.auto_detect_icon_for_game(gid))
-            menu.addAction(a_auto_ic)
+            art_menu.addAction(a_auto_ic)
+
+            art_menu.addSeparator()
 
             a_cov = QAction("Change cover...", self)
             a_cov.triggered.connect(lambda: self.change_local_artwork(gid, "cover"))
-            menu.addAction(a_cov)
+            art_menu.addAction(a_cov)
 
             a_auto_cov = QAction("Auto-fetch cover online", self)
             a_auto_cov.triggered.connect(lambda: self.auto_fetch_cover_for_game(gid))
-            menu.addAction(a_auto_cov)
+            art_menu.addAction(a_auto_cov)
+
+            art_menu.addSeparator()
 
             a_web = QAction("Download cover / icon from web...", self)
             a_web.triggered.connect(lambda: self.download_artwork_dialog(gid))
-            menu.addAction(a_web)
+            art_menu.addAction(a_web)
 
             if game.get("exe_path") and os.path.isfile(game["exe_path"]):
                 menu.addSeparator()

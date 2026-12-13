@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v7.1.4)'
+        description: 'Release tag (e.g. v7.1.7)'
         required: true
-        default: 'v7.1.4'
+        default: 'v7.1.7'
 
 permissions:
   contents: write
@@ -44,7 +44,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Run automated self-test suite (107 groups)
+      - name: Run automated self-test suite (110 groups)
         shell: pwsh
         run: |
           python launcher.py --self-test

@@ -105,8 +105,8 @@ def resource_path(relative_name: str) -> Path:
     return candidates[-1]
 
 
-def synthesize_wav_bytes(kind: str, sample_rate: int = 22050) -> bytes:
-    """Generates clean PCM WAV sound bytes in memory for click, swoosh, and nav cues."""
+def synthesize_wav_bytes(kind: str, sample_rate: int = 44100) -> bytes:
+    """Generates crisp 44.1 kHz PCM WAV sound bytes in memory for click, nav, swoosh, and intro cues."""
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
@@ -114,76 +114,119 @@ def synthesize_wav_bytes(kind: str, sample_rate: int = 22050) -> bytes:
         wf.setframerate(sample_rate)
 
         if kind == "click":
-            dur = 0.065
+            dur = 0.048
             n = int(sample_rate * dur)
+            rng = random.Random(701)
+            prev_n = 0.0
+            p1, p2 = 0.0, 0.0
             frames = bytearray()
             for i in range(n):
                 t = i / sample_rate
-                attack = min(1.0, t / 0.003)
-                env = attack * math.exp(-t * 52.0)
-                val = math.sin(2 * math.pi * 760 * t) * 0.62 + math.sin(2 * math.pi * 1140 * t) * 0.34
-                s = max(-32767, min(32767, int(val * env * 27000)))
-                frames += struct.pack("<h", s)
+                f1 = 1150.0 + 1100.0 * math.exp(-t * 210.0)
+                p1 += 2.0 * math.pi * f1 / sample_rate
+                f2 = 2850.0 + 900.0 * math.exp(-t * 260.0)
+                p2 += 2.0 * math.pi * f2 / sample_rate
+                env1 = min(1.0, t / 0.001) * math.exp(-t * 95.0)
+                env2 = min(1.0, t / 0.0007) * math.exp(-t * 170.0)
+                tone = math.sin(p1) * 0.56 * env1 + math.sin(p2) * 0.28 * env2
+
+                rn = rng.uniform(-1.0, 1.0)
+                hp = rn - 0.90 * prev_n
+                prev_n = rn
+                tick = hp * 0.34 * math.exp(-t * 580.0)
+
+                tail = min(1.0, max(0.0, (dur - t) / 0.007))
+                val = math.tanh((tone + tick) * 1.18) * tail
+                frames += struct.pack("<h", max(-32767, min(32767, int(val * 27000))))
             wf.writeframes(bytes(frames))
         elif kind == "nav":
-            dur = 0.050
+            dur = 0.040
             n = int(sample_rate * dur)
+            rng = random.Random(702)
+            prev_n = 0.0
+            p1 = 0.0
             frames = bytearray()
             for i in range(n):
                 t = i / sample_rate
-                attack = min(1.0, t / 0.003)
-                env = attack * math.exp(-t * 62.0)
-                freq = 520 + 260 * (t / dur)
-                s = max(-32767, min(32767, int(math.sin(2 * math.pi * freq * t) * env * 23000)))
-                frames += struct.pack("<h", s)
+                f = 1100.0 + 750.0 * (1.0 - math.exp(-t * 120.0))
+                p1 += 2.0 * math.pi * f / sample_rate
+                env = min(1.0, t / 0.0015) * math.exp(-t * 105.0)
+                tone = (math.sin(p1) * 0.64 + math.sin(p1 * 2.0) * 0.20) * env
+
+                rn = rng.uniform(-1.0, 1.0)
+                hp = rn - 0.91 * prev_n
+                prev_n = rn
+                tick = hp * 0.18 * math.exp(-t * 600.0)
+
+                tail = min(1.0, max(0.0, (dur - t) / 0.006))
+                val = math.tanh((tone + tick) * 1.12) * tail
+                frames += struct.pack("<h", max(-32767, min(32767, int(val * 27000))))
             wf.writeframes(bytes(frames))
         elif kind == "intro":
-            dur = 0.85
+            dur = 0.92
             n = int(sample_rate * dur)
-            frames = bytearray()
-            # Lush console-style ascending Dmaj9 crystal chime + warm sub-bass swell
+            # Sleek Em9 cyber-console power-on bloom with crisp FM crystal harmonics
             notes = (
-                (0.00, 146.83, 0.24, 2.4),  # Warm D3 bass foundation
-                (0.00, 293.66, 0.22, 3.0),  # D4
-                (0.07, 440.00, 0.21, 3.2),  # A4
-                (0.14, 554.37, 0.19, 3.4),  # C#5
-                (0.21, 659.25, 0.18, 3.6),  # E5
-                (0.28, 739.99, 0.15, 3.8),  # F#5 sparkle
+                (0.00, 164.81, 0.25, 2.1, False),  # E3 sub foundation
+                (0.00, 329.63, 0.19, 2.8, True),   # E4
+                (0.05, 493.88, 0.18, 3.0, True),   # B4
+                (0.10, 587.33, 0.18, 3.1, True),   # D5
+                (0.15, 739.99, 0.17, 3.3, True),   # F#5
+                (0.20, 987.77, 0.14, 3.6, True),   # B5 crisp halo
             )
+            frames = bytearray()
             for i in range(n):
                 t = i / sample_rate
                 val = 0.0
-                for start_t, freq, amp, decay in notes:
+                for start_t, freq, amp, decay, fm_bell in notes:
                     if t >= start_t:
                         lt = t - start_t
-                        attack = min(1.0, lt / 0.045) ** 1.3
-                        env = attack * math.exp(-lt * decay)
-                        # Fundamental + gentle 2nd harmonic shimmer
-                        val += (
-                            math.sin(2 * math.pi * freq * lt)
-                            + 0.22 * math.sin(4 * math.pi * freq * lt + 0.4)
-                        ) * amp * env
-                # Soft master fade-out on final 60ms
-                tail = min(1.0, max(0.0, (dur - t) / 0.06))
-                s = max(-32767, min(32767, int(math.tanh(val * 1.25) * tail * 26500)))
+                        att = min(1.0, lt / (0.010 if fm_bell else 0.04))
+                        env = att * math.exp(-lt * decay)
+                        if fm_bell:
+                            fm_idx = 1.15 * math.exp(-lt * 48.0)
+                            mod = fm_idx * math.sin(2.0 * math.pi * (freq * 2.5) * lt)
+                            tone = (
+                                math.sin(2.0 * math.pi * freq * lt + mod) * 0.70
+                                + math.sin(2.0 * math.pi * (freq * 2.0) * lt) * 0.22
+                            )
+                        else:
+                            tone = math.sin(2.0 * math.pi * freq * lt) + 0.22 * math.sin(2.0 * math.pi * (freq * 2.0) * lt)
+                        val += tone * amp * env
+                tail = min(1.0, max(0.0, (dur - t) / 0.08))
+                s = max(-32767, min(32767, int(math.tanh(val * 1.26) * tail * 27000)))
                 frames += struct.pack("<h", s)
             wf.writeframes(bytes(frames))
         else:  # swoosh
-            dur = 0.22
+            dur = 0.28
             n = int(sample_rate * dur)
+            rng = random.Random(703)
+            bp_l, bp_b = 0.0, 0.0
+            sub_p, syn_p = 0.0, 0.0
             frames = bytearray()
-            rng = random.Random(42)
-            lp = 0.0
             for i in range(n):
                 t = i / sample_rate
                 p = t / dur
-                env = math.sin(math.pi * p) ** 1.4
+                cutoff = 450.0 + 3600.0 * (math.sin(math.pi * min(1.0, p * 1.12)) ** 1.7)
+                fc = min(0.78, 2.0 * math.sin(math.pi * cutoff / sample_rate))
                 noise = rng.uniform(-1.0, 1.0)
-                alpha = 0.08 + 0.35 * math.sin(math.pi * p)
-                lp = lp + alpha * (noise - lp)
-                tone = math.sin(2 * math.pi * (220 + 480 * p) * t) * 0.35
-                s = max(-32767, min(32767, int((lp * 0.72 + tone) * env * 26000)))
-                frames += struct.pack("<h", s)
+                bp_l += fc * bp_b
+                bp_h = noise - bp_l - 0.34 * bp_b
+                bp_b += fc * bp_h
+                whoosh = bp_b * 0.68 * (math.sin(math.pi * p) ** 1.25)
+
+                sub_f = 52.0 + 95.0 * math.exp(-t * 34.0)
+                sub_p += 2.0 * math.pi * sub_f / sample_rate
+                sub = math.sin(sub_p) * 0.36 * min(1.0, t / 0.004) * math.exp(-t * 17.0)
+
+                syn_f = 659.25 + 328.5 * (1.0 - math.exp(-t * 22.0))
+                syn_p += 2.0 * math.pi * syn_f / sample_rate
+                syn_env = min(1.0, max(0.0, (t - 0.015) / 0.02)) * math.exp(-max(0.0, t - 0.015) * 11.0)
+                syn = (math.sin(syn_p) * 0.24 + math.sin(syn_p * 1.5) * 0.14) * syn_env
+
+                tail = min(1.0, max(0.0, (dur - t) / 0.025))
+                val = math.tanh((whoosh + sub + syn) * 1.22) * tail
+                frames += struct.pack("<h", max(-32767, min(32767, int(val * 27000))))
             wf.writeframes(bytes(frames))
     return buf.getvalue()
 
@@ -268,7 +311,7 @@ class SoundEffectsManager:
     Uses cached .wav files with SND_FILENAME | SND_ASYNC (never SND_MEMORY | SND_ASYNC).
     """
     _ALLOWED = ("click", "nav", "swoosh", "intro")
-    _CACHE_VER = "v3"
+    _CACHE_VER = "v4"
 
     def __init__(self, muted: bool = False, volume: int = 85, sounds_dir: Path = None):
         self.muted = bool(muted)

@@ -1,4 +1,4 @@
-"""Automated 107-group self-test suite for GamesBai Launcher."""
+"""Automated 110-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -164,7 +164,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.1.4 GamesBai Launcher test suite (107 groups)...")
+    print("Running v7.1.7 GamesBai Launcher test suite (110 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1506,7 +1506,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.1.4"
+        assert APP_VERSION == "7.1.7"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1933,11 +1933,32 @@ def run_self_tests() -> int:
         assert "self._reveal_target_pos = (target_x, target_y)" in _mw_txt
         assert "a_open.triggered.connect(lambda _=False: self.restore_from_tray(smooth_popup=True))" in _mw_txt
 
+        # 108. Hover action buttons removed from FullCoverTile & compact right-click game context menu
+        for _rm_btn in ("_hover_btns", "self.btn_fav", "self.btn_info", "self.btn_ren", "self.btn_hid", "self.btn_del", "self.btn_more"):
+            assert _rm_btn not in _ui_txt, f"Hover tile button still present in ui_widgets.py: {_rm_btn}"
+        assert "tile.btn_fav" not in _mw_txt and "tile.btn_more" not in _mw_txt
+        assert "QMenu::item { padding: 4px 14px; border-radius: 5px; font-size: 12px; }" in _mw_txt
+
+        # 109. Inline List View action buttons removed & Artwork actions grouped into submenu
+        assert 'art_menu = menu.addMenu("Artwork")' in _mw_txt
+        assert "art_menu.addAction(a_icon)" in _mw_txt and "art_menu.addAction(a_web)" in _mw_txt
+        assert "more_btn = QPushButton()" not in _mw_txt
+        assert 'fav_ic.setPixmap(svg_pixmap("star_fill", "#facc15", 14, 14))' in _mw_txt
+
+        # 110. Option E (Cyber Glass / Esports Crisp) 44.1 kHz SFX & v4 cache invalidation
+        assert SoundEffectsManager._CACHE_VER == "v4"
+        for _ek, _min_ms, _max_ms in (("click", 42, 55), ("nav", 35, 48), ("swoosh", 250, 310), ("intro", 850, 980)):
+            _ew = synthesize_wav_bytes(_ek)
+            with wave.open(io.BytesIO(_ew), "rb") as _ewf:
+                assert _ewf.getframerate() == 44100 and _ewf.getnchannels() == 1 and _ewf.getsampwidth() == 2
+                _ems = int(round(_ewf.getnframes() / 44100.0 * 1000.0))
+                assert _min_ms <= _ems <= _max_ms, f"Unexpected {_ek} duration: {_ems}ms"
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 107 v7.1.4 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 110 v7.1.7 AUTOMATED TEST GROUPS PASSED!")
     return 0
