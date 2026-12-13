@@ -14,6 +14,7 @@ from .constants import (
     SMOOTH_INTERVAL_MS,
     SVG_ICONS,
     THEMES,
+    ANIMATED_COVER_MODES,
     TILE_ASPECT_MODES,
     WM_HOTKEY,
 )
@@ -27,6 +28,8 @@ from .win32_api import (
 )
 from .core import (
     build_scrollbar_qss,
+    compute_center_crop_rect,
+    compute_movie_scaled_size,
     compute_tile_dimensions,
     compute_virtual_grid_layout,
     ease_out_back,
@@ -73,6 +76,7 @@ try:
         QFontMetrics,
         QIcon,
         QImage,
+        QImageReader,
         QKeySequence,
         QLinearGradient,
         QMovie,
@@ -1344,6 +1348,8 @@ if HAS_PYSIDE6:
             tile_font: str,
             tile_scale: int = 100,
             tile_aspect: str = "landscape",
+            anim_cover_mode: str = "always",
+            window_active: bool = True,
             parent=None,
         ):
             super().__init__(parent)
@@ -1357,6 +1363,8 @@ if HAS_PYSIDE6:
             self.glass_blur = int(glass_blur)
             self.tile_font = tile_font
             self.tile_aspect = tile_aspect if tile_aspect in TILE_ASPECT_MODES else "landscape"
+            self.anim_cover_mode = anim_cover_mode if anim_cover_mode in ANIMATED_COVER_MODES else "always"
+            self._win_anim_active = bool(window_active)
 
             tw, th = compute_tile_dimensions(tile_scale, self.tile_aspect)
             self.setFixedSize(tw, th)
@@ -1375,6 +1383,8 @@ if HAS_PYSIDE6:
             self._reveal_delay = 0.0
             self._play_pulse_phase = 0.0
             self._movie = None
+            self._movie_src_size = (0, 0)
+            self._movie_last_paint_ts = 0.0
             self._anim_key = ("tile", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._press_pos = None
@@ -1406,19 +1416,63 @@ if HAS_PYSIDE6:
 
             self._build_overlay_controls()
 
+        def _want_cover_movie(self) -> bool:
+            if not self._is_anim_cover or self.is_missing or self.anim_cover_mode == "off":
+                return False
+            if self.anim_cover_mode == "always":
+                return self._win_anim_active and self.isVisible()
+            return self._hovered and self.isVisible()
+
+        def _apply_movie_scaled_size(self, mv=None):
+            target_mv = mv if mv is not None else self._movie
+            if target_mv is None:
+                return
+            sw, sh = compute_movie_scaled_size(
+                self._movie_src_size[0], self._movie_src_size[1], self.width(), self.height()
+            )
+            try:
+                target_mv.setScaledSize(QSize(sw, sh))
+            except Exception:
+                pass
+
+        def _on_movie_frame(self, _frame_num: int = 0):
+            if not self.isVisible():
+                return
+            now = time.monotonic()
+            # Cap animated cover repaints to ~30 FPS per tile so high-tick GIFs/WebPs stay lightweight
+            if (now - self._movie_last_paint_ts) < 0.032:
+                return
+            self._movie_last_paint_ts = now
+            self.update()
+
         def _start_cover_movie(self):
-            if not self._is_anim_cover or self.is_missing or self._movie is not None:
+            if not self._is_anim_cover or self.is_missing or self.anim_cover_mode == "off":
+                return
+            if self._movie is not None:
+                try:
+                    if self._movie.state() == QMovie.MovieState.Paused:
+                        self._movie.setPaused(False)
+                    elif self._movie.state() != QMovie.MovieState.Running:
+                        self._movie.start()
+                except Exception:
+                    pass
                 return
             cov_p = self._cover_sig[0]
             if not cov_p or not os.path.isfile(cov_p):
                 return
+            try:
+                sz = QImageReader(cov_p).size()
+                self._movie_src_size = (sz.width(), sz.height()) if sz.isValid() else (0, 0)
+            except Exception:
+                self._movie_src_size = (0, 0)
             try:
                 mv = QMovie(cov_p, parent=self)
                 if not mv.isValid():
                     mv.deleteLater()
                     return
                 mv.setCacheMode(QMovie.CacheMode.CacheNone)
-                mv.frameChanged.connect(self.update)
+                self._apply_movie_scaled_size(mv)
+                mv.frameChanged.connect(self._on_movie_frame)
                 mv.start()
                 self._movie = mv
             except Exception:
@@ -1429,7 +1483,7 @@ if HAS_PYSIDE6:
             self._movie = None
             if mv is not None:
                 try:
-                    mv.frameChanged.disconnect(self.update)
+                    mv.frameChanged.disconnect(self._on_movie_frame)
                 except Exception:
                     pass
                 try:
@@ -1437,6 +1491,20 @@ if HAS_PYSIDE6:
                     mv.deleteLater()
                 except Exception:
                     pass
+
+        def set_window_anim_state(self, visible: bool, active: bool):
+            """Pause animated covers when window loses focus and stop/free decoders when hidden to tray."""
+            self._win_anim_active = bool(visible and active)
+            if not visible:
+                self._stop_cover_movie()
+                return
+            if self._want_cover_movie():
+                self._start_cover_movie()
+            elif self._movie is not None:
+                try:
+                    self._movie.setPaused(True)
+                except Exception:
+                    self._stop_cover_movie()
 
         def stop_timers(self):
             self._stop_cover_movie()
@@ -1451,6 +1519,8 @@ if HAS_PYSIDE6:
             super().showEvent(event)
             if self.is_running:
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+            if self._want_cover_movie():
+                self._start_cover_movie()
 
         def start_reveal_fade(self, delay_sec: float = 0.0):
             self._reveal_t = 0.0
@@ -1551,7 +1621,7 @@ if HAS_PYSIDE6:
                 if self.cover_pm is not None and not self.cover_pm.isNull() and (not prev_had_cov or new_cov_sig[0]):
                     self._cover_fade_t = 0.0
                     need_anim = True
-                if self._hovered and self._is_anim_cover:
+                if self._want_cover_movie():
                     self._start_cover_movie()
             if need_anim:
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
@@ -1610,6 +1680,8 @@ if HAS_PYSIDE6:
                 self.cover_pm = get_cached_cover_pixmap(
                     new_cov_sig[0], tw, th, is_missing=self.is_missing
                 )
+            if self._movie is not None:
+                self._apply_movie_scaled_size()
             self._apply_responsive_chrome(tw)
 
         def _build_overlay_controls(self):
@@ -1656,7 +1728,8 @@ if HAS_PYSIDE6:
         def enterEvent(self, event):
             self._hovered = True
             self._glint_t = 0.0
-            self._start_cover_movie()
+            if self._want_cover_movie():
+                self._start_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().enterEvent(event)
@@ -1664,14 +1737,16 @@ if HAS_PYSIDE6:
         def _sync_hover_after_edit(self):
             if not self.underMouse():
                 self._hovered = False
-                self._stop_cover_movie()
+                if self.anim_cover_mode == "hover":
+                    self._stop_cover_movie()
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 self.update()
 
         def leaveEvent(self, event):
             self._hovered = False
             self._pressed = False
-            self._stop_cover_movie()
+            if self.anim_cover_mode == "hover":
+                self._stop_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().leaveEvent(event)
@@ -1790,17 +1865,22 @@ if HAS_PYSIDE6:
 
             if self.cover_pm is not None and not self.cover_pm.isNull():
                 draw_pm = self.cover_pm
-                if self._movie is not None and self._movie.state() == QMovie.MovieState.Running:
+                src_rect = QRectF(0.0, 0.0, float(draw_pm.width()), float(draw_pm.height()))
+                if self._movie is not None and self._movie.state() in (QMovie.MovieState.Running, QMovie.MovieState.Paused):
                     cur_fr = self._movie.currentPixmap()
                     if not cur_fr.isNull():
                         draw_pm = cur_fr
+                        sx, sy, sw, sh = compute_center_crop_rect(
+                            cur_fr.width(), cur_fr.height(), rect.width(), rect.height()
+                        )
+                        src_rect = QRectF(sx, sy, sw, sh)
                 if self._cover_fade_t < 1.0:
                     p.save()
                     p.setOpacity(p.opacity() * ease_out_cubic(self._cover_fade_t))
-                    p.drawPixmap(rect, draw_pm, QRectF(0.0, 0.0, float(draw_pm.width()), float(draw_pm.height())))
+                    p.drawPixmap(rect, draw_pm, src_rect)
                     p.restore()
                 else:
-                    p.drawPixmap(rect, draw_pm, QRectF(0.0, 0.0, float(draw_pm.width()), float(draw_pm.height())))
+                    p.drawPixmap(rect, draw_pm, src_rect)
                 if ht > 0.02:
                     p.fillRect(rect, QColor(255, 255, 255, int(14 * ht)))
                 if 0.0 < self._glint_t < 1.0:

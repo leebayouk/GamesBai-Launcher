@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.3.0"
+APP_VERSION = "7.3.2"
 
 TARGET_FPS = 100
 
@@ -102,6 +102,10 @@ CPU_AFFINITY_PRESETS = [
 ]
 
 TILE_ASPECT_MODES = ("landscape", "portrait", "square")
+
+ANIMATED_COVER_MODES = ("always", "hover", "off")
+
+MAX_IMAGE_DOWNLOAD_MB = 50
 
 TILE_ASPECT_BASE_DIMS = {
     "landscape": (240, 214),

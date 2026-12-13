@@ -49,6 +49,7 @@ from .constants import (
     IGNORE_EXE_KEYWORDS,
     LEGACY_APP_REG_PATH,
     LEGACY_DATA_DIR,
+    MAX_IMAGE_DOWNLOAD_MB,
     NON_GAME_DESKTOP_EXES,
     NON_GAME_DESKTOP_NAMES,
     PROTECTED_PROCESSES,
@@ -61,6 +62,7 @@ from .constants import (
     STEAM_APPID_WATCH_ALIASES,
     SYSTEM_ICON_DLLS,
     THEMES,
+    ANIMATED_COVER_MODES,
     TILE_ASPECT_BASE_DIMS,
     TILE_ASPECT_MODES,
     VALORANT_LAUNCH_ARGS,
@@ -500,6 +502,7 @@ def default_data() -> dict:
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
             "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
             "tile_aspect": "portrait",   # "portrait" (2:3 box art), "landscape", "square"
+            "animated_covers_mode": "always",  # "always" (visible tiles), "hover", "off"
             "ui_font": "Segoe UI",
             "tile_font": "Default",
             "sound_muted": False,
@@ -654,6 +657,8 @@ def normalize_data_schema(raw: dict) -> dict:
         data["settings"]["win11_backdrop"] = "off"
     if data["settings"].get("tile_aspect", "portrait") not in TILE_ASPECT_MODES:
         data["settings"]["tile_aspect"] = "portrait"
+    if data["settings"].get("animated_covers_mode", "always") not in ANIMATED_COVER_MODES:
+        data["settings"]["animated_covers_mode"] = "always"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
     if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
@@ -1231,6 +1236,38 @@ def is_animated_image_file(file_path: str) -> bool:
     return False
 
 
+def compute_movie_scaled_size(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple:
+    """Compute aspect-preserving expand-fit decode size for QMovie.setScaledSize() to avoid full-res frame decoding."""
+    tw = max(32, int(target_w or 147))
+    th = max(32, int(target_h or 214))
+    sw = int(src_w or 0)
+    sh = int(src_h or 0)
+    if sw <= 0 or sh <= 0:
+        return tw, th
+    scale = max(tw / float(sw), th / float(sh))
+    # Never upscale beyond source resolution (wastes CPU/RAM without adding detail)
+    if scale >= 1.0:
+        return sw, sh
+    return max(tw, int(round(sw * scale))), max(th, int(round(sh * scale)))
+
+
+def compute_center_crop_rect(frame_w: int, frame_h: int, target_w: float, target_h: float) -> tuple:
+    """Return (sx, sy, sw, sh) source crop rectangle to center-crop a frame cleanly into target aspect ratio."""
+    fw = max(1.0, float(frame_w))
+    fh = max(1.0, float(frame_h))
+    tw = max(1.0, float(target_w))
+    th = max(1.0, float(target_h))
+    frame_ar = fw / fh
+    target_ar = tw / th
+    if abs(frame_ar - target_ar) < 0.005:
+        return 0.0, 0.0, fw, fh
+    if frame_ar > target_ar:
+        crop_w = fh * target_ar
+        return (fw - crop_w) * 0.5, 0.0, crop_w, fh
+    crop_h = fw / target_ar
+    return 0.0, (fh - crop_h) * 0.5, fw, crop_h
+
+
 def compute_play_stats(data: dict, today: datetime.date = None) -> dict:
     ref_day = today or datetime.date.today()
     hist = data.get("play_history", {})
@@ -1383,8 +1420,10 @@ def validate_image_url(url: str) -> str:
     return cleaned
 
 
-def download_image_bytes(url: str, timeout: int = 12) -> tuple:
+def download_image_bytes(url: str, timeout: int = 30, max_mb: int = MAX_IMAGE_DOWNLOAD_MB) -> tuple:
     cleaned = validate_image_url(url)
+    limit_mb = max(1, int(max_mb))
+    limit_bytes = limit_mb * 1024 * 1024
     req = urllib.request.Request(
         cleaned,
         headers={
@@ -1393,9 +1432,9 @@ def download_image_bytes(url: str, timeout: int = 12) -> tuple:
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(15 * 1024 * 1024 + 1)
-    if len(raw) > 15 * 1024 * 1024:
-        raise ValueError("Image is larger than 15 MB.")
+        raw = resp.read(limit_bytes + 1)
+    if len(raw) > limit_bytes:
+        raise ValueError(f"Image is larger than {limit_mb} MB.")
     ext = detect_image_extension(raw)
     if not ext:
         raise ValueError("The link did not return a valid image (PNG, JPG, WebP, GIF, BMP, or ICO).")

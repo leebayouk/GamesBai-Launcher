@@ -1,4 +1,4 @@
-"""Automated 120-group self-test suite for GamesBai Launcher."""
+"""Automated 122-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -26,6 +26,7 @@ from .constants import (
     FRAME_INTERVAL_MS,
     LEGACY_APP_REG_PATH,
     LIGHT_INTERVAL_MS,
+    MAX_IMAGE_DOWNLOAD_MB,
     POWER_PLAN_BALANCED,
     POWER_PLAN_HIGH_PERF,
     POWER_PLAN_ULTIMATE,
@@ -89,7 +90,9 @@ from .core import (
     clamp_window_geometry,
     clean_maintenance_targets,
     compute_adaptive_frame_interval,
+    compute_center_crop_rect,
     compute_directory_size_bytes,
+    compute_movie_scaled_size,
     compute_file_sha256,
     compute_play_stats,
     compute_tile_dimensions,
@@ -98,6 +101,7 @@ from .core import (
     configure_valorant_record,
     default_data,
     detect_resize_edges,
+    download_image_bytes,
     download_update_installer,
     ease_in_out_sine,
     ease_out_back,
@@ -176,7 +180,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.3.0 GamesBai Launcher test suite (120 groups)...")
+    print("Running v7.3.2 GamesBai Launcher test suite (122 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1518,7 +1522,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.3.0"
+        assert APP_VERSION == "7.3.2"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2148,11 +2152,50 @@ def run_self_tests() -> int:
         assert '_SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)' in _mw_txt
         assert "self._virtual_grid.trigger_reveal()" in _mw_txt
 
+        # 121. Always-On Optimized Animated Covers (tile-res setScaledSize, center-crop, 30 FPS cap & unfocus/tray pause)
+        assert default_data()["settings"]["animated_covers_mode"] == "always"
+        assert normalize_data_schema({"settings": {"animated_covers_mode": "invalid"}})["settings"]["animated_covers_mode"] == "always"
+        assert normalize_data_schema({"settings": {"animated_covers_mode": "hover"}})["settings"]["animated_covers_mode"] == "hover"
+        assert compute_movie_scaled_size(600, 900, 147, 214) == (147, 220)
+        assert compute_movie_scaled_size(120, 180, 147, 214) == (120, 180)  # Never upscales small GIFs
+        sx_c, sy_c, sw_c, sh_c = compute_center_crop_rect(300, 200, 150, 200)
+        assert abs(sx_c - 75.0) < 0.5 and abs(sw_c - 150.0) < 0.5 and abs(sh_c - 200.0) < 0.5
+        assert "def set_window_anim_state(self, visible: bool, active: bool):" in _ui_txt
+        assert "target_mv.setScaledSize(QSize(sw, sh))" in _ui_txt
+        assert "if (now - self._movie_last_paint_ts) < 0.032:" in _ui_txt
+        assert "_tile_w.set_window_anim_state(visible, active)" in _mw_txt
+
+        # 122. Large Animated WebP / Artwork Download Limit (50 MB default, configurable max_mb, 30s timeout)
+        assert MAX_IMAGE_DOWNLOAD_MB == 50
+        big_webp_18mb = b"RIFF\x20\x00\x00\x00WEBPVP8X" + b"\x00" * 10 + b"ANIM" + (b"\x00" * (18 * 1024 * 1024))
+        class _MockBigWebp(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(big_webp_18mb)))
+                self.end_headers()
+                self.wfile.write(big_webp_18mb)
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockBigWebp) as srv_bw:
+            port_bw = srv_bw.server_address[1]
+            t_bw = threading.Thread(target=srv_bw.serve_forever, daemon=True)
+            t_bw.start()
+            try:
+                raw_bw, ext_bw = download_image_bytes(f"http://127.0.0.1:{port_bw}/anim_cover.webp")
+                assert ext_bw == ".webp" and len(raw_bw) == len(big_webp_18mb)
+                got_over = False
+                try:
+                    download_image_bytes(f"http://127.0.0.1:{port_bw}/anim_cover.webp", max_mb=15)
+                except ValueError as over_exc:
+                    got_over = "larger than 15 mb" in str(over_exc).lower()
+                assert got_over is True
+            finally:
+                srv_bw.shutdown()
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 120 v7.3.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 122 v7.3.2 AUTOMATED TEST GROUPS PASSED!")
     return 0

@@ -477,6 +477,9 @@ if HAS_PYSIDE6:
 
             if hasattr(self, "canvas"):
                 self.canvas.set_power_interval(ms)
+            for _tile_w in list(self._tile_widgets.values()):
+                if hasattr(_tile_w, "set_window_anim_state"):
+                    _tile_w.set_window_anim_state(visible, active)
             if hasattr(self, "_clock_timer"):
                 if visible:
                     if not self._clock_timer.isActive():
@@ -2651,6 +2654,8 @@ if HAS_PYSIDE6:
                         tile_font=tile_font,
                         tile_scale=int(self.data["settings"].get("tile_scale", 80)),
                         tile_aspect=cur_aspect,
+                        anim_cover_mode=self.data["settings"].get("animated_covers_mode", "always"),
+                        window_active=(self.isVisible() and self.isActiveWindow()),
                     )
                     tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                     tile.customContextMenuRequested.connect(

@@ -954,7 +954,7 @@ if HAS_PYSIDE6:
 
                 def _worker():
                     try:
-                        raw, ext = download_image_bytes(url, timeout=12)
+                        raw, ext = download_image_bytes(url, timeout=30)
                         target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
                         target_dir.mkdir(parents=True, exist_ok=True)
                         dest = target_dir / f"web_{kind}_{gid}{ext}"
@@ -1064,6 +1064,28 @@ if HAS_PYSIDE6:
             ta_row.addStretch()
             ta_row.addWidget(cb_tile_aspect)
             lay.addLayout(ta_row)
+
+            # 1c) Animated Covers Mode (Always play visible tiles / Hover only / Static off)
+            ac_row = QHBoxLayout()
+            ac_row.setSpacing(10)
+            ac_row.addWidget(QLabel("Animated covers:"))
+            cb_anim_cov = ModernComboBox()
+            ac_opts = [
+                ("always", "Always play (visible tiles)"),
+                ("hover", "Play on hover only"),
+                ("off", "Static (off)"),
+            ]
+            for _ack, _acl in ac_opts:
+                cb_anim_cov.addItem(_acl, _ack)
+            cur_ac = s.get("animated_covers_mode", "always")
+            ac_keys = [k for k, _ in ac_opts]
+            cb_anim_cov.setCurrentIndex(ac_keys.index(cur_ac) if cur_ac in ac_keys else 0)
+            cb_anim_cov.setFixedSize(cb_w, 34)
+            cb_anim_cov.setStyleSheet(combo_ss)
+            ac_row.addStretch()
+            ac_row.addWidget(cb_anim_cov)
+            lay.addLayout(ac_row)
+            _s_hint("Always play animates visible GIF/WebP/APNG covers at tile resolution (30 FPS cap) and auto-pauses when unfocused or hidden.")
 
             # 2) Tile Font Picker
             tf_row = QHBoxLayout()
@@ -1575,6 +1597,7 @@ if HAS_PYSIDE6:
             def _apply_settings():
                 s["glass_blur"] = int(sld_blur.value())
                 s["tile_aspect"] = str(cb_tile_aspect.currentData() or "landscape")
+                s["animated_covers_mode"] = str(cb_anim_cov.currentData() or "always")
                 s["tile_font"] = cb_tile_font.currentText()
                 s["ui_font"] = cb_ui_font.currentFont().family()
                 s["accent_override"] = acc_state["accent"]
