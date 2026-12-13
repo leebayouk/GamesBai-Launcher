@@ -63,6 +63,7 @@ from .constants import (
     SYSTEM_ICON_DLLS,
     THEMES,
     ANIMATED_COVER_MODES,
+    MOTION_PRESETS,
     TILE_ASPECT_BASE_DIMS,
     TILE_ASPECT_MODES,
     VALORANT_LAUNCH_ARGS,
@@ -251,6 +252,70 @@ def ease_out_back(t: float, overshoot: float = 1.45) -> float:
 def ease_in_out_sine(t: float) -> float:
     x = max(0.0, min(1.0, float(t)))
     return -(math.cos(math.pi * x) - 1.0) / 2.0
+
+
+def get_motion_profile(preset: str = "balanced") -> dict:
+    """Return tuned 60+ FPS animation physics parameters for the selected motion feel preset."""
+    key = (preset or "balanced").strip().lower()
+    if key == "snappy":
+        return {
+            "preset": "snappy",
+            "hover_speed": 34.0,
+            "press_speed": 42.0,
+            "glow_speed": 14.0,
+            "ripple_dur": 0.22,
+            "ripple_alpha": 64,
+            "lift_px": 1.4,
+            "glint_dur": 0.32,
+            "rail_stiffness": 460.0,
+            "rail_damping": 34.0,
+            "scroll_drag": 15.5,
+            "reduced": False,
+        }
+    if key == "fluid":
+        return {
+            "preset": "fluid",
+            "hover_speed": 18.0,
+            "press_speed": 26.0,
+            "glow_speed": 6.5,
+            "ripple_dur": 0.38,
+            "ripple_alpha": 82,
+            "lift_px": 2.4,
+            "glint_dur": 0.52,
+            "rail_stiffness": 280.0,
+            "rail_damping": 24.0,
+            "scroll_drag": 10.8,
+            "reduced": False,
+        }
+    if key == "reduced":
+        return {
+            "preset": "reduced",
+            "hover_speed": 90.0,
+            "press_speed": 90.0,
+            "glow_speed": 40.0,
+            "ripple_dur": 0.12,
+            "ripple_alpha": 0,
+            "lift_px": 0.0,
+            "glint_dur": 0.0,
+            "rail_stiffness": 800.0,
+            "rail_damping": 60.0,
+            "scroll_drag": 22.0,
+            "reduced": True,
+        }
+    return {
+        "preset": "balanced",
+        "hover_speed": 26.0,
+        "press_speed": 34.0,
+        "glow_speed": 9.5,
+        "ripple_dur": 0.28,
+        "ripple_alpha": 72,
+        "lift_px": 1.8,
+        "glint_dur": 0.42,
+        "rail_stiffness": 370.0,
+        "rail_damping": 29.0,
+        "scroll_drag": 13.2,
+        "reduced": False,
+    }
 
 
 def exp_damp(current: float, target: float, speed: float, dt: float) -> float:
@@ -498,7 +563,8 @@ def default_data() -> dict:
             "glass_blur": 0,           # 0..100 glass translucency/highlight intensity
             "win11_backdrop": "off",     # "off", "mica", "acrylic", "mica_alt" (off = lowest GPU/RAM)
             "win11_backdrop_user_set": False,
-            "adaptive_glow": False,
+            "adaptive_glow": True,
+            "motion_preset": "balanced",
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
             "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
             "tile_aspect": "portrait",   # "portrait" (2:3 box art), "landscape", "square"
@@ -659,6 +725,8 @@ def normalize_data_schema(raw: dict) -> dict:
         data["settings"]["tile_aspect"] = "portrait"
     if data["settings"].get("animated_covers_mode", "always") not in ANIMATED_COVER_MODES:
         data["settings"]["animated_covers_mode"] = "always"
+    if data["settings"].get("motion_preset", "balanced") not in MOTION_PRESETS:
+        data["settings"]["motion_preset"] = "balanced"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
     if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):

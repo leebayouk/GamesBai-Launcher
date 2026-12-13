@@ -16,6 +16,8 @@ from .constants import (
     DEFAULT_STOREFRONT_CLIENTS,
     GITHUB_REPO,
     ICONS_DIR,
+    MOTION_PRESETS,
+    MOTION_PRESET_LABELS,
     SOUNDS_DIR,
     TILE_ASPECT_LABELS,
     TILE_ASPECT_MODES,
@@ -1184,6 +1186,30 @@ if HAS_PYSIDE6:
             lay.addLayout(bd_row)
             _s_hint("Applies native Windows 11 Mica/Acrylic transparency behind the window. Keep Off for lowest GPU/RAM usage.")
 
+            mf_row = QHBoxLayout()
+            mf_row.setSpacing(10)
+            mf_row.addWidget(QLabel("Motion feel:"))
+            mf_row.addStretch()
+            cb_motion = ModernComboBox()
+            for _mk in MOTION_PRESETS:
+                cb_motion.addItem(MOTION_PRESET_LABELS[_mk], _mk)
+            cur_mp = s.get("motion_preset", "balanced")
+            cb_motion.setCurrentIndex(MOTION_PRESETS.index(cur_mp) if cur_mp in MOTION_PRESETS else 1)
+            cb_motion.setFixedSize(cb_w, 34)
+            cb_motion.setStyleSheet(combo_ss)
+            mf_row.addWidget(cb_motion)
+            lay.addLayout(mf_row)
+            _s_hint("Tunes hover lift, click ripples, spring rails, ambient glow speed, and scroll momentum (0% idle CPU).")
+
+            amb_row = QHBoxLayout()
+            amb_row.addWidget(QLabel("Adaptive ambient glow:"))
+            amb_row.addStretch()
+            sw_adaptive_glow = ToggleSwitch(bool(s.get("adaptive_glow", True)))
+            sw_adaptive_glow.accent = t["accent"]
+            amb_row.addWidget(sw_adaptive_glow)
+            lay.addLayout(amb_row)
+            _s_hint("Smoothly shifts the background ambient glow to match the hovered game's cover artwork (0% idle CPU).")
+
             ag_row = QHBoxLayout()
             ag_row.addWidget(QLabel("Xbox controller navigation:"))
             ag_row.addStretch()
@@ -1609,6 +1635,8 @@ if HAS_PYSIDE6:
                         self.theme_dots["custom"].update()
                 s["win11_backdrop"] = bd_keys[cb_backdrop.currentIndex()]
                 s["win11_backdrop_user_set"] = True
+                s["motion_preset"] = str(cb_motion.currentData() or "balanced")
+                s["adaptive_glow"] = bool(sw_adaptive_glow._checked)
                 s["controller_nav"] = bool(sw_controller._checked)
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
                 s["auto_game_mode"] = bool(sw_gamemode._checked)

@@ -54,6 +54,7 @@ from .win32_api import (
     get_gpu_preference,
     get_steam_path,
     get_windows_game_mode,
+    get_windows_memory_status,
     is_process_running_by_name,
     launch_elevated_and_wait,
     list_windows_power_plans,
@@ -206,6 +207,8 @@ if HAS_PYSIDE6:
         app_brand_icon,
         evict_cached_cover_path,
         evict_cached_icon_path,
+        get_cover_dominant_hex,
+        set_active_motion_preset,
         style_transparent_scroll_area,
         svg_icon,
         svg_pixmap,
@@ -1599,6 +1602,13 @@ if HAS_PYSIDE6:
             self.grid_hdr_lbl = QLabel("ALL GAMES (0)")
             self.grid_hdr_lbl.setStyleSheet("color: #f3f4f6; font-size: 13px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
             sb_row.addWidget(self.grid_hdr_lbl)
+            self.running_hdr_pill = QLabel("")
+            self.running_hdr_pill.setFixedHeight(22)
+            self.running_hdr_pill.setStyleSheet(
+                "background: rgba(22, 101, 52, 215); color: #bbf7d0; border: 1px solid rgba(74, 222, 128, 120); border-radius: 11px; padding: 0 9px; font-size: 10.5px; font-weight: 800;"
+            )
+            self.running_hdr_pill.hide()
+            sb_row.addWidget(self.running_hdr_pill)
             sb_row.addStretch()
             self._store_pill_btns = {}
             self._store_pill_meta = {
@@ -1732,6 +1742,9 @@ if HAS_PYSIDE6:
             st_lay.setContentsMargins(16, 0, 10, 0)
             self.status_lbl = QLabel("")
             self.status_lbl.setStyleSheet("color: #8b8ca6; font-size: 12px; border: none; background: transparent;")
+            self.ram_lbl = QLabel("")
+            self.ram_lbl.setStyleSheet("color: #7c7e99; font-size: 11.5px; border: none; background: transparent;")
+            self.ram_lbl.hide()
             self.clock_lbl = QLabel("")
             self.clock_lbl.setStyleSheet("color: #8b8ca6; font-size: 12px; border: none; background: transparent;")
             self.footer_count_lbl = QLabel("0 games")
@@ -1742,6 +1755,8 @@ if HAS_PYSIDE6:
 
             st_lay.addWidget(self.status_lbl)
             st_lay.addStretch()
+            st_lay.addWidget(self.ram_lbl)
+            st_lay.addSpacing(10)
             st_lay.addWidget(self.clock_lbl)
             st_lay.addSpacing(12)
             st_lay.addWidget(self.footer_count_lbl)
@@ -1794,6 +1809,7 @@ if HAS_PYSIDE6:
                 self.sfx.play("click")
                 save_data(self.data, self.reg_path)
             t = self._cur_theme()
+            set_active_motion_preset(self.data["settings"].get("motion_preset", "balanced"))
 
             ui_font = self.data["settings"].get("ui_font", "Segoe UI")
             if getattr(self, "_applied_ui_font", None) != ui_font:
@@ -1810,7 +1826,7 @@ if HAS_PYSIDE6:
                 except Exception:
                     pass
             self.canvas.bg_color = t["bg"]
-            self.canvas.glow_color = t["glow"]
+            self.canvas.set_ambient_glow_hex(t["glow"], animate=False)
             self.canvas.backdrop_translucent = win11_glass
             self.canvas.update()
             self._update_shell_rounding()
@@ -2022,6 +2038,21 @@ if HAS_PYSIDE6:
                         f"QPushButton:hover {{ background: #22253a; border-color: {t['accent']}; color: #ffffff; }}"
                     )
             self._sync_store_pill_rail(animate=animate_rail)
+
+        def reset_library_filters(self):
+            self.sfx.play("click")
+            self.search_input.blockSignals(True)
+            self.search_input.clear()
+            self.search_input.blockSignals(False)
+            self.store_filter = "all"
+            self.current_filter = "all"
+            self.clear_selection(rerender=False)
+            self._update_nav_styles()
+            self._sync_sidebar_rail(animate=True)
+            self._update_store_pills(animate_rail=True)
+            self.render_games()
+            if self._virtual_grid is not None:
+                self._virtual_grid.trigger_reveal()
 
         def set_store_filter(self, sf: str):
             if self.store_filter == sf:
@@ -2313,6 +2344,26 @@ if HAS_PYSIDE6:
                 except Exception as exc:
                     self.notify(f"Could not start automatic installer: {exc}", "#ea580c")
             QTimer.singleShot(400, _launch_installer)
+
+        def _on_tile_hovered(self, gid: str):
+            if not hasattr(self, "canvas") or not self.data["settings"].get("adaptive_glow", True):
+                return
+            t = self._cur_theme()
+            if not gid:
+                self.canvas.set_ambient_glow_boost(False)
+                self.canvas.set_ambient_glow_hex(t["glow"], animate=True)
+                return
+            tile = self._tile_widgets.get(gid)
+            game = tile.game if tile is not None else next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            dom_hex = (game.get("custom_color") or "").strip()
+            if not dom_hex:
+                cov_p = game.get("cover_path", "")
+                pm = tile.cover_pm if (tile is not None and tile.cover_pm is not None and not tile.cover_pm.isNull()) else None
+                dom_hex = get_cover_dominant_hex(cov_p, pm=pm)
+            self.canvas.set_ambient_glow_boost(True)
+            self.canvas.set_ambient_glow_hex(dom_hex or t["glow"], animate=True)
 
         def _on_tile_reordered(self, src_gid: str, dst_gid: str):
             if reorder_games_custom(self.data["games"], src_gid, dst_gid):
@@ -2649,10 +2700,24 @@ if HAS_PYSIDE6:
 
             if not filtered:
                 self.library_lay.addStretch()
-                lbl = QLabel("No games in this view.")
+                lbl = QLabel("No games match this view.")
                 lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                lbl.setStyleSheet("color: #8b8ca6; font-size: 16px;")
+                lbl.setStyleSheet("color: #9ea0b8; font-size: 16px; font-weight: 600;")
                 self.library_lay.addWidget(lbl)
+                if self.search_input.text().strip() or self.store_filter != "all" or self.current_filter != "all":
+                    rst_row = QHBoxLayout()
+                    rst_row.addStretch()
+                    b_rst = RippleButton("Reset Filters")
+                    b_rst.setFixedHeight(34)
+                    b_rst.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_rst.setStyleSheet(
+                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 17px; padding: 0 18px; font-size: 12.5px; font-weight: 700; }}"
+                        f"QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}"
+                    )
+                    b_rst.clicked.connect(self.reset_library_filters)
+                    rst_row.addWidget(b_rst)
+                    rst_row.addStretch()
+                    self.library_lay.addLayout(rst_row)
                 self.library_lay.addStretch()
                 return
 
@@ -2700,6 +2765,7 @@ if HAS_PYSIDE6:
                         lambda pos, g_id=gid_i, w=tile: self._show_card_menu(g_id, w.mapToGlobal(pos))
                     )
                     tile.tile_clicked.connect(self._on_tile_clicked)
+                    tile.tile_hovered.connect(self._on_tile_hovered)
                     tile.tile_reordered.connect(self._on_tile_reordered)
                     tile.inspect_requested.connect(self.open_game_inspector)
                     tile.title_w.renamed.connect(lambda new_name, g_id=gid_i: self.rename_game(g_id, new_name))
@@ -2808,6 +2874,7 @@ if HAS_PYSIDE6:
                 lambda pos, g_id=gid, w=row: self._show_card_menu(g_id, w.mapToGlobal(pos))
             )
             row.tile_clicked.connect(self._on_tile_clicked)
+            row.tile_hovered.connect(self._on_tile_hovered)
             row.tile_reordered.connect(self._on_tile_reordered)
             row.inspect_requested.connect(self.open_game_inspector)
 
@@ -3758,6 +3825,13 @@ if HAS_PYSIDE6:
                     threading.Thread(target=run_action_command, args=(cmd, False, 12), daemon=True).start()
 
         def _update_now_playing_bar(self):
+            cnt = len(self.running_sessions)
+            if hasattr(self, "running_hdr_pill"):
+                if cnt > 0:
+                    self.running_hdr_pill.setText(f"● {cnt} RUNNING")
+                    self.running_hdr_pill.show()
+                else:
+                    self.running_hdr_pill.hide()
             if not self.running_sessions:
                 self.now_playing_bar.hide()
                 return
@@ -4235,6 +4309,14 @@ if HAS_PYSIDE6:
             now = datetime.datetime.now()
             fmt = "%a %#d %b  %H:%M" if sys.platform == "win32" else "%a %-d %b  %H:%M"
             self.clock_lbl.setText(now.strftime(fmt))
+            if hasattr(self, "ram_lbl"):
+                mem = get_windows_memory_status()
+                if mem.get("ok"):
+                    self.ram_lbl.setText(f"RAM {int(mem['used_pct'])}%")
+                    self.ram_lbl.setToolTip(f"{fmt_bytes(mem['avail_bytes'])} free of {fmt_bytes(mem['total_bytes'])}")
+                    self.ram_lbl.show()
+                else:
+                    self.ram_lbl.hide()
 
 
 def signal_existing_instance() -> bool:

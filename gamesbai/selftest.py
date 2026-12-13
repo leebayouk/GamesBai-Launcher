@@ -1,4 +1,4 @@
-"""Automated 125-group self-test suite for GamesBai Launcher."""
+"""Automated 127-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -27,6 +27,7 @@ from .constants import (
     LEGACY_APP_REG_PATH,
     LIGHT_INTERVAL_MS,
     MAX_IMAGE_DOWNLOAD_MB,
+    MOTION_PRESETS,
     POWER_PLAN_BALANCED,
     POWER_PLAN_HIGH_PERF,
     POWER_PLAN_ULTIMATE,
@@ -121,6 +122,7 @@ from .core import (
     fmt_bytes,
     format_release_notes_html,
     get_maintenance_targets,
+    get_motion_profile,
     get_steam_watch_candidates,
     get_storage_file_path,
     is_animated_image_file,
@@ -181,7 +183,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.3.3 GamesBai Launcher test suite (125 groups)...")
+    print("Running v7.4.0 GamesBai Launcher test suite (127 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1523,7 +1525,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.3.3"
+        assert APP_VERSION == "7.4.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2252,11 +2254,34 @@ def run_self_tests() -> int:
         for _rm_svg in ("eye", "edit", "trash", "more"):
             assert _rm_svg not in SVG_ICONS, f"Unused SVG icon still in SVG_ICONS: {_rm_svg}"
 
+        # 126. UI Motion Upgrades (tactile RippleButton, tile click ripple + launch halo, adaptive ambient glow)
+        assert default_data()["settings"]["adaptive_glow"] is True
+        assert "def set_ambient_glow_hex(self, hex_color: str, animate: bool = True):" in _ui_txt
+        assert "def get_cover_dominant_hex(cover_path: str, pm=None) -> str:" in _ui_txt
+        assert "def _step_ripple(self, dt: float) -> bool:" in _ui_txt
+        assert "tile_hovered = Signal(str)" in _ui_txt
+        assert "def _on_tile_hovered(self, gid: str):" in _mw_txt
+        assert "Adaptive ambient glow:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+
+        # 127. Tuned Animation Feel Presets & Additional UI Revisions (hover play badge, list ripple, reset filters, header running pill, footer RAM)
+        assert default_data()["settings"]["motion_preset"] == "balanced"
+        assert normalize_data_schema({"settings": {"motion_preset": "bogus"}})["settings"]["motion_preset"] == "balanced"
+        for _mp in MOTION_PRESETS:
+            _prof = get_motion_profile(_mp)
+            assert _prof["preset"] == _mp and _prof["hover_speed"] > 0 and _prof["scroll_drag"] > 0
+        assert get_motion_profile("snappy")["hover_speed"] > get_motion_profile("balanced")["hover_speed"] > get_motion_profile("fluid")["hover_speed"]
+        assert get_motion_profile("reduced")["reduced"] is True and get_motion_profile("reduced")["lift_px"] == 0.0
+        assert "def set_active_motion_preset(preset: str) -> dict:" in _ui_txt
+        assert "def _step_row_ripple(self, dt: float) -> bool:" in _ui_txt
+        assert "def reset_library_filters(self):" in _mw_txt
+        assert "self.running_hdr_pill" in _mw_txt and "self.ram_lbl" in _mw_txt
+        assert "Motion feel:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 125 v7.3.3 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 127 v7.4.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

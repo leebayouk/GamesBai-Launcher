@@ -36,9 +36,11 @@ from .core import (
     ease_out_cubic,
     exp_damp,
     extract_best_ico_frame,
+    extract_dominant_hex_from_rgb_samples,
     fmt_bytes,
     fmt_last_played,
     fmt_playtime,
+    get_motion_profile,
     is_animated_image_file,
     is_game_missing,
     make_variant_label,
@@ -336,6 +338,34 @@ if HAS_PYSIDE6:
 
     _COVER_ART_CACHE = {}
 
+    _COVER_DOM_COLOR_CACHE = {}
+
+    def get_cover_dominant_hex(cover_path: str, pm=None) -> str:
+        """Extract and cache a vibrant dominant hex color from a tiny 12x12 sample of a cover pixmap."""
+        if not cover_path and pm is None:
+            return ""
+        mt = _safe_mtime_ns(cover_path) if cover_path else 0
+        ckey = (cover_path or "", mt)
+        if cover_path and ckey in _COVER_DOM_COLOR_CACHE:
+            return _COVER_DOM_COLOR_CACHE[ckey]
+        src_pm = pm
+        if src_pm is None and cover_path and os.path.isfile(cover_path):
+            src_pm = load_best_pixmap(cover_path)
+        if src_pm is None or src_pm.isNull():
+            return ""
+        tiny = src_pm.toImage().scaled(12, 12, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+        samples = []
+        for y in range(tiny.height()):
+            for x in range(tiny.width()):
+                c = tiny.pixelColor(x, y)
+                samples.append((c.red(), c.green(), c.blue()))
+        dom = extract_dominant_hex_from_rgb_samples(samples)
+        if cover_path:
+            if len(_COVER_DOM_COLOR_CACHE) >= 128:
+                _COVER_DOM_COLOR_CACHE.pop(next(iter(_COVER_DOM_COLOR_CACHE)))
+            _COVER_DOM_COLOR_CACHE[ckey] = dom
+        return dom
+
     def _safe_mtime_ns(path: str) -> int:
         if not path:
             return 0
@@ -444,9 +474,56 @@ if HAS_PYSIDE6:
 
     _SMOOTH_CLOCK = _SmoothFrameClock()
 
+    _ACTIVE_MOTION_PROFILE = get_motion_profile("balanced")
+
+    def set_active_motion_preset(preset: str) -> dict:
+        """Update global active motion profile used by interactive widgets."""
+        global _ACTIVE_MOTION_PROFILE
+        _ACTIVE_MOTION_PROFILE = get_motion_profile(preset)
+        return _ACTIVE_MOTION_PROFILE
+
     class RippleButton(QPushButton):
-        """Lightweight QPushButton with zero background timers."""
-        pass
+        """Lightweight QPushButton with on-demand 60 FPS tactile click ripple (0% idle CPU)."""
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._ripple_t = 1.0
+            self._ripple_pos = QPointF(0.0, 0.0)
+            self._anim_key = ("ripple_btn", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+
+        def hideEvent(self, event):
+            _SMOOTH_CLOCK.remove(self._anim_key)
+            self._ripple_t = 1.0
+            super().hideEvent(event)
+
+        def mousePressEvent(self, event):
+            if event.button() == Qt.MouseButton.LeftButton and not _ACTIVE_MOTION_PROFILE["reduced"]:
+                self._ripple_pos = event.position()
+                self._ripple_t = 0.0
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_ripple)
+                self.update()
+            super().mousePressEvent(event)
+
+        def _step_ripple(self, dt: float) -> bool:
+            dur = max(0.10, float(_ACTIVE_MOTION_PROFILE["ripple_dur"]))
+            self._ripple_t = min(1.0, self._ripple_t + dt / dur)
+            self.update()
+            return self._ripple_t < 1.0
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                clip = QPainterPath()
+                clip.addRoundedRect(QRectF(self.rect()), 10.0, 10.0)
+                p.setClipPath(clip)
+                prog = ease_out_cubic(self._ripple_t)
+                max_r = math.hypot(self.width(), self.height()) * 0.72
+                alpha = int(_ACTIVE_MOTION_PROFILE["ripple_alpha"] * (1.0 - prog))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, max(0, alpha)))
+                p.drawEllipse(self._ripple_pos, max_r * prog, max_r * prog)
 
     class StartupSplash(QDialog):
         intro_finished = Signal()
@@ -751,7 +828,7 @@ if HAS_PYSIDE6:
                 self._scroll_pos = hi
                 self._velocity = 0.0
             sb.setValue(int(round(self._scroll_pos)))
-            self._velocity *= math.exp(-13.2 * dt)
+            self._velocity *= math.exp(-float(_ACTIVE_MOTION_PROFILE["scroll_drag"]) * dt)
             return abs(self._velocity) >= 8.0
 
     class AnimatedParticleCanvas(QWidget):
@@ -763,9 +840,63 @@ if HAS_PYSIDE6:
             self.backdrop_translucent = False
             self._bg_cache_pm = None
             self._bg_cache_key = None
+            self._cur_glow_rgb = [124.0, 58.0, 237.0]
+            self._tgt_glow_rgb = [124.0, 58.0, 237.0]
+            self._glow_boost = 0.0
+            self._tgt_glow_boost = 0.0
+            self._anim_key = ("ambient_glow", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+
+        def set_ambient_glow_boost(self, boost: bool):
+            self._tgt_glow_boost = 1.0 if boost else 0.0
+            if not self.isVisible() or _ACTIVE_MOTION_PROFILE["reduced"]:
+                self._glow_boost = self._tgt_glow_boost
+                self.update()
+                return
+            _SMOOTH_CLOCK.add(self._anim_key, self._step_glow)
+
+        def set_ambient_glow_hex(self, hex_color: str, animate: bool = True):
+            """Smoothly glide the canvas ambient glow toward a hovered game's dominant cover color (0% idle CPU)."""
+            c = QColor(hex_color or self.glow_color)
+            if not c.isValid():
+                return
+            tgt = [float(c.red()), float(c.green()), float(c.blue())]
+            self._tgt_glow_rgb = tgt
+            if not animate or not self.isVisible() or _ACTIVE_MOTION_PROFILE["reduced"]:
+                self._cur_glow_rgb = list(tgt)
+                self._glow_boost = self._tgt_glow_boost
+                self.glow_color = c.name()
+                _SMOOTH_CLOCK.remove(self._anim_key)
+                self.update()
+                return
+            _SMOOTH_CLOCK.add(self._anim_key, self._step_glow)
+
+        def _step_glow(self, dt: float) -> bool:
+            speed = float(_ACTIVE_MOTION_PROFILE["glow_speed"])
+            done = True
+            for i in range(3):
+                nxt = exp_damp(self._cur_glow_rgb[i], self._tgt_glow_rgb[i], speed, dt)
+                if abs(self._tgt_glow_rgb[i] - nxt) >= 0.8:
+                    self._cur_glow_rgb[i] = nxt
+                    done = False
+                else:
+                    self._cur_glow_rgb[i] = self._tgt_glow_rgb[i]
+            nxt_b = exp_damp(self._glow_boost, self._tgt_glow_boost, speed, dt)
+            if abs(self._tgt_glow_boost - nxt_b) >= 0.015:
+                self._glow_boost = nxt_b
+                done = False
+            else:
+                self._glow_boost = self._tgt_glow_boost
+            r, g, b = (max(0, min(255, int(round(x)))) for x in self._cur_glow_rgb)
+            new_hex = f"#{r:02x}{g:02x}{b:02x}"
+            if new_hex != self.glow_color or not done:
+                self.glow_color = new_hex
+                self.update()
+            return not done
 
         def set_power_interval(self, ms: int):
             if ms <= 0:
+                _SMOOTH_CLOCK.remove(self._anim_key)
                 self.release_cache()
 
         def release_cache(self):
@@ -776,7 +907,8 @@ if HAS_PYSIDE6:
         def _get_cached_bg(self, w: int, h: int) -> QPixmap:
             bw = max(1, w // 2)
             bh = max(1, h // 2)
-            key = (bw, bh, self.bg_color, self.glow_color, self.backdrop_translucent)
+            boost_q = int(round(self._glow_boost * 20))
+            key = (bw, bh, self.bg_color, self.glow_color, self.backdrop_translucent, boost_q)
             if self._bg_cache_key == key and self._bg_cache_pm is not None:
                 return self._bg_cache_pm
 
@@ -791,7 +923,7 @@ if HAS_PYSIDE6:
 
             gc = QColor(self.glow_color)
             g1 = QRadialGradient(QPointF(bw * 0.35, bh * 0.16), max(bw, bh) * 0.58)
-            g1.setColorAt(0.0, QColor(gc.red(), gc.green(), gc.blue(), 46))
+            g1.setColorAt(0.0, QColor(gc.red(), gc.green(), gc.blue(), 46 + int(round(20 * self._glow_boost))))
             g1.setColorAt(1.0, QColor(0, 0, 0, 0))
             bp.fillRect(0, 0, bw, bh, QBrush(g1))
 
@@ -1364,6 +1496,7 @@ if HAS_PYSIDE6:
         tile_clicked = Signal(str, object)
         tile_reordered = Signal(str, str)
         inspect_requested = Signal(str)
+        tile_hovered = Signal(str)
 
         def __init__(
             self,
@@ -1407,6 +1540,8 @@ if HAS_PYSIDE6:
             self._pressed = False
             self._press_t = 0.0
             self._launch_pulse_t = 0.0
+            self._ripple_t = 1.0
+            self._ripple_pos = QPointF(0.0, 0.0)
             self._fav_pop_t = 1.0
             self._cover_fade_t = 1.0
             self._reveal_t = 1.0
@@ -1582,9 +1717,13 @@ if HAS_PYSIDE6:
 
         def _step_hover(self, dt: float) -> bool:
             keep = False
+            prof = _ACTIVE_MOTION_PROFILE
             target = 1.0 if self._hovered else 0.0
             if abs(target - self._hover_t) >= 0.008:
-                self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)
+                if prof["hover_speed"] == 26.0:
+                    self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)
+                else:
+                    self._hover_t = exp_damp(self._hover_t, target, float(prof["hover_speed"]), dt)
                 if abs(target - self._hover_t) < 0.008:
                     self._hover_t = target
                 else:
@@ -1593,13 +1732,17 @@ if HAS_PYSIDE6:
                 self._hover_t = target
 
             if self._glint_t < 1.0:
-                self._glint_t = min(1.0, self._glint_t + dt / 0.42)
-                if self._glint_t < 1.0:
-                    keep = True
+                gdur = float(prof["glint_dur"])
+                if gdur <= 0.0:
+                    self._glint_t = 1.0
+                else:
+                    self._glint_t = min(1.0, self._glint_t + dt / gdur)
+                    if self._glint_t < 1.0:
+                        keep = True
 
             p_target = 1.0 if self._pressed else 0.0
             if abs(p_target - self._press_t) >= 0.01:
-                self._press_t = exp_damp(self._press_t, p_target, 34.0, dt)
+                self._press_t = exp_damp(self._press_t, p_target, float(prof["press_speed"]), dt)
                 if abs(p_target - self._press_t) < 0.01:
                     self._press_t = p_target
                 else:
@@ -1608,8 +1751,14 @@ if HAS_PYSIDE6:
                 self._press_t = p_target
 
             if self._launch_pulse_t > 0.0:
-                self._launch_pulse_t = max(0.0, self._launch_pulse_t - dt / 0.36)
+                self._launch_pulse_t = max(0.0, self._launch_pulse_t - dt / 0.40)
                 if self._launch_pulse_t > 0.0:
+                    keep = True
+
+            if self._ripple_t < 1.0:
+                rdur = max(0.10, float(prof["ripple_dur"]))
+                self._ripple_t = min(1.0, self._ripple_t + dt / rdur)
+                if self._ripple_t < 1.0:
                     keep = True
 
             if self._fav_pop_t < 1.0:
@@ -1785,6 +1934,7 @@ if HAS_PYSIDE6:
         def enterEvent(self, event):
             self._hovered = True
             self._glint_t = 0.0
+            self.tile_hovered.emit(self.gid)
             if self._want_cover_movie():
                 self._start_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
@@ -1802,6 +1952,7 @@ if HAS_PYSIDE6:
         def leaveEvent(self, event):
             self._hovered = False
             self._pressed = False
+            self.tile_hovered.emit("")
             if self.anim_cover_mode == "hover":
                 self._stop_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
@@ -1823,6 +1974,8 @@ if HAS_PYSIDE6:
                 return
             if event.button() == Qt.MouseButton.LeftButton and not self._is_interactive_child(event.position().toPoint()):
                 self._press_pos = event.position().toPoint()
+                self._ripple_pos = event.position()
+                self._ripple_t = 0.0
                 self._pressed = True
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 event.accept()
@@ -1891,6 +2044,9 @@ if HAS_PYSIDE6:
                 p.scale(sc, sc)
                 p.translate(-w * 0.5, -h * 0.5)
             ht = ease_out_cubic(self._hover_t)
+            lift = float(_ACTIVE_MOTION_PROFILE["lift_px"]) * ht
+            if lift > 0.01:
+                p.translate(0.0, -lift)
             inset = 3.0 - 2.2 * ht
             rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
             ckey = (w, h, round(inset, 2))
@@ -2053,6 +2209,30 @@ if HAS_PYSIDE6:
                 else:
                     p.drawPixmap(sx, sy, star_pm)
 
+            # 5b) Hover quick-launch play badge (zero extra child widgets, drawn only when hovered & playable)
+            if ht > 0.05 and not self.is_missing and not self.is_running and not self.is_selected:
+                b_sz = 26.0 if self.width() < 205 else 30.0
+                b_sc = 0.72 + 0.28 * ease_out_back(min(1.0, ht), overshoot=1.35)
+                bx = rect.right() - b_sz * 0.5 - 10.0
+                by = rect.y() + 10.0 + (22.0 if is_fav else 0.0) + b_sz * 0.5
+                p.save()
+                p.setOpacity(p.opacity() * min(1.0, ht * 1.15))
+                p.translate(bx, by)
+                p.scale(b_sc, b_sc)
+                p.setPen(QPen(QColor(255, 255, 255, 95), 1.1))
+                p.setBrush(QColor(self.theme["btn"]))
+                p.drawEllipse(QPointF(0.0, 0.0), b_sz * 0.5, b_sz * 0.5)
+                tri = QPainterPath()
+                r_tri = b_sz * 0.20
+                tri.moveTo(-r_tri * 0.65, -r_tri)
+                tri.lineTo(r_tri * 1.15, 0.0)
+                tri.lineTo(-r_tri * 0.65, r_tri)
+                tri.closeSubpath()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#0e0b16"))
+                p.drawPath(tri)
+                p.restore()
+
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)
             if self.is_selected:
@@ -2071,12 +2251,28 @@ if HAS_PYSIDE6:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 14, 14)
 
+            if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
+                p.save()
+                p.setClipPath(self._clip_cache_path)
+                rp = ease_out_cubic(self._ripple_t)
+                r_max = math.hypot(rect.width(), rect.height()) * 0.78
+                rc = QColor(self.theme["btn"])
+                rc.setAlpha(max(0, int(_ACTIVE_MOTION_PROFILE["ripple_alpha"] * (1.0 - rp))))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(rc)
+                p.drawEllipse(self._ripple_pos, r_max * rp, r_max * rp)
+                p.restore()
+
             if self._launch_pulse_t > 0.01:
                 lpc = QColor(self.theme["btn"])
                 lpc.setAlpha(int(235 * self._launch_pulse_t))
-                p.setPen(QPen(lpc, 2.4 + 1.8 * (1.0 - self._launch_pulse_t)))
+                p.setPen(QPen(lpc, 2.4 + 2.2 * (1.0 - self._launch_pulse_t)))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(rect, 14, 14)
+                halo = rect.adjusted(-2.5 * (1.0 - self._launch_pulse_t), -2.5 * (1.0 - self._launch_pulse_t), 2.5 * (1.0 - self._launch_pulse_t), 2.5 * (1.0 - self._launch_pulse_t))
+                lpc.setAlpha(int(115 * self._launch_pulse_t))
+                p.setPen(QPen(lpc, 1.4))
+                p.drawRoundedRect(halo, 15, 15)
             p.setPen(QPen(QColor(255, 255, 255, int(42 + 62 * ht)), 1.1))
             p.drawLine(QPointF(rect.x() + 16, rect.y() + 0.8), QPointF(rect.right() - 16, rect.y() + 0.8))
 
@@ -2096,6 +2292,7 @@ if HAS_PYSIDE6:
         tile_clicked = Signal(str, object)
         tile_reordered = Signal(str, str)
         inspect_requested = Signal(str)
+        tile_hovered = Signal(str)
 
         def __init__(
             self,
@@ -2117,9 +2314,48 @@ if HAS_PYSIDE6:
             self._theme_accent = theme_accent
             self._selected = None
             self._press_pos = None
+            self._ripple_t = 1.0
+            self._ripple_pos = QPointF(0.0, 0.0)
+            self._anim_key = ("list_row", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self.setAcceptDrops(allow_reorder)
             self.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
             self.set_selected(selected)
+
+        def enterEvent(self, event):
+            self.tile_hovered.emit(self.gid)
+            super().enterEvent(event)
+
+        def leaveEvent(self, event):
+            self.tile_hovered.emit("")
+            super().leaveEvent(event)
+
+        def hideEvent(self, event):
+            _SMOOTH_CLOCK.remove(self._anim_key)
+            self._ripple_t = 1.0
+            super().hideEvent(event)
+
+        def _step_row_ripple(self, dt: float) -> bool:
+            dur = max(0.10, float(_ACTIVE_MOTION_PROFILE["ripple_dur"]))
+            self._ripple_t = min(1.0, self._ripple_t + dt / dur)
+            self.update()
+            return self._ripple_t < 1.0
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                clip = QPainterPath()
+                clip.addRoundedRect(QRectF(self.rect()), 12.0, 12.0)
+                p.setClipPath(clip)
+                prog = ease_out_cubic(self._ripple_t)
+                r_max = math.hypot(self.width(), self.height()) * 0.55
+                rc = QColor(self._theme_btn)
+                rc.setAlpha(max(0, int((_ACTIVE_MOTION_PROFILE["ripple_alpha"] * 0.65) * (1.0 - prog))))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(rc)
+                p.drawEllipse(self._ripple_pos, r_max * prog, r_max * prog)
 
         def set_selected(self, selected: bool):
             val = bool(selected)
@@ -2151,6 +2387,11 @@ if HAS_PYSIDE6:
                 return
             if event.button() == Qt.MouseButton.LeftButton and not self._is_interactive_child(event.position().toPoint()):
                 self._press_pos = event.position().toPoint()
+                if not _ACTIVE_MOTION_PROFILE["reduced"]:
+                    self._ripple_pos = event.position()
+                    self._ripple_t = 0.0
+                    _SMOOTH_CLOCK.add(self._anim_key, self._step_row_ripple)
+                    self.update()
                 event.accept()
                 return
             super().mousePressEvent(event)
@@ -2335,8 +2576,10 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.add(self._anim_key, self._step)
 
         def _step(self, dt: float) -> bool:
-            self._x, self._vx = spring_step(self._x, self._vx, self._tx, stiffness=380.0, damping=30.0, dt=dt)
-            self._w, self._vw = spring_step(self._w, self._vw, self._tw, stiffness=380.0, damping=30.0, dt=dt)
+            stiff = float(_ACTIVE_MOTION_PROFILE["rail_stiffness"])
+            damp = float(_ACTIVE_MOTION_PROFILE["rail_damping"])
+            self._x, self._vx = spring_step(self._x, self._vx, self._tx, stiffness=stiff, damping=damp, dt=dt)
+            self._w, self._vw = spring_step(self._w, self._vw, self._tw, stiffness=stiff, damping=damp, dt=dt)
             if abs(self._tx - self._x) < 0.35 and abs(self._vx) < 1.5 and abs(self._tw - self._w) < 0.35:
                 self._x = self._tx
                 self._w = self._tw
@@ -2386,7 +2629,9 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.add(self._anim_key, self._step)
 
         def _step(self, dt: float) -> bool:
-            self._y, self._vel = spring_step(self._y, self._vel, self._target_y, stiffness=360.0, damping=28.0, dt=dt)
+            stiff = float(_ACTIVE_MOTION_PROFILE["rail_stiffness"])
+            damp = float(_ACTIVE_MOTION_PROFILE["rail_damping"])
+            self._y, self._vel = spring_step(self._y, self._vel, self._target_y, stiffness=stiff, damping=damp, dt=dt)
             if abs(self._target_y - self._y) < 0.25 and abs(self._vel) < 1.2:
                 self._y = self._target_y
                 self._vel = 0.0

@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.3.3"
+APP_VERSION = "7.4.0"
 
 TARGET_FPS = 100
 
@@ -104,6 +104,15 @@ CPU_AFFINITY_PRESETS = [
 TILE_ASPECT_MODES = ("landscape", "portrait", "square")
 
 ANIMATED_COVER_MODES = ("always", "hover", "off")
+
+MOTION_PRESETS = ("snappy", "balanced", "fluid", "reduced")
+
+MOTION_PRESET_LABELS = {
+    "snappy": "Snappy (Esports)",
+    "balanced": "Balanced (Default)",
+    "fluid": "Fluid (Silky)",
+    "reduced": "Reduced Motion",
+}
 
 MAX_IMAGE_DOWNLOAD_MB = 50
 
