@@ -336,6 +336,26 @@ if HAS_PYSIDE6:
 
     _COVER_ART_CACHE = {}
 
+    def _safe_mtime_ns(path: str) -> int:
+        if not path:
+            return 0
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return 0
+
+    def evict_cached_cover_path(path: str):
+        if not path:
+            return
+        for k in [k for k in _COVER_ART_CACHE if k[0] == path]:
+            _COVER_ART_CACHE.pop(k, None)
+
+    def evict_cached_icon_path(path: str):
+        if not path:
+            return
+        for k in [k for k in _TILE_ICON_CACHE if k[1] == path]:
+            _TILE_ICON_CACHE.pop(k, None)
+
     def get_cached_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool = False):
         """Load, center-crop-scale, and LRU-cache full-bleed cover art pixmaps for game tiles."""
         if not cover_path or not os.path.isfile(cover_path):
@@ -825,20 +845,27 @@ if HAS_PYSIDE6:
             self._on_release = on_release
             self.sync_viewport()
 
-        def set_tile_dimensions(self, tw: int, th: int):
+        def set_tile_dimensions(self, tw: int, th: int, rescale_cover: bool = True):
             ntw, nth = max(1, int(tw)), max(1, int(th))
             if ntw == self._tile_w and nth == self._tile_h:
+                if rescale_cover:
+                    self.refresh_tile_covers()
                 return
             self._tile_w = ntw
             self._tile_h = nth
             self.setUpdatesEnabled(False)
             try:
                 for tile in self._active_tiles.values():
-                    tile.set_tile_dimensions(ntw, nth)
+                    tile.set_tile_dimensions(ntw, nth, rescale_cover=rescale_cover)
                 self.sync_viewport()
             finally:
                 self.setUpdatesEnabled(True)
                 self.update()
+
+        def refresh_tile_covers(self):
+            for tile in self._active_tiles.values():
+                if hasattr(tile, "refresh_cover_pixmap"):
+                    tile.refresh_cover_pixmap()
 
         def get_gid_y_range(self, gid: str):
             idx = self._gid_to_idx.get(gid)
@@ -943,6 +970,8 @@ if HAS_PYSIDE6:
                 ty = r * row_step
                 if tile.x() != tx or tile.y() != ty or tile.width() != self._tile_w or tile.height() != self._tile_h:
                     tile.setGeometry(tx, ty, self._tile_w, self._tile_h)
+                if hasattr(tile, "set_in_viewport"):
+                    tile.set_in_viewport((ty + self._tile_h > sy) and (ty < sy + vh))
 
         def clear_tiles(self):
             for gid, tile in list(self._active_tiles.items()):
@@ -1347,7 +1376,7 @@ if HAS_PYSIDE6:
             glass_blur: int,
             tile_font: str,
             tile_scale: int = 100,
-            tile_aspect: str = "landscape",
+            tile_aspect: str = "portrait",
             anim_cover_mode: str = "always",
             window_active: bool = True,
             parent=None,
@@ -1362,9 +1391,10 @@ if HAS_PYSIDE6:
             self.allow_reorder = allow_reorder
             self.glass_blur = int(glass_blur)
             self.tile_font = tile_font
-            self.tile_aspect = tile_aspect if tile_aspect in TILE_ASPECT_MODES else "landscape"
+            self.tile_aspect = tile_aspect if tile_aspect in TILE_ASPECT_MODES else "portrait"
             self.anim_cover_mode = anim_cover_mode if anim_cover_mode in ANIMATED_COVER_MODES else "always"
             self._win_anim_active = bool(window_active)
+            self._in_viewport = True
 
             tw, th = compute_tile_dimensions(tile_scale, self.tile_aspect)
             self.setFixedSize(tw, th)
@@ -1395,8 +1425,9 @@ if HAS_PYSIDE6:
             self._card_grad_key = None
             self._card_grad_brush = None
 
-            self._cover_sig = (game.get("cover_path", ""), tw, th, bool(is_missing))
-            self.cover_pm = get_cached_cover_pixmap(self._cover_sig[0], tw, th, is_missing=self._cover_sig[3])
+            _cov0 = game.get("cover_path", "")
+            self._cover_sig = (_cov0, tw, th, bool(is_missing), _safe_mtime_ns(_cov0))
+            self.cover_pm = get_cached_cover_pixmap(_cov0, tw, th, is_missing=self._cover_sig[3])
             self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(self._cover_sig[0]))
             self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
             self.icon_large = None
@@ -1419,13 +1450,17 @@ if HAS_PYSIDE6:
         def _want_cover_movie(self) -> bool:
             if not self._is_anim_cover or self.is_missing or self.anim_cover_mode == "off":
                 return False
+            if not self._in_viewport or not self.isVisible():
+                return False
             if self.anim_cover_mode == "always":
-                return self._win_anim_active and self.isVisible()
-            return self._hovered and self.isVisible()
+                return self._win_anim_active
+            return self._hovered
 
         def _apply_movie_scaled_size(self, mv=None):
             target_mv = mv if mv is not None else self._movie
             if target_mv is None:
+                return
+            if self._movie_src_size[0] <= 0 or self._movie_src_size[1] <= 0:
                 return
             sw, sh = compute_movie_scaled_size(
                 self._movie_src_size[0], self._movie_src_size[1], self.width(), self.height()
@@ -1491,6 +1526,20 @@ if HAS_PYSIDE6:
                     mv.deleteLater()
                 except Exception:
                     pass
+
+        def set_in_viewport(self, in_viewport: bool):
+            """Pause off-screen overscan animated covers and resume as soon as scrolled into view."""
+            val = bool(in_viewport)
+            if self._in_viewport == val:
+                return
+            self._in_viewport = val
+            if self._want_cover_movie():
+                self._start_cover_movie()
+            elif self._movie is not None:
+                try:
+                    self._movie.setPaused(True)
+                except Exception:
+                    self._stop_cover_movie()
 
         def set_window_anim_state(self, visible: bool, active: bool):
             """Pause animated covers when window loses focus and stop/free decoders when hidden to tray."""
@@ -1610,7 +1659,8 @@ if HAS_PYSIDE6:
                 need_anim = True
             if self.is_running and self.isVisible():
                 need_anim = True
-            new_cov_sig = (game.get("cover_path", ""), self.width(), self.height(), self.is_missing)
+            _cov_p = game.get("cover_path", "")
+            new_cov_sig = (_cov_p, self.width(), self.height(), self.is_missing, _safe_mtime_ns(_cov_p))
             if new_cov_sig != self._cover_sig:
                 self._stop_cover_movie()
                 self._cover_sig = new_cov_sig
@@ -1670,19 +1720,26 @@ if HAS_PYSIDE6:
                     self.title_w.max_px = new_max
                     self.title_w._apply_elided()
 
-        def set_tile_dimensions(self, tw: int, th: int):
+        def set_tile_dimensions(self, tw: int, th: int, rescale_cover: bool = True):
             if self.width() == tw and self.height() == th:
+                if rescale_cover:
+                    self.refresh_cover_pixmap()
                 return
             self.setFixedSize(tw, th)
-            new_cov_sig = (self.game.get("cover_path", ""), tw, th, self.is_missing)
+            if rescale_cover:
+                self.refresh_cover_pixmap()
+            self._apply_responsive_chrome(tw)
+
+        def refresh_cover_pixmap(self):
+            tw, th = self.width(), self.height()
+            cov_p = self.game.get("cover_path", "")
+            new_cov_sig = (cov_p, tw, th, self.is_missing, _safe_mtime_ns(cov_p))
             if new_cov_sig != self._cover_sig:
                 self._cover_sig = new_cov_sig
-                self.cover_pm = get_cached_cover_pixmap(
-                    new_cov_sig[0], tw, th, is_missing=self.is_missing
-                )
+                self.cover_pm = get_cached_cover_pixmap(cov_p, tw, th, is_missing=self.is_missing)
             if self._movie is not None:
                 self._apply_movie_scaled_size()
-            self._apply_responsive_chrome(tw)
+            self.update()
 
         def _build_overlay_controls(self):
             lay = QVBoxLayout(self)
@@ -3164,6 +3221,8 @@ if HAS_PYSIDE6:
             t = theme or THEMES["purple"]
             self._theme = t
             self._drag_pos = None
+            self._dlg_anim_key = ("themed_dlg", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._dlg_anim_key: _SMOOTH_CLOCK.remove(k))
 
             self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -3267,6 +3326,8 @@ if HAS_PYSIDE6:
                 if self._header.geometry().contains(pos):
                     child = self._header.childAt(self._header.mapFrom(self, pos))
                     if child is not self._close_btn:
+                        _SMOOTH_CLOCK.remove(self._dlg_anim_key)
+                        self.setWindowOpacity(1.0)
                         self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
                         event.accept()
                         return
@@ -3300,8 +3361,6 @@ if HAS_PYSIDE6:
                         ny = ag.y() + (ag.height() - self.height()) // 2
                     nx = max(ag.x() + 12, min(nx, ag.x() + ag.width() - self.width() - 12))
                     ny = max(ag.y() + 12, min(ny, ag.y() + ag.height() - self.height() - 12))
-                    self._dlg_anim_key = ("themed_dlg", id(self))
-                    self.destroyed.connect(lambda _o=None, k=self._dlg_anim_key: _SMOOTH_CLOCK.remove(k))
                     self.setWindowOpacity(0.12)
                     self.move(nx, ny + 8)
                     el_box = [0.0]

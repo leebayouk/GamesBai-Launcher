@@ -72,6 +72,7 @@ from .core import (
     steam_header_url,
     switch_steam_account,
     validate_image_url,
+    write_artwork_file_safe,
 )
 from .ui_widgets import HAS_PYSIDE6
 
@@ -956,10 +957,8 @@ if HAS_PYSIDE6:
                     try:
                         raw, ext = download_image_bytes(url, timeout=30)
                         target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
-                        target_dir.mkdir(parents=True, exist_ok=True)
-                        dest = target_dir / f"web_{kind}_{gid}{ext}"
-                        dest.write_bytes(raw)
-                        self.web_art_result.emit(gid, kind, str(dest), "")
+                        saved = write_artwork_file_safe(target_dir, f"web_{kind}_{gid}", ext, raw_bytes=raw)
+                        self.web_art_result.emit(gid, kind, saved, "")
                     except Exception as exc:
                         self.web_art_result.emit(gid, kind, "", f"Download failed: {exc}")
 
@@ -1596,7 +1595,7 @@ if HAS_PYSIDE6:
 
             def _apply_settings():
                 s["glass_blur"] = int(sld_blur.value())
-                s["tile_aspect"] = str(cb_tile_aspect.currentData() or "landscape")
+                s["tile_aspect"] = str(cb_tile_aspect.currentData() or "portrait")
                 s["animated_covers_mode"] = str(cb_anim_cov.currentData() or "always")
                 s["tile_font"] = cb_tile_font.currentText()
                 s["ui_font"] = cb_ui_font.currentFont().family()
@@ -2077,7 +2076,7 @@ if HAS_PYSIDE6:
                     f"<b>Discord Rich Presence:</b> {html.escape(rpc_txt)}  •  <b>Scanned Library Size:</b> {fmt_bytes(known_sz) if known_sz else 'Not scanned yet'}<br>"
                     f"<b>SteamGridDB Auto-Art:</b> {'API Key Configured' if sgdb_ok else 'Not Configured (set in Settings)'}<br>"
                     f"<b>Custom Brand Icon:</b> {'icon.ico loaded' if ico_ok else 'Fallback SVG'}<br>"
-                    f"<b>Win11 Glass Backdrop:</b> {html.escape(self.data['settings'].get('win11_backdrop', 'off').capitalize())}  •  <b>Tile Layout:</b> {html.escape(TILE_ASPECT_LABELS.get(self.data['settings'].get('tile_aspect', 'landscape'), 'Landscape'))} @ {int(self.data['settings'].get('tile_scale', 80))}%<br>"
+                    f"<b>Win11 Glass Backdrop:</b> {html.escape(self.data['settings'].get('win11_backdrop', 'off').capitalize())}  •  <b>Tile Layout:</b> {html.escape(TILE_ASPECT_LABELS.get(self.data['settings'].get('tile_aspect', 'portrait'), 'Portrait (2:3 Box Art)'))} @ {int(self.data['settings'].get('tile_scale', 80))}%<br>"
                     f"<b>Auto-Close Storefronts:</b> {'Enabled' if self.data['settings'].get('auto_close_storefronts', False) else 'Off'}  •  <b>Steam Accounts Saved:</b> {steam_acct_cnt}<br>"
                     f"<b>Version & Auto-Updater:</b> v{APP_VERSION} ({html.escape(GITHUB_REPO)}, {'Auto' if self.data['settings'].get('auto_check_updates', True) else 'Manual'})<br>"
                     f"<b>SFX Volume & Sound Pack:</b> {int(self.data['settings'].get('sfx_volume', 85))}% ({len(self.sfx.list_custom_sounds())} custom .wav)<br>"

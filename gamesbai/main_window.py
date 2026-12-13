@@ -5,7 +5,6 @@ import datetime
 import gc
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import threading
@@ -137,6 +136,7 @@ from .core import (
     sgdb_fetch_and_save_game_art,
     switch_game_variant,
     unmerge_game_variants,
+    write_artwork_file_safe,
 )
 from .ui_widgets import (
     HAS_PYSIDE6,
@@ -204,6 +204,8 @@ if HAS_PYSIDE6:
         _TILE_ICON_CACHE,
         _load_highres_exe_pixmap,
         app_brand_icon,
+        evict_cached_cover_path,
+        evict_cached_icon_path,
         style_transparent_scroll_area,
         svg_icon,
         svg_pixmap,
@@ -275,7 +277,7 @@ if HAS_PYSIDE6:
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
             self._last_applied_tile_dim = compute_tile_dimensions(
-                self._cur_tile_scale, self.data["settings"].get("tile_aspect", "landscape")
+                self._cur_tile_scale, self.data["settings"].get("tile_aspect", "portrait")
             )
             self._zoom_save_timer = QTimer(self)
             self._zoom_save_timer.setTimerType(Qt.TimerType.CoarseTimer)
@@ -294,6 +296,7 @@ if HAS_PYSIDE6:
             self._art_render_timer.setSingleShot(True)
             self._art_render_timer.timeout.connect(self._flush_art_updates)
             self._art_dirty_save = False
+            self._art_dirty_gids = set()
             self._art_pool = None
             self._power_lock = threading.Lock()
             self._cached_gpus = None
@@ -1851,6 +1854,7 @@ if HAS_PYSIDE6:
             self._update_view_buttons()
             if rerender:
                 self.render_games()
+                QTimer.singleShot(0, self._sync_power_state)
 
         def _update_nav_styles(self):
             t = self._cur_theme()
@@ -1927,14 +1931,14 @@ if HAS_PYSIDE6:
                 self.density_slider.setValue(nxt)
 
         def cycle_tile_aspect(self):
-            cur = self.data["settings"].get("tile_aspect", "landscape")
-            idx = TILE_ASPECT_MODES.index(cur) if cur in TILE_ASPECT_MODES else 0
+            cur = self.data["settings"].get("tile_aspect", "portrait")
+            idx = TILE_ASPECT_MODES.index(cur) if cur in TILE_ASPECT_MODES else 1
             nxt = TILE_ASPECT_MODES[(idx + 1) % len(TILE_ASPECT_MODES)]
             self.set_tile_aspect(nxt)
 
         def set_tile_aspect(self, mode: str, persist: bool = True):
             if mode not in TILE_ASPECT_MODES:
-                mode = "landscape"
+                mode = "portrait"
             if self.data["settings"].get("tile_aspect") == mode:
                 return
             self.sfx.play("click")
@@ -1963,7 +1967,9 @@ if HAS_PYSIDE6:
                     )
                     if (tw, th) != self._last_applied_tile_dim:
                         self._last_applied_tile_dim = (tw, th)
-                        self._virtual_grid.set_tile_dimensions(tw, th)
+                        self._virtual_grid.set_tile_dimensions(tw, th, rescale_cover=done)
+                    elif done:
+                        self._virtual_grid.refresh_tile_covers()
                     return not done
                 _SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)
 
@@ -2320,7 +2326,18 @@ if HAS_PYSIDE6:
             if self._art_dirty_save:
                 self._art_dirty_save = False
                 save_data(self.data, self.reg_path)
-            self.render_games()
+            dirty_gids = list(self._art_dirty_gids)
+            self._art_dirty_gids.clear()
+            if dirty_gids and self.current_view == "grid" and self._virtual_grid is not None:
+                need_full = False
+                for d_gid in dirty_gids:
+                    if not self.update_tile_in_place(d_gid):
+                        need_full = True
+                        break
+                if need_full:
+                    self.render_games()
+            else:
+                self.render_games()
             self._sync_inspector_after_mutation()
 
         def _submit_art_task(self, fn, *args):
@@ -2405,9 +2422,12 @@ if HAS_PYSIDE6:
                             changed = True
                     break
             if changed:
-                _TILE_ICON_CACHE.clear()
-                _COVER_ART_CACHE.clear()
+                for k in ("cover_path", "icon_path"):
+                    if res.get(k):
+                        evict_cached_cover_path(res[k])
+                        evict_cached_icon_path(res[k])
                 self._art_dirty_save = True
+                self._art_dirty_gids.add(gid)
                 self._art_render_timer.start(80)
                 self.notify(f"Updated SteamGridDB artwork for {gname}")
 
@@ -2423,13 +2443,22 @@ if HAS_PYSIDE6:
             self._fetching_covers.discard(gid)
             if not path:
                 return
-            _COVER_ART_CACHE.clear()
+            evict_cached_cover_path(path)
             for g in self.data.get("games", []):
                 if g["id"] == gid:
+                    old_p = g.get("cover_path", "")
+                    if old_p and old_p != path:
+                        evict_cached_cover_path(old_p)
                     g["cover_path"] = path
                     self._art_dirty_save = True
+                    self._art_dirty_gids.add(gid)
                     self._art_render_timer.start(80)
                     break
+
+        def _release_tile_cover_handle(self, gid: str):
+            tile = self._tile_widgets.get(gid)
+            if tile is not None and hasattr(tile, "_stop_cover_movie"):
+                tile._stop_cover_movie()
 
         def _on_web_art_result(self, gid: str, kind: str, saved_path: str, error_msg: str):
             if error_msg:
@@ -2438,11 +2467,20 @@ if HAS_PYSIDE6:
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
                 if g["id"] == gid:
+                    old_p = g.get(key, "")
+                    if kind != "icon":
+                        self._release_tile_cover_handle(gid)
                     g[key] = saved_path
-                    _TILE_ICON_CACHE.clear()
-                    _COVER_ART_CACHE.clear()
+                    evict_cached_cover_path(old_p)
+                    evict_cached_cover_path(saved_path)
+                    evict_cached_icon_path(old_p)
+                    evict_cached_icon_path(saved_path)
                     save_data(self.data, self.reg_path)
-                    self.refresh_ui(f"Downloaded {kind} for {g['name']}")
+                    if not self.update_tile_in_place(gid):
+                        self.refresh_ui(f"Downloaded {kind} for {g['name']}")
+                    else:
+                        self.set_status(f"Downloaded {kind} for {g['name']}")
+                    QTimer.singleShot(0, self._sync_power_state)
                     if self._is_inspector_open() and self.inspector._gid == gid:
                         self.inspector.refresh_content()
                     return
@@ -2625,7 +2663,7 @@ if HAS_PYSIDE6:
             if self.current_view == "grid":
                 self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
                 self._target_tile_scale = self._cur_tile_scale
-                cur_aspect = self.data["settings"].get("tile_aspect", "landscape")
+                cur_aspect = self.data["settings"].get("tile_aspect", "portrait")
                 tw, th = compute_tile_dimensions(self._cur_tile_scale, cur_aspect)
                 self._last_applied_tile_dim = (tw, th)
                 vgrid = VirtualizedTileGrid(
@@ -4108,28 +4146,35 @@ if HAS_PYSIDE6:
             ext = Path(img_path).suffix.lower() or ".png"
             target_dir = ICONS_DIR if kind == "icon" else COVERS_DIR
             target_dir.mkdir(parents=True, exist_ok=True)
+            if kind != "icon":
+                self._release_tile_cover_handle(gid)
             if kind == "icon" and ext == ".exe":
                 dest = target_dir / f"icon_{gid}.png"
                 extracted_pm = _load_highres_exe_pixmap(img_path)
                 if extracted_pm is not None and not extracted_pm.isNull() and extracted_pm.save(str(dest), "PNG"):
-                    pass
+                    saved_art = str(dest)
                 else:
-                    dest = Path(os.path.normpath(img_path))
+                    saved_art = os.path.normpath(img_path)
             else:
-                dest = target_dir / f"{kind}_{gid}{ext}"
                 try:
-                    if norm_path_key(img_path) != norm_path_key(str(dest)):
-                        shutil.copyfile(img_path, dest)
+                    saved_art = write_artwork_file_safe(target_dir, f"{kind}_{gid}", ext, src_path=img_path)
                 except Exception:
-                    dest = Path(img_path)
-            _TILE_ICON_CACHE.clear()
-            _COVER_ART_CACHE.clear()
+                    saved_art = os.path.normpath(img_path)
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
                 if g["id"] == gid:
-                    g[key] = str(dest)
+                    old_p = g.get(key, "")
+                    g[key] = saved_art
+                    evict_cached_cover_path(old_p)
+                    evict_cached_cover_path(saved_art)
+                    evict_cached_icon_path(old_p)
+                    evict_cached_icon_path(saved_art)
                     save_data(self.data, self.reg_path)
-                    self.refresh_ui(f"Updated {kind} for {g['name']}")
+                    if not self.update_tile_in_place(gid):
+                        self.refresh_ui(f"Updated {kind} for {g['name']}")
+                    else:
+                        self.set_status(f"Updated {kind} for {g['name']}")
+                    QTimer.singleShot(0, self._sync_power_state)
                     return
 
         def toggle_favorite(self, gid: str):

@@ -1221,7 +1221,19 @@ def is_animated_image_file(file_path: str) -> bool:
         # Animated GIFs contain NETSCAPE2.0 loop extension or 2+ Graphic Control Extensions (0x21 0xF9 0x04)
         return (b"NETSCAPE2.0" in head) or (head.count(b"\x21\xf9\x04") >= 2)
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return b"ANIM" in head[:4096]
+        pos = 12
+        limit = len(head)
+        while pos + 8 <= limit:
+            ctype = head[pos : pos + 4]
+            clen = struct.unpack_from("<I", head, pos + 4)[0]
+            if ctype == b"VP8X" and pos + 9 <= limit and (head[pos + 8] & 0x02):
+                return True
+            if ctype in (b"ANIM", b"ANMF"):
+                return True
+            if clen == 0 and ctype not in (b"VP8X", b"ICCP", b"EXIF", b"XMP "):
+                break
+            pos += 8 + clen + (clen & 1)
+        return b"ANIM" in head
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         pos = 8
         limit = len(head)
@@ -1432,13 +1444,61 @@ def download_image_bytes(url: str, timeout: int = 30, max_mb: int = MAX_IMAGE_DO
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(limit_bytes + 1)
-    if len(raw) > limit_bytes:
-        raise ValueError(f"Image is larger than {limit_mb} MB.")
+        cl_hdr = (resp.headers.get("Content-Length") or "").strip()
+        if cl_hdr.isdigit() and int(cl_hdr) > limit_bytes:
+            raise ValueError(f"Image is larger than {limit_mb} MB.")
+        chunks = []
+        total = 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit_bytes:
+                raise ValueError(f"Image is larger than {limit_mb} MB.")
+            chunks.append(chunk)
+    raw = b"".join(chunks)
     ext = detect_image_extension(raw)
     if not ext:
         raise ValueError("The link did not return a valid image (PNG, JPG, WebP, GIF, BMP, or ICO).")
     return raw, ext
+
+
+def write_artwork_file_safe(
+    target_dir: Path,
+    stem: str,
+    ext: str,
+    raw_bytes: bytes = None,
+    src_path: str = "",
+) -> str:
+    """Write or copy an artwork file atomically, falling back to a unique name in target_dir if locked on Windows."""
+    tdir = Path(target_dir)
+    tdir.mkdir(parents=True, exist_ok=True)
+    clean_ext = ext if str(ext or "").startswith(".") else f".{ext or 'png'}"
+    dest = tdir / f"{stem}{clean_ext}"
+    if raw_bytes is None and src_path and norm_path_key(src_path) == norm_path_key(str(dest)):
+        return str(dest)
+
+    tmp = tdir / f".{stem}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        if raw_bytes is not None:
+            tmp.write_bytes(raw_bytes)
+        elif src_path:
+            shutil.copyfile(src_path, tmp)
+        else:
+            raise ValueError("Either raw_bytes or src_path must be provided.")
+        try:
+            os.replace(tmp, dest)
+            return str(dest)
+        except OSError:
+            alt = tdir / f"{stem}_{int(time.time() * 1000) % 100000000}{clean_ext}"
+            os.replace(tmp, alt)
+            return str(alt)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = "") -> dict:
@@ -1757,7 +1817,7 @@ def merge_game_records(games: list, target_ids: list, primary_id: str = ""):
 
     # Disambiguate duplicate labels if needed
     used_labels = {primary["variant_label"]}
-    for idx, v in enumerate(existing_variants):
+    for v in existing_variants:
         base_lbl = (v.get("label") or "").strip() or make_variant_label(
             v.get("source", "local"), v.get("exe_path", ""), v.get("steam_appid")
         )

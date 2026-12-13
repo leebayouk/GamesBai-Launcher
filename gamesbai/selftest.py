@@ -1,4 +1,4 @@
-"""Automated 122-group self-test suite for GamesBai Launcher."""
+"""Automated 125-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -173,6 +173,7 @@ from .core import (
     synthesize_wav_bytes,
     unmerge_game_variants,
     update_steam_loginusers_most_recent,
+    write_artwork_file_safe,
 )
 from .ui_widgets import (
     HAS_PYSIDE6,
@@ -180,7 +181,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.3.2 GamesBai Launcher test suite (122 groups)...")
+    print("Running v7.3.3 GamesBai Launcher test suite (125 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1522,7 +1523,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.3.2"
+        assert APP_VERSION == "7.3.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2191,11 +2192,71 @@ def run_self_tests() -> int:
             finally:
                 srv_bw.shutdown()
 
+        # 123. Animated WebP RIFF chunk parsing (large >4KB ICCP metadata + VP8X animation flag) & early Content-Length rejection
+        iccp_payload = b"P" * 6000
+        vp8x_anim_payload = bytes([0x02]) + b"\x00" * 9  # Bit 1 (0x02) = animation flag
+        vp8x_static_payload = bytes([0x20]) + b"\x00" * 9  # ICCP only, no animation bit
+        webp_iccp_anim = tmp_dir / "iccp_anim.webp"
+        webp_iccp_static = tmp_dir / "iccp_static.webp"
+        body_a = b"VP8X" + struct.pack("<I", len(vp8x_anim_payload)) + vp8x_anim_payload + b"ICCP" + struct.pack("<I", len(iccp_payload)) + iccp_payload + b"ANIM" + struct.pack("<I", 6) + b"\x00" * 6
+        body_s = b"VP8X" + struct.pack("<I", len(vp8x_static_payload)) + vp8x_static_payload + b"ICCP" + struct.pack("<I", len(iccp_payload)) + iccp_payload + b"VP8 " + struct.pack("<I", 8) + b"\x00" * 8
+        webp_iccp_anim.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(body_a)) + b"WEBP" + body_a)
+        webp_iccp_static.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(body_s)) + b"WEBP" + body_s)
+        assert is_animated_image_file(str(webp_iccp_anim)) is True
+        assert is_animated_image_file(str(webp_iccp_static)) is False
+
+        # Early Content-Length rejection aborts oversized image before downloading body
+        sent_body_flag = [False]
+        class _MockHugeHdr(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(80 * 1024 * 1024))
+                self.end_headers()
+                sent_body_flag[0] = False
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockHugeHdr) as srv_hh:
+            port_hh = srv_hh.server_address[1]
+            t_hh = threading.Thread(target=srv_hh.serve_forever, daemon=True)
+            t_hh.start()
+            try:
+                got_early = False
+                try:
+                    download_image_bytes(f"http://127.0.0.1:{port_hh}/huge.webp", max_mb=50)
+                except ValueError as e_hh:
+                    got_early = "larger than 50 mb" in str(e_hh).lower()
+                assert got_early is True and sent_body_flag[0] is False
+            finally:
+                srv_hh.shutdown()
+
+        # 124. Atomic / Lock-Safe Artwork Writer (raw bytes, file copy, same-path no-op, locked-target unique fallback)
+        art_dir = tmp_dir / "art_safe"
+        p_raw = write_artwork_file_safe(art_dir, "cover_g1", ".webp", raw_bytes=b"RIFF1234WEBP")
+        assert os.path.isfile(p_raw) and Path(p_raw).read_bytes() == b"RIFF1234WEBP"
+        assert write_artwork_file_safe(art_dir, "cover_g1", ".webp", src_path=p_raw) == p_raw
+        src_cov = tmp_dir / "src_new.png"
+        src_cov.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        p_cp = write_artwork_file_safe(art_dir, "cover_g1", ".png", src_path=str(src_cov))
+        assert os.path.isfile(p_cp) and Path(p_cp).read_bytes().startswith(b"\x89PNG")
+        assert list(art_dir.glob("*.tmp")) == []
+
+        # 125. Smooth Zoom Deferral, Overscan Movie Pause, Targeted Cache Eviction & Clean Code Audit
+        assert "def set_in_viewport(self, in_viewport: bool):" in _ui_txt
+        assert "def refresh_cover_pixmap(self):" in _ui_txt
+        assert "def refresh_tile_covers(self):" in _ui_txt
+        assert "if self._movie_src_size[0] <= 0 or self._movie_src_size[1] <= 0:" in _ui_txt
+        assert "def _safe_mtime_ns(path: str) -> int:" in _ui_txt
+        assert "def evict_cached_cover_path(path: str):" in _ui_txt
+        assert "set_tile_dimensions(tw, th, rescale_cover=done)" in _mw_txt
+        assert "self._art_dirty_gids" in _mw_txt
+        assert "self._release_tile_cover_handle(gid)" in _mw_txt
+        for _rm_svg in ("eye", "edit", "trash", "more"):
+            assert _rm_svg not in SVG_ICONS, f"Unused SVG icon still in SVG_ICONS: {_rm_svg}"
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 122 v7.3.2 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 125 v7.3.3 AUTOMATED TEST GROUPS PASSED!")
     return 0

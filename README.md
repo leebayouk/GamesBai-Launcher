@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.3.2-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.3.3-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-122%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-125%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v732) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v733) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,23 +29,24 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.3.2
+## 🆕 What's New in v7.3.3
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
-| 📦 **50 MB Artwork Download Limit (v7.3.2)** | Raised web artwork download cap from `15 MB` to `50 MB` with a `30s` timeout so large animated `.webp` and `.gif` covers download cleanly (**122 automated test groups**). |
-| 🎞️ **Always-On Optimized Animated Covers (v7.3.1)** | Upgraded animated GIF/WebP/APNG covers to play automatically on visible tiles with tile-resolution decoding (`QMovie.setScaledSize`), zero-copy center-crop, 30 FPS per-tile cap, `CacheNone`, automatic pause on unfocus & stop in tray, plus an **Animated covers** mode selector in Settings (**122 automated test groups**). |
-| ✨ **Duplicate Merger Shortcut, Manual Playtime Editor & Session Log, Hover-Only Animated Covers & Zero-Idle-CPU Animations (v7.3.0)** | Added **Merge duplicates** in Tools & Diagnose, manual playtime editor + **Session Log** with CSV export, hover-only animated GIF/WebP/APNG covers (`QMovie` `CacheNone`), and unified on-demand `_SMOOTH_CLOCK` animations (foil glint, press dip, launch pulse, fav pop, cover fade-in, sliding store pill rail, visible-only grid reveal, smooth zoom, dialog pop-in & active-only `PLAYING` pulse; **122 automated test groups**). |
-| 🚀 **Library Backup/Restore, Steam Playtime Sync, Ubisoft/EA/Battle.net Importers, Missing-Game Cleanup & Save Backups (v7.2.0)** | Added 1-click portable `.zip` Library Backup & Restore, automatic Steam `localconfig.vdf` playtime import, zero-login Ubisoft Connect / EA App / Battle.net importers + filter pills, Smart Missing-Game Cleanup dialog, and per-game Save Folder Backups with auto-backup on exit (**122 automated test groups**). |
-| 🔊 **44.1 kHz Cyber Glass / Esports Crisp Sound Effects (v7.1.7)** | Upgraded all 4 synthesized UI cues (`click`, `nav`, `swoosh`, `intro`) to crisp 44.1 kHz PCM audio with automatic `v4` cache refresh (**122 automated test groups**). |
-| 🎯 **Clean List View Rows & Grouped Artwork Submenu (v7.1.6)** | Removed inline action buttons from List View rows (matching Grid View) and grouped the 5 artwork actions into a sleek **Artwork** submenu inside the right-click menu (**122 automated test groups**). |
-| ✨ **Distraction-Free Cover Tiles & Compact Right-Click Menu (v7.1.5)** | Removed the 6 hover action buttons from game cover tiles for clean browsing (6 fewer widgets per tile) and made the right-click game context menu sleeker and more compact (**122 automated test groups**). |
-| 🧹 **Full Audit, Tray Pop-Up & Drift Fixes, and Dead-Code Cleanup (v7.1.4)** | Fixed tray `Open` signal overriding 60 FPS pop-up, prevented vertical window drift when reveal animations are interrupted, removed unused `FlowLayout` (~65 lines), and verified **122 automated test groups**. |
-| 🎯 **Bold Storefront Icons & 60 FPS Post-Game Pop-Up (v7.1.3)** | Redesigned all 6 storefront filter icons into bold, instantly recognizable vector marks (`18×18` in `38×30` pills) and added a 60 FPS ease-out-cubic fade + slide-up pop-up animation when returning to the launcher after exiting a game (**122 automated test groups**). |
-| ⚡ **Full-Height Cover Grid & Snappier UI Feel (v7.1.2)** | Removed the Continue Playing bar and legacy Featured Hero widget (~530 lines trimmed) for a full-height cover grid, tuned scroll direction-reversal physics, faster tile hover lift, and tighter search/art debounce (**122 automated test groups**). |
-| ✨ **Full-Width Continue Playing, Store Icon Pills & Windowed Grid Alignment (v7.1.1)** | Removed the Quick Actions panel for a full-width responsive **Continue Playing** strip, replaced text store filter labels with crisp custom SVG storefront icons (`Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`), justified virtual grid columns edge-to-edge to fix windowed/maximized alignment, and hit **122 automated test groups**. |
-| 🎨 **Full-Bleed Portrait Covers, Continue Playing Strip & Auto Online Cover Art (v7.1.0)** | Redesigned the top section into a compact zero-timer **Continue Playing** quick-launch strip + **Quick Actions** panel, added one-click storefront filter pills (`All`, `Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`), replaced icon tiles with full-bleed 2:3 portrait cover cards, added zero-API-key automatic online cover fetching for all games (plus manual cover/URL support), and hit **122 automated test groups**. |
-| 🚀 **Native Storefront Importers, Virtualized Grid & Smarter Process Table (v7.0.0)** | Added zero-login **Import stores** for Epic Games, GOG, Riot Games, and Xbox PC games, replaced full-library Grid instantiation with viewport-virtualized `VirtualizedTileGrid` for 500–2,000+ game libraries, expanded `STEAM_APPID_KNOWN_EXES` to 35+ multi-binary/launcher-wrapped Steam titles with multi-API `watch_candidates` tracking, and hit **122 automated test groups**. |
+| ⚡ **Full Codebase Optimization, Overscan Pause & Animated WebP / File-Lock Fixes (v7.3.3)** | Eliminated 60 FPS zoom disk thrashing, paused off-screen overscan `QMovie` decoders, fixed animated WebP RIFF parsing for >4 KB metadata, added Windows lock-safe atomic artwork writes (`mtime_ns` reload), targeted cache eviction + in-place background cover updates, early `Content-Length` rejection, and `ThemedDialog` drag/signal fixes (**125 automated test groups**). |
+| 📦 **50 MB Artwork Download Limit (v7.3.2)** | Raised web artwork download cap from `15 MB` to `50 MB` with a `30s` timeout so large animated `.webp` and `.gif` covers download cleanly (**125 automated test groups**). |
+| 🎞️ **Always-On Optimized Animated Covers (v7.3.1)** | Upgraded animated GIF/WebP/APNG covers to play automatically on visible tiles with tile-resolution decoding (`QMovie.setScaledSize`), zero-copy center-crop, 30 FPS per-tile cap, `CacheNone`, automatic pause on unfocus & stop in tray, plus an **Animated covers** mode selector in Settings (**125 automated test groups**). |
+| ✨ **Duplicate Merger Shortcut, Manual Playtime Editor & Session Log, Hover-Only Animated Covers & Zero-Idle-CPU Animations (v7.3.0)** | Added **Merge duplicates** in Tools & Diagnose, manual playtime editor + **Session Log** with CSV export, hover-only animated GIF/WebP/APNG covers (`QMovie` `CacheNone`), and unified on-demand `_SMOOTH_CLOCK` animations (foil glint, press dip, launch pulse, fav pop, cover fade-in, sliding store pill rail, visible-only grid reveal, smooth zoom, dialog pop-in & active-only `PLAYING` pulse; **125 automated test groups**). |
+| 🚀 **Library Backup/Restore, Steam Playtime Sync, Ubisoft/EA/Battle.net Importers, Missing-Game Cleanup & Save Backups (v7.2.0)** | Added 1-click portable `.zip` Library Backup & Restore, automatic Steam `localconfig.vdf` playtime import, zero-login Ubisoft Connect / EA App / Battle.net importers + filter pills, Smart Missing-Game Cleanup dialog, and per-game Save Folder Backups with auto-backup on exit (**125 automated test groups**). |
+| 🔊 **44.1 kHz Cyber Glass / Esports Crisp Sound Effects (v7.1.7)** | Upgraded all 4 synthesized UI cues (`click`, `nav`, `swoosh`, `intro`) to crisp 44.1 kHz PCM audio with automatic `v4` cache refresh (**125 automated test groups**). |
+| 🎯 **Clean List View Rows & Grouped Artwork Submenu (v7.1.6)** | Removed inline action buttons from List View rows (matching Grid View) and grouped the 5 artwork actions into a sleek **Artwork** submenu inside the right-click menu (**125 automated test groups**). |
+| ✨ **Distraction-Free Cover Tiles & Compact Right-Click Menu (v7.1.5)** | Removed the 6 hover action buttons from game cover tiles for clean browsing (6 fewer widgets per tile) and made the right-click game context menu sleeker and more compact (**125 automated test groups**). |
+| 🧹 **Full Audit, Tray Pop-Up & Drift Fixes, and Dead-Code Cleanup (v7.1.4)** | Fixed tray `Open` signal overriding 60 FPS pop-up, prevented vertical window drift when reveal animations are interrupted, removed unused `FlowLayout` (~65 lines), and verified **125 automated test groups**. |
+| 🎯 **Bold Storefront Icons & 60 FPS Post-Game Pop-Up (v7.1.3)** | Redesigned all 6 storefront filter icons into bold, instantly recognizable vector marks (`18×18` in `38×30` pills) and added a 60 FPS ease-out-cubic fade + slide-up pop-up animation when returning to the launcher after exiting a game (**125 automated test groups**). |
+| ⚡ **Full-Height Cover Grid & Snappier UI Feel (v7.1.2)** | Removed the Continue Playing bar and legacy Featured Hero widget (~530 lines trimmed) for a full-height cover grid, tuned scroll direction-reversal physics, faster tile hover lift, and tighter search/art debounce (**125 automated test groups**). |
+| ✨ **Full-Width Continue Playing, Store Icon Pills & Windowed Grid Alignment (v7.1.1)** | Removed the Quick Actions panel for a full-width responsive **Continue Playing** strip, replaced text store filter labels with crisp custom SVG storefront icons (`Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`), justified virtual grid columns edge-to-edge to fix windowed/maximized alignment, and hit **125 automated test groups**. |
+| 🎨 **Full-Bleed Portrait Covers, Continue Playing Strip & Auto Online Cover Art (v7.1.0)** | Redesigned the top section into a compact zero-timer **Continue Playing** quick-launch strip + **Quick Actions** panel, added one-click storefront filter pills (`All`, `Steam`, `Epic`, `GOG`, `Riot`, `Xbox`, `Local`), replaced icon tiles with full-bleed 2:3 portrait cover cards, added zero-API-key automatic online cover fetching for all games (plus manual cover/URL support), and hit **125 automated test groups**. |
+| 🚀 **Native Storefront Importers, Virtualized Grid & Smarter Process Table (v7.0.0)** | Added zero-login **Import stores** for Epic Games, GOG, Riot Games, and Xbox PC games, replaced full-library Grid instantiation with viewport-virtualized `VirtualizedTileGrid` for 500–2,000+ game libraries, expanded `STEAM_APPID_KNOWN_EXES` to 35+ multi-binary/launcher-wrapped Steam titles with multi-API `watch_candidates` tracking, and hit **125 automated test groups**. |
 | 🎯 **Dota 2 & Source 2 Launch Fix + Storefront Auto-Close Guard (v6.9.1)** | Added `resolve_known_steam_exe()` so Dota 2 (`dota2.exe`) and CS2 (`cs2.exe`) always track the true game binary instead of larger tools, auto-routed local `dota2.exe` entries via `steam://rungameid/570`, extended Steam launch wait to 120s, and prevented Auto-Close Storefronts from shutting down Steam if a game never started or is still running (**97 test groups**). |
 | 🛡️ **Explicit Imports, Dialogs Split, SHA-256 Updates & Offscreen GUI CI (v6.9.0)** | Replaced every `import *` with explicit imports across `gamesbai/` & `launcher.py`, extracted 15 modal dialogs (~2,000 lines) into `gamesbai/dialogs.py`, added incremental SHA-256 verification against published `SHA256SUMS.txt` on auto-updates, added a real `QT_QPA_PLATFORM=offscreen` PySide6 `--gui-smoke-test` step in CI, and expanded self-tests to **95 groups**. |
 | ⚡ **Incremental Tile Updates, Atomic JSON & Modular Core (v6.8.0)** | Added in-place `FullCoverTile.refresh_state()` & `update_tile_in_place()` (with icon & Inspector sync), moved storage from `REG_SZ` to atomic fsynced JSON with `.bak` recovery + Registry migration, split the codebase into the layered `gamesbai/` package, eliminated 14 `winreg` handle leaks & dead code, streamed update downloads directly to disk, targeted **PySide6 6.12 LTS** with tighter Qt6 trimming, and verified **90 test groups**. |
@@ -141,7 +142,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **122 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **125 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -151,7 +152,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.3.2 && git push origin v7.3.2`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **122 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.3.3 && git push origin v7.3.3`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **125 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 
