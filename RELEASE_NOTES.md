@@ -1,8 +1,9 @@
-### What's New in v7.1.3
+### What's New in v7.1.4
 
-* **Redesigned High-Contrast Storefront Filter Icons**
-  - Replaced the thin outline storefront icons with bold, instantly recognizable vector marks for **Steam** (filled piston badge), **Epic Games** (filled shield with cutout `E`), **GOG** (clean `GOG` badge), **Riot Games** (filled raised fist), **Xbox** (filled sphere with curved `X`), and **Local / PC** (bold monitor), scaled up to `18×18` inside `38×30` pills.
-* **60 FPS Smooth Post-Game Launcher Pop-Up Animation**
-  - Added a silky 60 FPS (`16ms` on-demand `_SMOOTH_CLOCK`) ease-out-cubic opacity fade + subtle vertical glide-up animation (`compute_window_popup_frame()`) when exiting a game and restoring the launcher from the tray, with zero background idle CPU once settled.
-* **Expanded Self-Test Suite (106 Groups)**
-  - Added test group #106 verifying the redesigned storefront SVGs and 60 FPS post-game pop-up math & wiring.
+* **Bug Fixes & Stability**
+  - Fixed a tray menu signal bug where `QAction.triggered(False)` passed `False` into `restore_from_tray(smooth_popup=...)`, disabling the 60 FPS smooth pop-up when reopening GamesBai Launcher from the system tray menu.
+  - Fixed a window position drift glitch when the 60 FPS pop-up animation was interrupted by re-triggering or minimizing to tray mid-glide (`_cancel_reveal_animation()` now snaps back to the exact target coordinates before saving state or starting a new reveal).
+* **Code Cleanup & Optimization**
+  - Removed the unused legacy `FlowLayout` class (~65 lines) and unused `QLayout` import from `gamesbai/ui_widgets.py`, and cleaned stale comments across `core.py`, `ui_widgets.py`, and `main_window.py`.
+* **Verified 107-Group Self-Test Suite**
+  - All 106 existing test groups preserved untouched plus new group #107 verifying dead-code removal, drift-free reveal cancellation, and tray signal wiring.

@@ -205,14 +205,14 @@ def ease_in_out_sine(t: float) -> float:
 
 
 def exp_damp(current: float, target: float, speed: float, dt: float) -> float:
-    """Framerate-independent exponential smoothing tuned for 100fps rendering."""
+    """Framerate-independent exponential smoothing for 60+ FPS rendering."""
     clamped_dt = max(0.0, min(0.05, float(dt)))
     factor = 1.0 - math.exp(-float(speed) * clamped_dt)
     return current + (target - current) * factor
 
 
 def spring_step(value: float, velocity: float, target: float, stiffness: float, damping: float, dt: float) -> tuple:
-    """Critically/under-damped spring integrator for silky 100fps hover & slide physics."""
+    """Critically/under-damped spring integrator for silky 60+ FPS hover & slide physics."""
     clamped_dt = max(0.0, min(0.035, float(dt)))
     accel = (target - value) * stiffness - velocity * damping
     new_vel = velocity + accel * clamped_dt
@@ -3933,7 +3933,7 @@ def compute_virtual_grid_layout(
         }
 
     # Distribute leftover horizontal slack evenly across columns so left & right grid edges align cleanly
-    # with Continue Playing and Store Filter headers in both windowed and maximized states.
+    # with the Store Filter header in both windowed and maximized states.
     if cols > 1 and n >= cols:
         used_w = cols * tw + (cols - 1) * hs
         slack = max(0, vw - used_w)

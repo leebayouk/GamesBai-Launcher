@@ -1,4 +1,4 @@
-"""Automated 106-group self-test suite for GamesBai Launcher."""
+"""Automated 107-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -164,7 +164,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.1.3 GamesBai Launcher test suite (106 groups)...")
+    print("Running v7.1.4 GamesBai Launcher test suite (107 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1506,7 +1506,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.1.3"
+        assert APP_VERSION == "7.1.4"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1927,11 +1927,17 @@ def run_self_tests() -> int:
         assert "self.restore_from_tray(smooth_popup=True)" in _mw_txt
         assert "_SMOOTH_CLOCK.add(anim_key, _step_reveal)" in _mw_txt
 
+        # 107. Dead FlowLayout removal, drift-free reveal cancellation & tray QAction.triggered(bool) fix
+        assert "FlowLayout" not in _src_prod and "QLayout" not in _ui_txt
+        assert "def _cancel_reveal_animation(self, restore_pos: bool = True):" in _mw_txt
+        assert "self._reveal_target_pos = (target_x, target_y)" in _mw_txt
+        assert "a_open.triggered.connect(lambda _=False: self.restore_from_tray(smooth_popup=True))" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 106 v7.1.3 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 107 v7.1.4 AUTOMATED TEST GROUPS PASSED!")
     return 0

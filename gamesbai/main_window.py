@@ -262,6 +262,7 @@ if HAS_PYSIDE6:
             self._list_row_widgets = {}
             self._cleaned_up = False
             self._animating_reveal = False
+            self._reveal_target_pos = None
             self._virtual_grid = None
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
@@ -806,11 +807,23 @@ if HAS_PYSIDE6:
             event.accept()
             QApplication.quit()
 
+        def _cancel_reveal_animation(self, restore_pos: bool = True):
+            """Stop any in-flight 60 FPS reveal animation and snap back to target position to prevent drift."""
+            _SMOOTH_CLOCK.remove(("win_reveal", id(self)))
+            was_anim = bool(getattr(self, "_animating_reveal", False))
+            target_pos = getattr(self, "_reveal_target_pos", None)
+            self._animating_reveal = False
+            self._reveal_target_pos = None
+            self.setWindowOpacity(1.0)
+            if restore_pos and was_anim and target_pos is not None and not self.isMaximized():
+                tx, ty = target_pos
+                if self.x() != tx or self.y() != ty:
+                    self.move(tx, ty)
+
         def reveal_animated(self, smooth_popup: bool = False):
             """Reveal launcher window, optionally with a silky 60 FPS fade + slide-up pop-up via _SMOOTH_CLOCK."""
             anim_key = ("win_reveal", id(self))
-            _SMOOTH_CLOCK.remove(anim_key)
-            self._animating_reveal = False
+            self._cancel_reveal_animation(restore_pos=True)
 
             want_max = bool(self.data["settings"].get("window", {}).get("maximized"))
             if smooth_popup and not self._quitting:
@@ -849,12 +862,14 @@ if HAS_PYSIDE6:
                 duration = 0.22
                 elapsed_box = [0.0]
                 self._animating_reveal = True
+                self._reveal_target_pos = (target_x, target_y)
                 if slide_px > 0:
                     self.move(target_x, target_y + slide_px)
 
                 def _step_reveal(dt: float) -> bool:
                     if self._quitting or not self.isVisible():
                         self._animating_reveal = False
+                        self._reveal_target_pos = None
                         self.setWindowOpacity(1.0)
                         return False
                     elapsed_box[0] += dt
@@ -865,6 +880,7 @@ if HAS_PYSIDE6:
                         self.move(target_x, cur_y)
                     if prog >= 1.0:
                         self._animating_reveal = False
+                        self._reveal_target_pos = None
                         self.setWindowOpacity(1.0)
                         if not is_max and self.y() != target_y:
                             self.move(target_x, target_y)
@@ -882,9 +898,7 @@ if HAS_PYSIDE6:
             self._save_window_state()
 
         def minimize_to_tray(self):
-            _SMOOTH_CLOCK.remove(("win_reveal", id(self)))
-            self._animating_reveal = False
-            self.setWindowOpacity(1.0)
+            self._cancel_reveal_animation(restore_pos=True)
             self._clear_resize_cursor()
             self._save_window_state()
             if self.tray and QSystemTrayIcon.isSystemTrayAvailable():
@@ -926,7 +940,7 @@ if HAS_PYSIDE6:
             """)
 
             a_open = QAction(f"Open {APP_DISPLAY_NAME}", self)
-            a_open.triggered.connect(self.restore_from_tray)
+            a_open.triggered.connect(lambda _=False: self.restore_from_tray(smooth_popup=True))
             menu.addAction(a_open)
 
             a_rescue = QAction("Rescue frozen game (Ctrl+Alt+Backspace)", self)
@@ -1537,7 +1551,7 @@ if HAS_PYSIDE6:
             tb_lay.addWidget(self.btn_win_close)
             right_lay.addWidget(topbar)
 
-            # ---- 100fps Particle Canvas + Momentum ScrollArea ----
+            # ---- Gradient Canvas + Momentum ScrollArea ----
             self.canvas = AnimatedParticleCanvas()
             canvas_lay = QVBoxLayout(self.canvas)
             canvas_lay.setContentsMargins(0, 0, 0, 0)
@@ -1553,7 +1567,7 @@ if HAS_PYSIDE6:
             self.content_lay.setContentsMargins(22, 14, 22, 22)
             self.content_lay.setSpacing(12)
 
-            # Library section header + crisp icon Store Filter Pills (aligned flush with Continue Playing & grid)
+            # Library section header + crisp icon Store Filter Pills (aligned flush with grid)
             self.store_bar = QWidget()
             self.store_bar.setStyleSheet("background: transparent;")
             sb_row = QHBoxLayout(self.store_bar)
