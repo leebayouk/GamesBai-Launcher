@@ -96,6 +96,7 @@ from .core import (
     download_update_installer,
     enrich_new_game_record,
     ensure_data_dirs,
+    exp_damp,
     export_library_backup_zip,
     fetch_online_cover_for_game,
     filter_and_sort_games,
@@ -192,6 +193,7 @@ if HAS_PYSIDE6:
         RoundedThumb,
         SidebarRailOverlay,
         Signal,
+        StorePillRailOverlay,
         StartupSplash,
         TILE_MIME,
         ThemeDot,
@@ -740,6 +742,9 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sb_nav_body.rect())
                 self._sync_sidebar_rail(animate=False)
+            if hasattr(self, "store_pill_rail") and hasattr(self, "store_bar"):
+                self.store_pill_rail.setGeometry(self.store_bar.rect())
+                self._sync_store_pill_rail(animate=False)
             if self._virtual_grid is not None:
                 self._virtual_grid.sync_viewport()
             self._sync_topbar_responsive()
@@ -859,6 +864,9 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail") and hasattr(self, "sidebar"):
                 self.sidebar_rail.setGeometry(self.sb_nav_body.rect())
                 self._sync_sidebar_rail(animate=False)
+            if hasattr(self, "store_pill_rail") and hasattr(self, "store_bar"):
+                self.store_pill_rail.setGeometry(self.store_bar.rect())
+                self._sync_store_pill_rail(animate=False)
             self._sync_power_state()
 
             if smooth_popup and not self._quitting:
@@ -1363,8 +1371,9 @@ if HAS_PYSIDE6:
                 ("user", "Steam account", self.show_steam_account_switcher, "Quickly switch between saved local Steam accounts without re-typing passwords"),
                 ("folder", "Game folders", self.manage_folders_dialog, "Add custom folders to scan automatically for installed game executables"),
                 ("desktop", "Scan desktop", self.show_desktop_scan_dialog, "Detect games on your User & Public Desktop (.lnk, .url, .exe) and add them with icons"),
+                ("merge", "Merge duplicates", self.show_duplicate_merger_dialog, "Combine duplicate multi-store copies of the same game into one tile with a version switcher"),
                 ("storage", "Storage analyzer", self.show_storage_analyzer_dialog, "Measure disk space used by each game and check free space across all drives"),
-                ("chart", "Play time", self.show_playtime, "View your 30-day play activity chart, daily streak, and unlocked achievements"),
+                ("chart", "Play time", self.show_playtime, "View your 30-day play activity chart, session log, and unlocked achievements"),
                 ("dice", "Surprise me", self.surprise_me, "Randomly pick an installed game from your library to play right now"),
                 ("info", "Diagnose", self.show_diagnose, "Check GPU/HAGS status, Steam/Power health, and open the Shader Cache & Crash Cleaner"),
                 ("help", "Feature guide", self.show_feature_guide_dialog, "Learn what every GamesBai Launcher tool, setting, and shortcut key does"),
@@ -1577,6 +1586,7 @@ if HAS_PYSIDE6:
             # Library section header + crisp icon Store Filter Pills (aligned flush with grid)
             self.store_bar = QWidget()
             self.store_bar.setStyleSheet("background: transparent;")
+            self.store_pill_rail = StorePillRailOverlay(self.store_bar)
             sb_row = QHBoxLayout(self.store_bar)
             sb_row.setContentsMargins(3, 2, 3, 0)
             sb_row.setSpacing(7)
@@ -1681,6 +1691,8 @@ if HAS_PYSIDE6:
             np_lay.setSpacing(10)
             np_dot = QLabel("●")
             np_dot.setStyleSheet("color: #22c55e; font-size: 14px; background: transparent; border: none;")
+            self.np_dot = np_dot
+            self._np_pulse_phase = 0.0
             self.np_name_lbl = QLabel("Now Playing")
             self.np_name_lbl.setStyleSheet("color: #ecfdf5; font-size: 13px; font-weight: 700; background: transparent; border: none;")
             self.np_timer_lbl = QLabel("00:00:00")
@@ -1799,6 +1811,9 @@ if HAS_PYSIDE6:
             if hasattr(self, "sidebar_rail"):
                 self.sidebar_rail.accent = t["accent"]
                 self.sidebar_rail.update()
+            if hasattr(self, "store_pill_rail"):
+                self.store_pill_rail.btn_color = t["btn"]
+                self.store_pill_rail.update()
             if hasattr(self, "toast_overlay"):
                 self.toast_overlay.accent = t["accent"]
             for sw in (self.sw_gpu, self.sw_startup, self.sw_start_tray):
@@ -1930,14 +1945,24 @@ if HAS_PYSIDE6:
         def _on_tile_scale_changed(self, val: int):
             v = max(80, min(125, int(val)))
             self.data["settings"]["tile_scale"] = v
-            self._cur_tile_scale = float(v)
             self._target_tile_scale = float(v)
             self._zoom_save_timer.start(350)
             if self.current_view == "grid" and self._virtual_grid is not None:
-                tw, th = compute_tile_dimensions(v, self.data["settings"].get("tile_aspect", "landscape"))
-                if (tw, th) != self._last_applied_tile_dim:
-                    self._last_applied_tile_dim = (tw, th)
-                    self._virtual_grid.set_tile_dimensions(tw, th)
+                def _step_zoom(dt: float) -> bool:
+                    if self._quitting or self.current_view != "grid" or self._virtual_grid is None:
+                        return False
+                    self._cur_tile_scale = exp_damp(self._cur_tile_scale, self._target_tile_scale, 22.0, dt)
+                    done = abs(self._target_tile_scale - self._cur_tile_scale) < 0.35
+                    if done:
+                        self._cur_tile_scale = self._target_tile_scale
+                    tw, th = compute_tile_dimensions(
+                        self._cur_tile_scale, self.data["settings"].get("tile_aspect", "portrait")
+                    )
+                    if (tw, th) != self._last_applied_tile_dim:
+                        self._last_applied_tile_dim = (tw, th)
+                        self._virtual_grid.set_tile_dimensions(tw, th)
+                    return not done
+                _SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)
 
         def _persist_tile_scale(self):
             save_data(self.data, self.reg_path)
@@ -1959,7 +1984,16 @@ if HAS_PYSIDE6:
             if ins is not None:
                 ins.open_for_game(gid)
 
-        def _update_store_pills(self):
+        def _sync_store_pill_rail(self, animate: bool = True):
+            if not hasattr(self, "store_pill_rail") or not hasattr(self, "_store_pill_btns"):
+                return
+            target = self._store_pill_btns.get(self.store_filter)
+            if target is not None:
+                self.store_pill_rail.setGeometry(self.store_bar.rect())
+                self.store_pill_rail.lower()
+                self.store_pill_rail.move_to_widget(target, animate=animate)
+
+        def _update_store_pills(self, animate_rail: bool = False):
             if not hasattr(self, "_store_pill_btns"):
                 return
             t = self._cur_theme()
@@ -1971,13 +2005,14 @@ if HAS_PYSIDE6:
                 pad = "0 12px" if skey == "all" else "0"
                 if active:
                     pb.setStyleSheet(
-                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 800; }}"
+                        f"QPushButton {{ background: transparent; color: #0e0b16; border: none; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 800; }}"
                     )
                 else:
                     pb.setStyleSheet(
-                        f"QPushButton {{ background: #161826; color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
+                        f"QPushButton {{ background: rgba(22, 24, 38, 195); color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
                         f"QPushButton:hover {{ background: #22253a; border-color: {t['accent']}; color: #ffffff; }}"
                     )
+            self._sync_store_pill_rail(animate=animate_rail)
 
         def set_store_filter(self, sf: str):
             if self.store_filter == sf:
@@ -1985,8 +2020,10 @@ if HAS_PYSIDE6:
             self.sfx.play("click")
             self.store_filter = sf
             self.clear_selection(rerender=False)
-            self._update_store_pills()
+            self._update_store_pills(animate_rail=True)
             self.render_games()
+            if self._virtual_grid is not None:
+                self._virtual_grid.trigger_reveal()
 
         def set_filter(self, f: str):
             if self.current_filter != f:
@@ -1999,6 +2036,8 @@ if HAS_PYSIDE6:
             self._update_nav_styles()
             self._sync_sidebar_rail(animate=True)
             self.render_games()
+            if self._virtual_grid is not None:
+                self._virtual_grid.trigger_reveal()
 
         def set_view(self, v: str):
             if self.current_view != v:
@@ -2010,6 +2049,8 @@ if HAS_PYSIDE6:
                 self._update_view_buttons()
                 self._sync_topbar_responsive()
                 self.render_games()
+                if self._virtual_grid is not None:
+                    self._virtual_grid.trigger_reveal()
 
         def _on_search_changed(self, text: str):
             if not text.strip():
@@ -2908,6 +2949,10 @@ if HAS_PYSIDE6:
             a_ren.triggered.connect(lambda: self._start_inline_rename(gid))
             menu.addAction(a_ren)
 
+            a_pt = QAction("Edit playtime...", self)
+            a_pt.triggered.connect(lambda: self.edit_game_playtime_dialog(gid))
+            menu.addAction(a_pt)
+
             a_hid = QAction("Unhide game" if game.get("hidden") else "Hide game", self)
             a_hid.triggered.connect(lambda: self.toggle_hidden(gid))
             menu.addAction(a_hid)
@@ -3026,6 +3071,9 @@ if HAS_PYSIDE6:
             self._sync_discord_rpc_async()
             if not self.update_tile_in_place(gid):
                 self.render_games()
+            t_launch = self._tile_widgets.get(gid)
+            if t_launch is not None and hasattr(t_launch, "trigger_launch_pulse"):
+                t_launch.trigger_launch_pulse()
             hide_on_play = bool(self.data["settings"].get("hide_on_play", True))
             if hide_on_play and self.tray:
                 self.set_status(f"Playing {gname}")
@@ -3467,7 +3515,7 @@ if HAS_PYSIDE6:
             sess = self.running_sessions.pop(gid, None)
             was_rescued = bool(rescued or (sess and sess.get("rescued") and not sess.get("manual_stop")))
             if elapsed_sec > 0:
-                record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False)
+                record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False, log_session=True)
                 save_data(self.data, self.reg_path)
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
             fin_g = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
@@ -3675,6 +3723,10 @@ if HAS_PYSIDE6:
             self.np_name_lbl.setText(f"Now Playing:  {first['name']}{extra}")
             self.np_timer_lbl.setText(fmt_elapsed(int(time.time() - first["start"])))
             self.now_playing_bar.show()
+            if hasattr(self, "np_dot") and self.isVisible():
+                self._np_pulse_phase = (self._np_pulse_phase + 1.0) % 2.0
+                dot_c = "#4ade80" if self._np_pulse_phase < 1.0 else "#22c55e"
+                self.np_dot.setStyleSheet(f"color: {dot_c}; font-size: 14px; background: transparent; border: none;")
 
         def _tick_second(self):
             if not self.running_sessions:
@@ -4044,7 +4096,7 @@ if HAS_PYSIDE6:
                 )
             else:
                 dlg_title = f"Choose {kind.capitalize()} Image"
-                dlg_filter = "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)"
+                dlg_filter = "Images & Animated Covers (*.png *.jpg *.jpeg *.webp *.gif *.apng *.ico *.bmp)"
             img_path, _ = QFileDialog.getOpenFileName(self, dlg_title, "", dlg_filter)
             if not img_path:
                 return

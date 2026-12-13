@@ -1,4 +1,5 @@
 """Core pure-Python logic: atomic JSON storage, library scanning, Steam/Riot/Desktop engines, updater, and audio."""
+import csv
 import ctypes
 import datetime
 import hashlib
@@ -481,6 +482,7 @@ def default_data() -> dict:
     return {
         "games": [],
         "play_history": {},
+        "session_log": [],
         "settings": {
             "theme": "purple",
             "accent_override": "",
@@ -625,6 +627,8 @@ def normalize_data_schema(raw: dict) -> dict:
         data["games"] = list(raw.get("games", []))
         if isinstance(raw.get("play_history"), dict):
             data["play_history"] = dict(raw["play_history"])
+        if isinstance(raw.get("session_log"), list):
+            data["session_log"] = [x for x in raw["session_log"] if isinstance(x, dict)][-500:]
         raw_settings = raw.get("settings", {})
         if isinstance(raw_settings, dict):
             win_cfg = raw_settings.get("window")
@@ -1089,15 +1093,22 @@ def reorder_games_custom(games: list, source_gid: str, target_gid: str) -> bool:
     return True
 
 
-def record_play_session(data: dict, gid: str, elapsed_sec: int, when_ts: float = None, count_session: bool = True):
+def record_play_session(
+    data: dict,
+    gid: str,
+    elapsed_sec: int,
+    when_ts: float = None,
+    count_session: bool = True,
+    log_session: bool = False,
+):
     ts = when_ts if when_ts is not None else time.time()
     day_key = datetime.date.fromtimestamp(ts).isoformat()
     elapsed = max(0, int(elapsed_sec))
 
-    found_game = False
+    found_game = None
     for g in data.get("games", []):
         if g["id"] == gid:
-            found_game = True
+            found_game = g
             g["last_played"] = int(ts)
             if count_session:
                 g["sessions"] = int(g.get("sessions", 0)) + 1
@@ -1105,7 +1116,7 @@ def record_play_session(data: dict, gid: str, elapsed_sec: int, when_ts: float =
                 g["playtime_sec"] = int(g.get("playtime_sec", 0)) + elapsed
             break
 
-    if not found_game:
+    if found_game is None:
         return
 
     hist = data.setdefault("play_history", {})
@@ -1116,9 +1127,108 @@ def record_play_session(data: dict, gid: str, elapsed_sec: int, when_ts: float =
     if gid and gid not in entry.setdefault("games", []):
         entry["games"].append(gid)
 
+    if log_session and elapsed > 0:
+        slog = data.setdefault("session_log", [])
+        slog.append({
+            "ts": int(ts),
+            "gid": gid,
+            "name": found_game.get("name", "Untitled Game"),
+            "elapsed_sec": elapsed,
+            "source": found_game.get("source", "local"),
+            "manual": False,
+        })
+        if len(slog) > 500:
+            del slog[:-500]
+
     cutoff = (datetime.date.fromtimestamp(ts) - datetime.timedelta(days=30)).isoformat()
     for k in [k for k in hist.keys() if k < cutoff]:
         del hist[k]
+
+
+def set_game_playtime(data: dict, gid: str, new_seconds: int, when_ts: float = None, log_adjustment: bool = True) -> tuple:
+    """Manually set a game's total playtime in seconds and optionally record the edit in session_log."""
+    target_sec = max(0, int(new_seconds))
+    ts = when_ts if when_ts is not None else time.time()
+    for g in data.get("games", []):
+        if g["id"] == gid:
+            prev_sec = int(g.get("playtime_sec") or 0)
+            delta = target_sec - prev_sec
+            if delta == 0:
+                return True, 0
+            g["playtime_sec"] = target_sec
+            if log_adjustment:
+                slog = data.setdefault("session_log", [])
+                slog.append({
+                    "ts": int(ts),
+                    "gid": gid,
+                    "name": g.get("name", "Untitled Game"),
+                    "elapsed_sec": delta,
+                    "source": g.get("source", "local"),
+                    "manual": True,
+                })
+                if len(slog) > 500:
+                    del slog[:-500]
+            return True, delta
+    return False, 0
+
+
+def export_session_log_csv(session_log: list, dest_path: Path) -> int:
+    """Export play session history to a clean UTF-8 CSV file. Returns number of rows written."""
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    rows = list(reversed(session_log or []))
+    with open(dest, "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Date", "Time", "Game", "Duration", "Seconds", "Source", "Type"])
+        for rec in rows:
+            ts = int(rec.get("ts") or 0)
+            dt = datetime.datetime.fromtimestamp(ts) if ts > 0 else datetime.datetime.now()
+            el = int(rec.get("elapsed_sec") or 0)
+            sign = "-" if el < 0 else ""
+            dur_txt = f"{sign}{fmt_playtime(abs(el))}"
+            w.writerow([
+                dt.strftime("%Y-%m-%d"),
+                dt.strftime("%H:%M:%S"),
+                rec.get("name", "Untitled Game"),
+                dur_txt,
+                el,
+                rec.get("source", "local"),
+                "Manual Edit" if rec.get("manual") else "Session",
+            ])
+    return len(rows)
+
+
+def is_animated_image_file(file_path: str) -> bool:
+    """Fast header check for animated GIF, animated WebP (ANIM chunk), or APNG (acTL chunk) with zero full decode."""
+    if not file_path or not os.path.isfile(file_path):
+        return False
+    low = file_path.lower()
+    if not low.endswith((".gif", ".webp", ".png", ".apng")):
+        return False
+    try:
+        with open(file_path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return False
+    if len(head) < 16:
+        return False
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        # Animated GIFs contain NETSCAPE2.0 loop extension or 2+ Graphic Control Extensions (0x21 0xF9 0x04)
+        return (b"NETSCAPE2.0" in head) or (head.count(b"\x21\xf9\x04") >= 2)
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return b"ANIM" in head[:4096]
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        pos = 8
+        limit = len(head)
+        while pos + 8 <= limit:
+            clen = struct.unpack_from(">I", head, pos)[0]
+            ctype = head[pos + 4 : pos + 8]
+            if ctype == b"acTL":
+                return True
+            if ctype == b"IDAT":
+                return False
+            pos += 12 + clen
+    return False
 
 
 def compute_play_stats(data: dict, today: datetime.date = None) -> dict:

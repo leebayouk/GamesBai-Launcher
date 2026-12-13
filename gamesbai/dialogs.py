@@ -1,4 +1,5 @@
 """Modal dialogs mixin extracted from MainWindow for clean separation of concerns."""
+import datetime
 import html
 import os
 import random
@@ -42,6 +43,8 @@ from .core import (
     download_image_bytes,
     enrich_new_game_record,
     ensure_data_dirs,
+    export_session_log_csv,
+    find_duplicate_game_groups,
     find_missing_games,
     fmt_bytes,
     fmt_last_played,
@@ -56,6 +59,7 @@ from .core import (
     is_game_missing,
     make_desktop_game_key,
     make_game_record,
+    merge_game_records,
     parse_process_list,
     parse_storefront_list,
     resolve_graphics_target_exe,
@@ -64,6 +68,7 @@ from .core import (
     scan_all_storefront_games,
     scan_folder_for_games,
     scan_maintenance_targets,
+    set_game_playtime,
     steam_header_url,
     switch_steam_account,
     validate_image_url,
@@ -1723,11 +1728,255 @@ if HAS_PYSIDE6:
                 ach_grid.addWidget(card, idx // 2, idx % 2)
             lay.addLayout(ach_grid)
 
+            slog = list(self.data.get("session_log") or [])
+            lay.addWidget(QLabel(f"<b>Session Log ({len(slog)} recorded)</b>"))
+            log_sc = QScrollArea()
+            log_sc.setWidgetResizable(True)
+            log_sc.setFixedHeight(130)
+            style_transparent_scroll_area(log_sc, t["accent"], t["btn"])
+            log_body = QWidget()
+            log_body.setStyleSheet("background: transparent;")
+            ll = QVBoxLayout(log_body)
+            ll.setContentsMargins(0, 0, 12, 0)
+            ll.setSpacing(5)
+            if not slog:
+                empty_s = QLabel("No sessions logged yet. Play a game or edit playtime manually to record entries.")
+                empty_s.setStyleSheet("color: #8b8ca6; font-size: 11.5px; padding: 10px; background: #0d0c16; border: 1px solid #24233a; border-radius: 8px;")
+                ll.addWidget(empty_s)
+            else:
+                for rec in reversed(slog[-40:]):
+                    ts = int(rec.get("ts") or 0)
+                    dt_s = datetime.datetime.fromtimestamp(ts).strftime("%b %d, %H:%M") if ts > 0 else ""
+                    el = int(rec.get("elapsed_sec") or 0)
+                    sign = "-" if el < 0 else ("+" if rec.get("manual") and el > 0 else "")
+                    tag_s = "Manual" if rec.get("manual") else rec.get("source", "local").capitalize()
+                    row_l = QLabel(
+                        f"<b style='color:#ffffff;'>{html.escape(rec.get('name', 'Game'))}</b>"
+                        f"  <span style='color:{t['btn']}; font-weight:700;'>{sign}{fmt_playtime(abs(el))}</span>"
+                        f"  <span style='color:#8b8ca6; font-size:11px;'>• {dt_s} • {html.escape(tag_s)}</span>"
+                    )
+                    row_l.setStyleSheet("background: #0d0c16; border: 1px solid #222136; border-radius: 7px; padding: 6px 10px; font-size: 12px;")
+                    ll.addWidget(row_l)
+            ll.addStretch()
+            log_sc.setWidget(log_body)
+            lay.addWidget(log_sc)
+
+            foot_pt = QHBoxLayout()
+            foot_pt.setSpacing(8)
+            b_csv = QPushButton("Export CSV...")
+            b_csv.setFixedHeight(36)
+            b_csv.setEnabled(bool(slog))
+            b_csv.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_csv.setStyleSheet("QPushButton { background: #1c1b2e; color: #e9d5ff; border: 1px solid #353352; border-radius: 9px; padding: 0 14px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+
+            def _export_csv():
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+                dest, _ = QFileDialog.getSaveFileName(
+                    dlg, "Export Play Session Log", str(Path.home() / f"GamesBai_Sessions_{stamp}.csv"), "CSV Files (*.csv)"
+                )
+                if not dest:
+                    return
+                try:
+                    n_rows = export_session_log_csv(slog, Path(dest))
+                    self.notify(f"Exported {n_rows} session(s) to CSV", "#22c55e")
+                except Exception as exc:
+                    self.notify(f"CSV export failed: {exc}", "#ea580c")
+
+            b_csv.clicked.connect(_export_csv)
             b = QPushButton("Close")
             b.setFixedHeight(36)
             b.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 20px; }")
             b.clicked.connect(dlg.accept)
-            lay.addWidget(b, alignment=Qt.AlignmentFlag.AlignRight)
+            foot_pt.addWidget(b_csv)
+            foot_pt.addStretch()
+            foot_pt.addWidget(b)
+            lay.addLayout(foot_pt)
+            dlg.exec()
+
+        def edit_game_playtime_dialog(self, gid: str):
+            """Manual Playtime Editor dialog to set hours and minutes for any game."""
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            t = self._cur_theme()
+            cur_sec = int(game.get("playtime_sec") or 0)
+            cur_h = cur_sec // 3600
+            cur_m = (cur_sec % 3600) // 60
+
+            dlg = self._dark_dialog(f"Edit Playtime — {game['name']}", 420)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            lay.addWidget(QLabel(f"Set total playtime for <b>{html.escape(game['name'])}</b>:"))
+            inp_row = QHBoxLayout()
+            inp_row.setSpacing(10)
+            ed_h = QLineEdit(str(cur_h))
+            ed_h.setPlaceholderText("Hours")
+            ed_m = QLineEdit(str(cur_m))
+            ed_m.setPlaceholderText("Minutes (0-59)")
+            inp_row.addWidget(QLabel("Hours:"))
+            inp_row.addWidget(ed_h, 1)
+            inp_row.addWidget(QLabel("Minutes:"))
+            inp_row.addWidget(ed_m, 1)
+            lay.addLayout(inp_row)
+
+            err_l = QLabel("")
+            err_l.setStyleSheet("color: #fb923c; font-size: 11.5px;")
+            lay.addWidget(err_l)
+
+            row = QHBoxLayout()
+            row.addStretch()
+            b_cancel = QPushButton("Cancel")
+            b_cancel.setFixedHeight(34)
+            b_cancel.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 16px; }")
+            b_cancel.clicked.connect(dlg.reject)
+            b_save = QPushButton("Save Playtime")
+            b_save.setFixedHeight(34)
+            b_save.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_save.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+
+            def _apply_pt():
+                try:
+                    hrs = max(0, int((ed_h.text() or "0").strip()))
+                    mins = max(0, int((ed_m.text() or "0").strip()))
+                except ValueError:
+                    err_l.setText("Enter whole numbers for hours and minutes.")
+                    return
+                new_sec = hrs * 3600 + mins * 60
+                ok, delta = set_game_playtime(self.data, gid, new_sec, log_adjustment=True)
+                if ok and delta != 0:
+                    save_data(self.data, self.reg_path)
+                    if not self.update_tile_in_place(gid):
+                        self.render_games()
+                    self.notify(f"Updated {game['name']} playtime to {fmt_playtime(new_sec)}", "#22c55e")
+                dlg.accept()
+
+            b_save.clicked.connect(_apply_pt)
+            row.addWidget(b_cancel)
+            row.addWidget(b_save)
+            lay.addLayout(row)
+            dlg.exec()
+
+        def show_duplicate_merger_dialog(self):
+            """Duplicate Game Merger dialog to combine multi-store installs into one tile with switchable versions."""
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog("Duplicate Game Merger", 600)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(620)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            status_lbl = QLabel("")
+            status_lbl.setWordWrap(True)
+            status_lbl.setStyleSheet("color: #cbd5e1; font-size: 12.5px;")
+            lay.addWidget(status_lbl)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setMinimumHeight(220)
+            sc.setMaximumHeight(360)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            body = QWidget()
+            body.setStyleSheet("background: transparent;")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 14, 0)
+            bl.setSpacing(8)
+            sc.setWidget(body)
+            lay.addWidget(sc)
+
+            b_merge_all = QPushButton("Merge All")
+            b_merge_all.setFixedHeight(36)
+            b_merge_all.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_merge_all.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; padding: 0 16px; font-weight: 700; }}")
+
+            def _rebuild():
+                while bl.count():
+                    it = bl.takeAt(0)
+                    w = it.widget()
+                    if w is not None:
+                        w.hide()
+                        w.deleteLater()
+                groups = find_duplicate_game_groups(self.data.get("games", []))
+                if not groups:
+                    status_lbl.setText("No duplicate game titles were detected across your library.")
+                    elbl = QLabel("Your library has no duplicate game tiles to merge.")
+                    elbl.setStyleSheet("color: #4ade80; padding: 16px; background: #0d0c16; border: 1px solid #166534; border-radius: 10px; font-weight: 600;")
+                    bl.addWidget(elbl)
+                    bl.addStretch()
+                    b_merge_all.setEnabled(False)
+                    b_merge_all.setText("Merge All")
+                    return
+
+                status_lbl.setText(
+                    f"Found <b>{len(groups)}</b> duplicate title group(s). Merging combines playtime and keeps each store/copy as a switchable version:"
+                )
+                b_merge_all.setEnabled(True)
+                b_merge_all.setText(f"Merge All ({len(groups)})")
+                for grp in groups:
+                    ids = [g["id"] for g in grp]
+                    sources = " + ".join(g.get("source", "local").capitalize() for g in grp)
+                    tot_pt = sum(int(g.get("playtime_sec") or 0) for g in grp)
+                    card = QFrame()
+                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 10, 12, 10)
+                    cl.setSpacing(10)
+
+                    info = QLabel(
+                        f"<b style='color:#ffffff;'>{html.escape(grp[0]['name'])}</b>  "
+                        f"<span style='color:{t['btn']}; font-size:11.5px; font-weight:700;'>({len(grp)} copies)</span><br>"
+                        f"<span style='color:#9ea0b8; font-size:11.5px;'>{html.escape(sources)}  •  Combined playtime: {fmt_playtime(tot_pt)}</span>"
+                    )
+                    info.setWordWrap(True)
+                    info.setStyleSheet("border: none; background: transparent;")
+                    b_one = QPushButton("Merge")
+                    b_one.setFixedSize(78, 30)
+                    b_one.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_one.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; }}")
+
+                    def _merge_one(_, target_ids=ids):
+                        res = merge_game_records(self.data["games"], target_ids)
+                        if res is not None:
+                            save_data(self.data, self.reg_path)
+                            self.refresh_ui(f"Merged duplicate copies of {res['name']}")
+                            self.notify(f"Merged {res['name']}", "#22c55e")
+                            _rebuild()
+
+                    b_one.clicked.connect(_merge_one)
+                    cl.addWidget(info, 1)
+                    cl.addWidget(b_one)
+                    bl.addWidget(card)
+                bl.addStretch()
+
+            def _merge_all():
+                groups = find_duplicate_game_groups(self.data.get("games", []))
+                merged_n = 0
+                for grp in groups:
+                    if merge_game_records(self.data["games"], [g["id"] for g in grp]) is not None:
+                        merged_n += 1
+                if merged_n > 0:
+                    save_data(self.data, self.reg_path)
+                    self.refresh_ui(f"Merged {merged_n} duplicate game group(s)")
+                    self.notify(f"Merged {merged_n} duplicate group(s)", "#22c55e")
+                _rebuild()
+
+            b_merge_all.clicked.connect(_merge_all)
+            _rebuild()
+
+            bot = QHBoxLayout()
+            bot.setSpacing(8)
+            bot.addWidget(b_merge_all)
+            bot.addStretch()
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(36)
+            b_close.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 16px; }")
+            b_close.clicked.connect(dlg.accept)
+            bot.addWidget(b_close)
+            lay.addLayout(bot)
             dlg.exec()
 
         def surprise_me(self):
@@ -1863,6 +2112,13 @@ if HAS_PYSIDE6:
             b_miss.setStyleSheet("QPushButton { background: #2a1a12; color: #fdba74; border: 1px solid #6b3519; border-radius: 9px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #3f2416; }")
             b_miss.clicked.connect(lambda: (dlg.accept(), self.show_missing_games_dialog()))
 
+            b_dup = QPushButton("Merge Duplicates...")
+            b_dup.setFixedHeight(36)
+            b_dup.setToolTip("Combine duplicate multi-store games into one tile with a version switcher")
+            b_dup.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_dup.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 9px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_dup.clicked.connect(lambda: (dlg.accept(), self.show_duplicate_merger_dialog()))
+
             b_wgfx = QPushButton("Win11 Graphics...")
             b_wgfx.setFixedHeight(36)
             b_wgfx.setToolTip("Open Windows 11 Default Graphics Settings (HAGS / VRR / Auto HDR)")
@@ -1877,6 +2133,7 @@ if HAS_PYSIDE6:
             btn_row.addWidget(b_clean)
             btn_row.addWidget(b_stor)
             btn_row.addWidget(b_miss)
+            btn_row.addWidget(b_dup)
             btn_row.addWidget(b_wgfx)
             btn_row.addStretch()
             btn_row.addWidget(btn)

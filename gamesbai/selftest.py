@@ -1,4 +1,4 @@
-"""Automated 115-group self-test suite for GamesBai Launcher."""
+"""Automated 120-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -104,6 +104,7 @@ from .core import (
     ease_out_cubic,
     exp_damp,
     export_library_backup_zip,
+    export_session_log_csv,
     extract_best_ico_frame,
     extract_dominant_hex_from_rgb_samples,
     fetch_online_cover_for_game,
@@ -118,6 +119,7 @@ from .core import (
     get_maintenance_targets,
     get_steam_watch_candidates,
     get_storage_file_path,
+    is_animated_image_file,
     is_duplicate_game,
     is_game_missing,
     is_newer_version,
@@ -158,6 +160,7 @@ from .core import (
     scan_folder_for_games,
     scan_maintenance_targets,
     search_online_steam_appid,
+    set_game_playtime,
     sgdb_fetch_and_save_game_art,
     should_supersede_toast,
     spring_step,
@@ -173,7 +176,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.2.0 GamesBai Launcher test suite (115 groups)...")
+    print("Running v7.3.0 GamesBai Launcher test suite (120 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1515,7 +1518,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.2.0"
+        assert APP_VERSION == "7.3.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2089,11 +2092,67 @@ def run_self_tests() -> int:
         assert "self._save_dir_edit" in _ui_txt and "self._sw_sbak" in _ui_txt
         assert "self.backup_save_for_game(gid, auto=True)" in _mw_txt
 
+        # 116. Duplicate Game Merger Shortcut (sidebar + Diagnose + modal dialog wiring)
+        assert "merge" in SVG_ICONS
+        assert "show_duplicate_merger_dialog" in _dlg_methods
+        assert "Merge duplicates" in _mw_txt and "Merge Duplicates..." in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+
+        # 117. Manual Playtime Editor & Session Log + CSV Export
+        pt_data = default_data()
+        pt_g = make_game_record("SessionTestGame", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        add_game_if_unique(pt_data, pt_g)
+        record_play_session(pt_data, pt_g["id"], elapsed_sec=1800, when_ts=1734000000, count_session=True, log_session=True)
+        assert len(pt_data["session_log"]) == 1 and pt_data["session_log"][0]["manual"] is False
+        ok_pt, delta_pt = set_game_playtime(pt_data, pt_g["id"], 7200, when_ts=1734003600, log_adjustment=True)
+        assert ok_pt is True and delta_pt == 5400 and pt_g["playtime_sec"] == 7200
+        assert len(pt_data["session_log"]) == 2 and pt_data["session_log"][1]["manual"] is True
+        csv_out = tmp_dir / "sessions_export.csv"
+        n_csv = export_session_log_csv(pt_data["session_log"], csv_out)
+        assert n_csv == 2 and csv_out.is_file()
+        csv_txt = csv_out.read_text(encoding="utf-8")
+        assert "SessionTestGame" in csv_txt and "Manual Edit" in csv_txt and "Session" in csv_txt
+        assert "edit_game_playtime_dialog" in _dlg_methods
+
+        # 118. Hover-Only Animated Covers (GIF / WebP / APNG header detection & QMovie hover lifecycle)
+        anim_gif = tmp_dir / "anim.gif"
+        static_gif = tmp_dir / "static.gif"
+        anim_webp = tmp_dir / "anim.webp"
+        static_webp = tmp_dir / "static.webp"
+        anim_png = tmp_dir / "anim.png"
+        static_png = tmp_dir / "static.png"
+        anim_gif.write_bytes(b"GIF89a" + b"\x00" * 10 + b"NETSCAPE2.0" + b"\x00" * 16)
+        static_gif.write_bytes(b"GIF89a" + b"\x00" * 10 + b"\x21\xf9\x04" + b"\x00" * 16)
+        anim_webp.write_bytes(b"RIFF\x20\x00\x00\x00WEBPVP8X" + b"\x00" * 10 + b"ANIM" + b"\x00" * 8)
+        static_webp.write_bytes(b"RIFF\x20\x00\x00\x00WEBPVP8 " + b"\x00" * 24)
+        anim_png.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 8) + b"acTL" + b"\x00" * 12)
+        static_png.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 4) + b"IDAT" + b"\x00" * 8)
+        assert is_animated_image_file(str(anim_gif)) is True
+        assert is_animated_image_file(str(static_gif)) is False
+        assert is_animated_image_file(str(anim_webp)) is True
+        assert is_animated_image_file(str(static_webp)) is False
+        assert is_animated_image_file(str(anim_png)) is True
+        assert is_animated_image_file(str(static_png)) is False
+        assert "def _start_cover_movie(self):" in _ui_txt and "def _stop_cover_movie(self):" in _ui_txt
+        assert "QMovie.CacheMode.CacheNone" in _ui_txt
+
+        # 119. Tile & Cover Micro-Interactions (foil glint, press dip, launch pulse, fav pop, cover fade-in, playing pulse)
+        for _anim_tok in ("self._glint_t", "self._press_t", "self._launch_pulse_t", "self._fav_pop_t", "self._cover_fade_t", "self._play_pulse_phase"):
+            assert _anim_tok in _ui_txt, f"Missing tile animation state: {_anim_tok}"
+        assert "trigger_launch_pulse" in _mw_txt
+
+        # 120. Navigation, Zoom & Dialog Animations (StorePillRailOverlay, VirtualizedTileGrid reveal, smooth zoom, ThemedDialog pop-in)
+        assert "class StorePillRailOverlay(QWidget):" in _ui_txt
+        assert "def trigger_reveal(self):" in _ui_txt
+        assert "self._dlg_anim_key" in _ui_txt
+        assert "self.store_pill_rail = StorePillRailOverlay(self.store_bar)" in _mw_txt
+        assert '_SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)' in _mw_txt
+        assert "self._virtual_grid.trigger_reveal()" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 115 v7.2.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 120 v7.3.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

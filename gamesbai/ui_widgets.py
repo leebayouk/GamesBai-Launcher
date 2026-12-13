@@ -36,6 +36,7 @@ from .core import (
     fmt_bytes,
     fmt_last_played,
     fmt_playtime,
+    is_animated_image_file,
     is_game_missing,
     make_variant_label,
     resolve_graphics_target_exe,
@@ -74,6 +75,7 @@ try:
         QImage,
         QKeySequence,
         QLinearGradient,
+        QMovie,
         QPainter,
         QPainterPath,
         QPen,
@@ -951,6 +953,12 @@ if HAS_PYSIDE6:
                 tile.deleteLater()
             self._active_tiles.clear()
 
+        def trigger_reveal(self):
+            """Gently fade and lift only the currently visible materialized tiles (zero cost for off-screen items)."""
+            for idx, tile in enumerate(self._active_tiles.values()):
+                if hasattr(tile, "start_reveal_fade"):
+                    tile.start_reveal_fade(delay_sec=min(0.06, idx * 0.008))
+
         def stop_timers(self):
             if self._scroll_area is not None:
                 try:
@@ -1357,6 +1365,16 @@ if HAS_PYSIDE6:
 
             self._hovered = False
             self._hover_t = 0.0
+            self._glint_t = 1.0
+            self._pressed = False
+            self._press_t = 0.0
+            self._launch_pulse_t = 0.0
+            self._fav_pop_t = 1.0
+            self._cover_fade_t = 1.0
+            self._reveal_t = 1.0
+            self._reveal_delay = 0.0
+            self._play_pulse_phase = 0.0
+            self._movie = None
             self._anim_key = ("tile", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._press_pos = None
@@ -1369,6 +1387,7 @@ if HAS_PYSIDE6:
 
             self._cover_sig = (game.get("cover_path", ""), tw, th, bool(is_missing))
             self.cover_pm = get_cached_cover_pixmap(self._cover_sig[0], tw, th, is_missing=self._cover_sig[3])
+            self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(self._cover_sig[0]))
             self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
             self.icon_large = None
             if self.cover_pm is None:
@@ -1387,18 +1406,118 @@ if HAS_PYSIDE6:
 
             self._build_overlay_controls()
 
+        def _start_cover_movie(self):
+            if not self._is_anim_cover or self.is_missing or self._movie is not None:
+                return
+            cov_p = self._cover_sig[0]
+            if not cov_p or not os.path.isfile(cov_p):
+                return
+            try:
+                mv = QMovie(cov_p, parent=self)
+                if not mv.isValid():
+                    mv.deleteLater()
+                    return
+                mv.setCacheMode(QMovie.CacheMode.CacheNone)
+                mv.frameChanged.connect(self.update)
+                mv.start()
+                self._movie = mv
+            except Exception:
+                self._movie = None
+
+        def _stop_cover_movie(self):
+            mv = self._movie
+            self._movie = None
+            if mv is not None:
+                try:
+                    mv.frameChanged.disconnect(self.update)
+                except Exception:
+                    pass
+                try:
+                    mv.stop()
+                    mv.deleteLater()
+                except Exception:
+                    pass
+
         def stop_timers(self):
+            self._stop_cover_movie()
             _SMOOTH_CLOCK.remove(self._anim_key)
 
+        def hideEvent(self, event):
+            self._stop_cover_movie()
+            _SMOOTH_CLOCK.remove(self._anim_key)
+            super().hideEvent(event)
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            if self.is_running:
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+
+        def start_reveal_fade(self, delay_sec: float = 0.0):
+            self._reveal_t = 0.0
+            self._reveal_delay = max(0.0, float(delay_sec))
+            _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+
+        def trigger_launch_pulse(self):
+            self._launch_pulse_t = 1.0
+            _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+
         def _step_hover(self, dt: float) -> bool:
+            keep = False
             target = 1.0 if self._hovered else 0.0
-            self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)
-            if abs(target - self._hover_t) < 0.008:
+            if abs(target - self._hover_t) >= 0.008:
+                self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)
+                if abs(target - self._hover_t) < 0.008:
+                    self._hover_t = target
+                else:
+                    keep = True
+            else:
                 self._hover_t = target
-                self.update()
-                return False
+
+            if self._glint_t < 1.0:
+                self._glint_t = min(1.0, self._glint_t + dt / 0.42)
+                if self._glint_t < 1.0:
+                    keep = True
+
+            p_target = 1.0 if self._pressed else 0.0
+            if abs(p_target - self._press_t) >= 0.01:
+                self._press_t = exp_damp(self._press_t, p_target, 34.0, dt)
+                if abs(p_target - self._press_t) < 0.01:
+                    self._press_t = p_target
+                else:
+                    keep = True
+            else:
+                self._press_t = p_target
+
+            if self._launch_pulse_t > 0.0:
+                self._launch_pulse_t = max(0.0, self._launch_pulse_t - dt / 0.36)
+                if self._launch_pulse_t > 0.0:
+                    keep = True
+
+            if self._fav_pop_t < 1.0:
+                self._fav_pop_t = min(1.0, self._fav_pop_t + dt / 0.28)
+                if self._fav_pop_t < 1.0:
+                    keep = True
+
+            if self._cover_fade_t < 1.0:
+                self._cover_fade_t = min(1.0, self._cover_fade_t + dt / 0.18)
+                if self._cover_fade_t < 1.0:
+                    keep = True
+
+            if self._reveal_t < 1.0:
+                if self._reveal_delay > 0.0:
+                    self._reveal_delay = max(0.0, self._reveal_delay - dt)
+                    keep = True
+                else:
+                    self._reveal_t = min(1.0, self._reveal_t + dt / 0.15)
+                    if self._reveal_t < 1.0:
+                        keep = True
+
+            if self.is_running and self.isVisible():
+                self._play_pulse_phase = (self._play_pulse_phase + dt * 3.2) % (2.0 * math.pi)
+                keep = True
+
             self.update()
-            return True
+            return keep
 
         def set_selected(self, selected: bool):
             val = bool(selected)
@@ -1409,16 +1528,33 @@ if HAS_PYSIDE6:
 
         def refresh_state(self, game: dict, is_running: bool, is_missing: bool, is_selected: bool):
             """Update tile metadata, badges, star icon, and playing status in place without rebuilding the widget."""
+            prev_fav = bool(self.game.get("favorite"))
+            prev_had_cov = self.cover_pm is not None and not self.cover_pm.isNull()
             self.game = game
             self.is_running = bool(is_running)
             self.is_missing = bool(is_missing)
             self.is_selected = bool(is_selected)
+            need_anim = False
+            if bool(game.get("favorite")) and not prev_fav:
+                self._fav_pop_t = 0.0
+                need_anim = True
+            if self.is_running and self.isVisible():
+                need_anim = True
             new_cov_sig = (game.get("cover_path", ""), self.width(), self.height(), self.is_missing)
             if new_cov_sig != self._cover_sig:
+                self._stop_cover_movie()
                 self._cover_sig = new_cov_sig
                 self.cover_pm = get_cached_cover_pixmap(
                     new_cov_sig[0], new_cov_sig[1], new_cov_sig[2], is_missing=new_cov_sig[3]
                 )
+                self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(new_cov_sig[0]))
+                if self.cover_pm is not None and not self.cover_pm.isNull() and (not prev_had_cov or new_cov_sig[0]):
+                    self._cover_fade_t = 0.0
+                    need_anim = True
+                if self._hovered and self._is_anim_cover:
+                    self._start_cover_movie()
+            if need_anim:
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             new_ic_sig = (game.get("icon_path", ""), game.get("exe_path", ""), self.is_missing)
             if self.cover_pm is None and (new_ic_sig != self._icon_sig or self.icon_large is None):
                 self._icon_sig = new_ic_sig
@@ -1519,6 +1655,8 @@ if HAS_PYSIDE6:
 
         def enterEvent(self, event):
             self._hovered = True
+            self._glint_t = 0.0
+            self._start_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().enterEvent(event)
@@ -1526,11 +1664,14 @@ if HAS_PYSIDE6:
         def _sync_hover_after_edit(self):
             if not self.underMouse():
                 self._hovered = False
+                self._stop_cover_movie()
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 self.update()
 
         def leaveEvent(self, event):
             self._hovered = False
+            self._pressed = False
+            self._stop_cover_movie()
             _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             self.update()
             super().leaveEvent(event)
@@ -1550,6 +1691,8 @@ if HAS_PYSIDE6:
                 return
             if event.button() == Qt.MouseButton.LeftButton and not self._is_interactive_child(event.position().toPoint()):
                 self._press_pos = event.position().toPoint()
+                self._pressed = True
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
                 event.accept()
                 return
             super().mousePressEvent(event)
@@ -1562,6 +1705,7 @@ if HAS_PYSIDE6:
                 and (event.position().toPoint() - self._press_pos).manhattanLength() >= 10
             ):
                 self._press_pos = None
+                self._pressed = False
                 drag = QDrag(self)
                 mime = QMimeData()
                 mime.setData(TILE_MIME, self.gid.encode("utf-8"))
@@ -1573,6 +1717,9 @@ if HAS_PYSIDE6:
             super().mouseMoveEvent(event)
 
         def mouseReleaseEvent(self, event):
+            if self._pressed:
+                self._pressed = False
+                _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
                 self._press_pos = None
                 self.tile_clicked.emit(self.gid, event.modifiers())
@@ -1602,6 +1749,15 @@ if HAS_PYSIDE6:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
             w, h = float(self.width()), float(self.height())
+            if self._reveal_t < 1.0:
+                rv = ease_out_cubic(self._reveal_t)
+                p.setOpacity(max(0.05, rv))
+                p.translate(0.0, 8.0 * (1.0 - rv))
+            if self._press_t > 0.005:
+                sc = 1.0 - 0.03 * self._press_t
+                p.translate(w * 0.5, h * 0.5)
+                p.scale(sc, sc)
+                p.translate(-w * 0.5, -h * 0.5)
             ht = ease_out_cubic(self._hover_t)
             inset = 3.0 - 2.2 * ht
             rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
@@ -1633,9 +1789,28 @@ if HAS_PYSIDE6:
             p.fillRect(rect, self._card_grad_brush)
 
             if self.cover_pm is not None and not self.cover_pm.isNull():
-                p.drawPixmap(rect, self.cover_pm, QRectF(0.0, 0.0, float(self.cover_pm.width()), float(self.cover_pm.height())))
+                draw_pm = self.cover_pm
+                if self._movie is not None and self._movie.state() == QMovie.MovieState.Running:
+                    cur_fr = self._movie.currentPixmap()
+                    if not cur_fr.isNull():
+                        draw_pm = cur_fr
+                if self._cover_fade_t < 1.0:
+                    p.save()
+                    p.setOpacity(p.opacity() * ease_out_cubic(self._cover_fade_t))
+                    p.drawPixmap(rect, draw_pm, QRectF(0.0, 0.0, float(draw_pm.width()), float(draw_pm.height())))
+                    p.restore()
+                else:
+                    p.drawPixmap(rect, draw_pm, QRectF(0.0, 0.0, float(draw_pm.width()), float(draw_pm.height())))
                 if ht > 0.02:
                     p.fillRect(rect, QColor(255, 255, 255, int(14 * ht)))
+                if 0.0 < self._glint_t < 1.0:
+                    gx = rect.x() - rect.width() * 0.45 + (rect.width() * 1.9) * ease_out_cubic(self._glint_t)
+                    glint_g = QLinearGradient(gx - 32.0, rect.y(), gx + 32.0, rect.bottom())
+                    ga = int(52 * math.sin(math.pi * self._glint_t))
+                    glint_g.setColorAt(0.0, QColor(255, 255, 255, 0))
+                    glint_g.setColorAt(0.5, QColor(255, 255, 255, ga))
+                    glint_g.setColorAt(1.0, QColor(255, 255, 255, 0))
+                    p.fillRect(rect, QBrush(glint_g))
             elif self.icon_large is not None:
                 ic_cx = rect.x() + rect.width() * 0.5
                 ic_cy = rect.y() + rect.height() * 0.37
@@ -1696,7 +1871,8 @@ if HAS_PYSIDE6:
             if self.is_missing:
                 pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")))
             elif self.is_running:
-                pills.append(("● PLAYING", QColor(22, 101, 52, 240), QColor("#bbf7d0")))
+                pulse_a = int(205 + 45 * (0.5 + 0.5 * math.sin(self._play_pulse_phase)))
+                pills.append(("● PLAYING", QColor(22, 101, 52, pulse_a), QColor("#bbf7d0")))
             elif self.is_selected:
                 pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
             else:
@@ -1729,7 +1905,16 @@ if HAS_PYSIDE6:
                 x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
             if is_fav:
                 star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
-                p.drawPixmap(int(rect.right()) - 23, int(rect.y()) + 12, star_pm)
+                sx, sy = int(rect.right()) - 23, int(rect.y()) + 12
+                if self._fav_pop_t < 1.0:
+                    fsc = max(0.2, ease_out_back(self._fav_pop_t, overshoot=2.2))
+                    p.save()
+                    p.translate(sx + 7.0, sy + 7.0)
+                    p.scale(fsc, fsc)
+                    p.drawPixmap(-7, -7, star_pm)
+                    p.restore()
+                else:
+                    p.drawPixmap(sx, sy, star_pm)
 
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)
@@ -1749,6 +1934,12 @@ if HAS_PYSIDE6:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 14, 14)
 
+            if self._launch_pulse_t > 0.01:
+                lpc = QColor(self.theme["btn"])
+                lpc.setAlpha(int(235 * self._launch_pulse_t))
+                p.setPen(QPen(lpc, 2.4 + 1.8 * (1.0 - self._launch_pulse_t)))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(rect, 14, 14)
             p.setPen(QPen(QColor(255, 255, 255, int(42 + 62 * ht)), 1.1))
             p.drawLine(QPointF(rect.x() + 16, rect.y() + 0.8), QPointF(rect.right() - 16, rect.y() + 0.8))
 
@@ -1968,6 +2159,65 @@ if HAS_PYSIDE6:
                 )
                 self.txt_lbl.setStyleSheet("color: #b4b6cc; font-size: 13.5px; background: transparent; border: none;")
                 self.cnt_lbl.setStyleSheet("color: #7c7e99; font-size: 12px; background: transparent; border: none;")
+
+    class StorePillRailOverlay(QWidget):
+        """Smooth 60+ FPS spring-gliding accent capsule behind the active Store Filter Pill (0 idle CPU)."""
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.btn_color = "#b482ff"
+            self._x = 0.0
+            self._vx = 0.0
+            self._w = 38.0
+            self._vw = 0.0
+            self._tx = 0.0
+            self._tw = 38.0
+            self._y = 2.0
+            self._h = 30.0
+            self._ready = False
+            self._anim_key = ("store_rail", id(self))
+            self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+
+        def move_to_widget(self, target_w: QWidget, animate: bool = True):
+            if target_w is None or self.parentWidget() is None:
+                return
+            pos = target_w.mapTo(self.parentWidget(), QPoint(0, 0))
+            self._tx = float(pos.x())
+            self._tw = float(max(24, target_w.width()))
+            self._y = float(pos.y())
+            self._h = float(max(22, target_w.height()))
+            if not self._ready or not animate:
+                self._x = self._tx
+                self._w = self._tw
+                self._vx = 0.0
+                self._vw = 0.0
+                self._ready = True
+                _SMOOTH_CLOCK.remove(self._anim_key)
+                self.update()
+                return
+            _SMOOTH_CLOCK.add(self._anim_key, self._step)
+
+        def _step(self, dt: float) -> bool:
+            self._x, self._vx = spring_step(self._x, self._vx, self._tx, stiffness=380.0, damping=30.0, dt=dt)
+            self._w, self._vw = spring_step(self._w, self._vw, self._tw, stiffness=380.0, damping=30.0, dt=dt)
+            if abs(self._tx - self._x) < 0.35 and abs(self._vx) < 1.5 and abs(self._tw - self._w) < 0.35:
+                self._x = self._tx
+                self._w = self._tw
+                self._vx = 0.0
+                self._vw = 0.0
+                self.update()
+                return False
+            self.update()
+            return True
+
+        def paintEvent(self, event):
+            if not self._ready:
+                return
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.btn_color))
+            p.drawRoundedRect(QRectF(self._x, self._y, self._w, self._h), self._h * 0.5, self._h * 0.5)
 
     class SidebarRailOverlay(QWidget):
         """Smooth 60+ FPS spring-gliding accent pill for active sidebar filter (0 idle CPU)."""
@@ -2442,6 +2692,7 @@ if HAS_PYSIDE6:
                 ("Change Cover", lambda: (self._win.change_local_artwork(self._gid, "cover"), self.refresh_content())),
                 ("Change Icon", lambda: (self._win.change_local_artwork(self._gid, "icon"), self.refresh_content())),
                 ("Auto-Detect Icon", lambda: (self._win.auto_detect_icon_for_game(self._gid), self.refresh_content())),
+                ("Edit Playtime...", lambda: (self._win.edit_game_playtime_dialog(self._gid), self.refresh_content())),
                 ("Open Folder", self._open_folder),
                 ("Remove Game", self._remove_current),
             ]
@@ -2454,7 +2705,7 @@ if HAS_PYSIDE6:
                         "QPushButton:hover { background: #3b1925; color: #ffffff; }"
                     )
                     b.clicked.connect(fn)
-                    grid.addWidget(b, 2, 0, 1, 2)
+                    grid.addWidget(b, 2, 1)
                 else:
                     b.setStyleSheet(btn_ss)
                     b.clicked.connect(fn)
@@ -2969,9 +3220,39 @@ if HAS_PYSIDE6:
                         ny = ag.y() + (ag.height() - self.height()) // 2
                     nx = max(ag.x() + 12, min(nx, ag.x() + ag.width() - self.width() - 12))
                     ny = max(ag.y() + 12, min(ny, ag.y() + ag.height() - self.height() - 12))
-                    self.move(nx, ny)
+                    self._dlg_anim_key = ("themed_dlg", id(self))
+                    self.destroyed.connect(lambda _o=None, k=self._dlg_anim_key: _SMOOTH_CLOCK.remove(k))
+                    self.setWindowOpacity(0.12)
+                    self.move(nx, ny + 8)
+                    el_box = [0.0]
+
+                    def _step_pop(dt: float) -> bool:
+                        if not self.isVisible():
+                            self.setWindowOpacity(1.0)
+                            return False
+                        el_box[0] += dt
+                        prog = min(1.0, el_box[0] / 0.14)
+                        e = ease_out_cubic(prog)
+                        self.setWindowOpacity(0.12 + 0.88 * e)
+                        cy = int(round(ny + 8.0 * (1.0 - e)))
+                        if self.y() != cy:
+                            self.move(nx, cy)
+                        if prog >= 1.0:
+                            self.setWindowOpacity(1.0)
+                            if self.y() != ny:
+                                self.move(nx, ny)
+                            return False
+                        return True
+
+                    _SMOOTH_CLOCK.add(self._dlg_anim_key, _step_pop)
             except Exception:
                 pass
+
+        def hideEvent(self, event):
+            ak = getattr(self, "_dlg_anim_key", None)
+            if ak is not None:
+                _SMOOTH_CLOCK.remove(ak)
+            super().hideEvent(event)
 
         def mouseReleaseEvent(self, event):
             self._drag_pos = None

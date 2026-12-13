@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.2.0"
+APP_VERSION = "7.3.0"
 
 TARGET_FPS = 100
 
@@ -411,4 +411,5 @@ SVG_ICONS = {
     "store_ea": '<svg viewBox="0 0 24 24" fill="{c}"><path d="M2.5 8.5h8.2l-1.1 2.1H5.1l-.7 1.3h4.2l-1 2H3.4l-.8 1.5h6.1l-1.1 2.1H.4l2.1-9zm11.2 0h3.1l4.8 9h-2.8l-.9-1.8h-4.6l-.9 1.8h-2.7l4-9zm1.5 2.7l-1.3 2.5h2.6l-1.3-2.5z"/></svg>',
     "store_battlenet": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round"><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(30 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-30 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(90 12 12)"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/></svg>',
     "store_local": '<svg viewBox="0 0 24 24" fill="{c}"><path fill-rule="evenodd" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.5v1.6h3a1 1 0 1 1 0 2h-9a1 1 0 1 1 0-2h3V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm.5 2.5v9h15v-9h-15z"/></svg>',
+    "merge": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v2a4 4 0 0 0 6 3.5"/><path d="M18 8.5v2a4 4 0 0 1-6 3.5v1.5"/></svg>',
 }
