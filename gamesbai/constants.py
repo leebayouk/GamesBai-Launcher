@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.1.7"
+APP_VERSION = "7.2.0"
 
 TARGET_FPS = 100
 
@@ -147,6 +147,8 @@ HEROES_DIR = DATA_DIR / "heroes"
 ICONS_DIR = DATA_DIR / "icons"
 
 SOUNDS_DIR = DATA_DIR / "sounds"
+
+SAVE_BACKUPS_DIR = DATA_DIR / "save_backups"
 
 DB_FILE = DATA_DIR / "library.json"
 
@@ -405,5 +407,8 @@ SVG_ICONS = {
     "store_gog": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4" stroke-width="1.6"/><path d="M7.6 9.5H5.8a1.3 1.3 0 0 0-1.3 1.3v2.4a1.3 1.3 0 0 0 1.3 1.3h1.8v-2.2H6.4"/><rect x="10.2" y="9.5" width="3.6" height="5" rx="1.4"/><path d="M19.5 9.5h-1.8a1.3 1.3 0 0 0-1.3 1.3v2.4a1.3 1.3 0 0 0 1.3 1.3h1.8v-2.2h-1.2"/></svg>',
     "store_riot": '<svg viewBox="0 0 24 24" fill="{c}"><path d="M12.6 3.2L3 7.6l2.4 9.2h2.2l-.7-6.1.9-.4 1.5 6.5h2.4l-.4-7.5.9-.4 1.1 7.9h2.5l.1-8.8.9-.4.5 9.2h2.6L21 6.7 12.6 3.2zM6.8 18.6l.6 2.2 11.4 1.2.4-2.4-12.4-1z"/></svg>',
     "store_xbox": '<svg viewBox="0 0 24 24" fill="{c}"><path fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-5.2 4.1c1.7.7 3.7 2 5.2 3.7 1.5-1.7 3.5-3 5.2-3.7a8 8 0 0 0-10.4 0zm11.8 1.4c-1.8 1.2-3.6 2.9-4.9 4.7 1.8 2.1 3.5 4.4 4.3 6.2a8 8 0 0 0 .6-10.9zm-13.2 0a8 8 0 0 0 .6 10.9c.8-1.8 2.5-4.1 4.3-6.2-1.3-1.8-3.1-3.5-4.9-4.7zm6.6 6.4c-1.7 1.7-3.3 3.6-4.2 5.2a8 8 0 0 0 8.4 0c-.9-1.6-2.5-3.5-4.2-5.2z"/></svg>',
+    "store_ubisoft": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 1-7.8 4.5"/><path d="M12 6.8a5.2 5.2 0 1 1-4.6 7.6"/><circle cx="12" cy="12" r="2.1" fill="{c}" stroke="none"/></svg>',
+    "store_ea": '<svg viewBox="0 0 24 24" fill="{c}"><path d="M2.5 8.5h8.2l-1.1 2.1H5.1l-.7 1.3h4.2l-1 2H3.4l-.8 1.5h6.1l-1.1 2.1H.4l2.1-9zm11.2 0h3.1l4.8 9h-2.8l-.9-1.8h-4.6l-.9 1.8h-2.7l4-9zm1.5 2.7l-1.3 2.5h2.6l-1.3-2.5z"/></svg>',
+    "store_battlenet": '<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round"><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(30 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-30 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(90 12 12)"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/></svg>',
     "store_local": '<svg viewBox="0 0 24 24" fill="{c}"><path fill-rule="evenodd" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.5v1.6h3a1 1 0 1 1 0 2h-9a1 1 0 1 1 0-2h3V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm.5 2.5v9h15v-9h-15z"/></svg>',
 }

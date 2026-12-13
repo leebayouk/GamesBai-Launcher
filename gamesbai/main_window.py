@@ -77,6 +77,8 @@ from .core import (
     SoundEffectsManager,
     add_game_if_unique,
     apply_riot_shortcut_metadata,
+    apply_steam_playtime_map,
+    backup_game_save_folder,
     auto_detect_game_icon,
     boost_close_apps,
     boost_restore_apps,
@@ -94,6 +96,7 @@ from .core import (
     download_update_installer,
     enrich_new_game_record,
     ensure_data_dirs,
+    export_library_backup_zip,
     fetch_online_cover_for_game,
     filter_and_sort_games,
     find_local_steam_cover,
@@ -118,12 +121,14 @@ from .core import (
     parse_storefront_list,
     parse_windows_url_shortcut,
     pretty_name_from_exe,
+    read_steam_local_playtimes,
     record_play_session,
     reorder_games_custom,
     resolve_graphics_target_exe,
     resolve_known_steam_exe,
     resolve_steam_acf_details,
     resolve_theme_palette,
+    restore_library_backup_zip,
     run_action_command,
     save_data,
     scan_desktop_for_games,
@@ -220,8 +225,9 @@ if HAS_PYSIDE6:
         ram_clean_done = Signal(dict)
         storage_scan_done = Signal(dict)
         desktop_scan_done = Signal(list, bool)
-        steam_import_done = Signal(list, str)
+        steam_import_done = Signal(list, dict, str)
         store_scan_done = Signal(list)
+        save_backup_done = Signal(str, dict, bool)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -322,6 +328,7 @@ if HAS_PYSIDE6:
             self.ram_clean_done.connect(self._on_ram_clean_done)
             self.desktop_scan_done.connect(self._on_desktop_scan_done)
             self.steam_import_done.connect(self._on_steam_import_done)
+            self.save_backup_done.connect(self._on_save_backup_done)
             self._scanning_desktop = False
 
             self._build_ui()
@@ -1585,9 +1592,12 @@ if HAS_PYSIDE6:
                 "gog": ("store_gog", "GOG", "#c084fc"),
                 "riot": ("store_riot", "Riot Games", "#f87171"),
                 "xbox": ("store_xbox", "Xbox", "#4ade80"),
+                "ubisoft": ("store_ubisoft", "Ubisoft Connect", "#22d3ee"),
+                "ea": ("store_ea", "EA App", "#fb7185"),
+                "battlenet": ("store_battlenet", "Battle.net", "#60a5fa"),
                 "local": ("store_local", "Local / PC", "#cbd5e1"),
             }
-            for skey in ("all", "steam", "epic", "gog", "riot", "xbox", "local"):
+            for skey in ("all", "steam", "epic", "gog", "riot", "xbox", "ubisoft", "ea", "battlenet", "local"):
                 _ic_name, _tip, _tint = self._store_pill_meta[skey]
                 pb = QPushButton(" All" if skey == "all" else "")
                 pb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -2751,6 +2761,9 @@ if HAS_PYSIDE6:
                     "gog": ("GOG", "rgba(126,34,206,155)", "#f3e8ff"),
                     "riot": ("Riot", "rgba(185,28,28,165)", "#fee2e2"),
                     "xbox": ("Xbox", "rgba(21,128,61,165)", "#dcfce7"),
+                    "ubisoft": ("Ubisoft", "rgba(14,116,144,175)", "#cffafe"),
+                    "ea": ("EA", "rgba(220,38,38,175)", "#fee2e2"),
+                    "battlenet": ("Battle.net", "rgba(29,78,216,175)", "#dbeafe"),
                 }
                 if _src_b in _badge_map:
                     _blbl, _bbg, _bfg = _badge_map[_src_b]
@@ -2760,7 +2773,7 @@ if HAS_PYSIDE6:
                         f"background: {_bbg}; color: {_bfg}; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"
                     )
                     sub.addWidget(b_s)
-                if g.get("run_as_admin") and _src_b not in ("steam", "epic", "xbox"):
+                if g.get("run_as_admin") and _src_b not in ("steam", "epic", "xbox", "ubisoft", "ea", "battlenet"):
                     b_a = QLabel("Admin")
                     b_a.setFixedHeight(19)
                     b_a.setStyleSheet("background: rgba(120,53,15,205); color: #fde68a; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
@@ -3457,6 +3470,9 @@ if HAS_PYSIDE6:
                 record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False)
                 save_data(self.data, self.reg_path)
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
+            fin_g = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if fin_g and fin_g.get("auto_backup_saves") and (fin_g.get("save_dir") or "").strip():
+                self.backup_save_for_game(gid, auto=True)
             if not self.running_sessions:
                 self._play_timer.stop()
                 self._restore_power_profile_async()
@@ -3838,20 +3854,21 @@ if HAS_PYSIDE6:
             self._start_desktop_scan(auto_mode=False)
 
         def import_steam(self):
-            """Scan Steam libraries asynchronously off the UI thread so large libraries never stall the UI."""
+            """Scan Steam libraries & localconfig.vdf playtimes asynchronously off the UI thread."""
             if self._importing_steam:
                 self.set_status("Already scanning Steam libraries...")
                 return
             self._importing_steam = True
-            self.set_status("Scanning Steam libraries...", auto_clear_ms=0)
+            self.set_status("Scanning Steam libraries & playtime...", auto_clear_ms=0)
 
             def _worker():
                 try:
                     steam_root = get_steam_path()
                     libs = parse_steam_libraries(steam_root) if steam_root else []
                     if not libs:
-                        self.steam_import_done.emit([], "Steam installation not found")
+                        self.steam_import_done.emit([], {}, "Steam installation not found")
                         return
+                    playtimes = read_steam_local_playtimes(steam_root)
                     records = []
                     for lib in libs:
                         steamapps = lib / "steamapps"
@@ -3879,13 +3896,14 @@ if HAS_PYSIDE6:
                             )
                             enrich_new_game_record(rec, steam_dir=steam_root)
                             records.append(rec)
-                    self.steam_import_done.emit(records, "")
+                    apply_steam_playtime_map(records, playtimes)
+                    self.steam_import_done.emit(records, playtimes, "")
                 except Exception as exc:
-                    self.steam_import_done.emit([], f"Steam import failed: {exc}")
+                    self.steam_import_done.emit([], {}, f"Steam import failed: {exc}")
 
             threading.Thread(target=_worker, name="GamesBai_SteamScan", daemon=True).start()
 
-        def _on_steam_import_done(self, records: list, err_msg: str):
+        def _on_steam_import_done(self, records: list, playtimes: dict, err_msg: str):
             self._importing_steam = False
             if self._quitting:
                 return
@@ -3901,14 +3919,73 @@ if HAS_PYSIDE6:
                     added += 1
                 else:
                     skipped += 1
-            if added > 0:
+            synced_pt = apply_steam_playtime_map(self.data.get("games", []), playtimes)
+            if added > 0 or synced_pt > 0:
                 save_data(self.data, self.reg_path)
             msg = f"Imported {added} Steam game(s)"
+            if synced_pt:
+                msg += f" • synced playtime for {synced_pt}"
             if skipped:
-                msg += f", skipped {skipped} duplicate(s)"
+                msg += f" ({skipped} already in library)"
             self.refresh_ui(msg)
             if added > 0:
                 self._queue_missing_covers()
+
+        def backup_save_for_game(self, gid: str, auto: bool = False):
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            gname = game.get("name", "Game")
+            snap = dict(game)
+            if not auto:
+                self.set_status(f"Backing up saves for {gname}...")
+            def _worker():
+                res = backup_game_save_folder(snap)
+                self.save_backup_done.emit(gname, res, bool(auto))
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_save_backup_done(self, gname: str, res: dict, auto: bool):
+            if self._quitting or not res:
+                return
+            if res.get("ok"):
+                msg = f"Backed up {gname} saves ({res.get('files', 0)} files, {fmt_bytes(res.get('bytes', 0))})"
+                self.notify(msg, "#22c55e")
+            elif not auto:
+                self.notify(f"Save backup failed for {gname}: {res.get('error', 'unknown error')}", "#ea580c")
+
+        def export_library_backup_dialog(self):
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+            default_name = str(Path.home() / f"GamesBai_Backup_{stamp}.zip")
+            dest, _ = QFileDialog.getSaveFileName(
+                self, "Export Library Backup", default_name, "GamesBai Backup (*.zip)"
+            )
+            if not dest:
+                return
+            try:
+                res = export_library_backup_zip(self.data, Path(dest))
+                self.notify(
+                    f"Backup exported: {res['files']} files ({fmt_bytes(res['bytes'])})", "#22c55e"
+                )
+            except Exception as exc:
+                self.notify(f"Backup export failed: {exc}", "#ea580c")
+
+        def restore_library_backup_dialog(self):
+            src, _ = QFileDialog.getOpenFileName(
+                self, "Restore Library Backup", str(Path.home()), "GamesBai Backup (*.zip)"
+            )
+            if not src:
+                return
+            try:
+                res = restore_library_backup_zip(Path(src), reg_path=self.reg_path)
+                self.data = res["data"]
+                _TILE_ICON_CACHE.clear()
+                _COVER_ART_CACHE.clear()
+                self.apply_theme(self.data["settings"].get("theme", "purple"), persist=False, rerender=True)
+                self.notify(
+                    f"Restored {res['games_count']} games & {res['restored_assets']} custom assets", "#22c55e"
+                )
+            except Exception as exc:
+                self.notify(f"Backup restore failed: {exc}", "#ea580c")
 
         def _start_inline_rename(self, gid: str):
             w = self._title_widgets.get(gid)

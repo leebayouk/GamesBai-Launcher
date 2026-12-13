@@ -23,6 +23,7 @@ import urllib.request
 import uuid
 import wave
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 from .constants import (
@@ -52,6 +53,7 @@ from .constants import (
     PROTECTED_PROCESSES,
     RIOT_CLIENT_EXE_NAME,
     RIOT_PRODUCT_WATCH_MAP,
+    SAVE_BACKUPS_DIR,
     SGDB_API_BASE,
     SOUNDS_DIR,
     STEAM_APPID_KNOWN_EXES,
@@ -86,6 +88,7 @@ def ensure_data_dirs():
     HEROES_DIR.mkdir(parents=True, exist_ok=True)
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
     SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
+    SAVE_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def resource_path(relative_name: str) -> Path:
@@ -589,6 +592,8 @@ def make_game_record(
         "riot_product": "",
         "watch_exe": "",
         "close_wrapper_on_exit": False,
+        "save_dir": "",
+        "auto_backup_saves": False,
         "pre_launch_cmd": "",
         "post_exit_cmd": "",
         "run_as_admin": False,
@@ -662,6 +667,8 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("riot_product", "")
         g.setdefault("watch_exe", "")
         g.setdefault("close_wrapper_on_exit", False)
+        g.setdefault("save_dir", "")
+        g.setdefault("auto_backup_saves", False)
         g.setdefault("pre_launch_cmd", "")
         g.setdefault("post_exit_cmd", "")
         g.setdefault("run_as_admin", False)
@@ -1035,7 +1042,7 @@ def is_game_missing(game: dict, steam_libs: list = None) -> bool:
     exe = (game.get("exe_path") or "").strip()
     uri = (game.get("launch_uri") or "").strip()
     src = (game.get("source") or "").strip().lower()
-    if src in ("epic", "xbox") and uri:
+    if src in ("epic", "xbox", "ubisoft", "ea", "battlenet") and uri:
         install_dir = (game.get("install_dir") or "").strip()
         if install_dir and not os.path.isdir(install_dir):
             return True
@@ -1328,7 +1335,7 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
         }
     uri = (game.get("launch_uri") or "").strip()
     src_low = (game.get("source") or "").strip().lower()
-    if uri and (not game.get("exe_path") or src_low in ("epic", "xbox")):
+    if uri and (not game.get("exe_path") or src_low in ("epic", "xbox", "ubisoft", "ea", "battlenet")):
         eff_watch = watch_exe or (os.path.basename(exe_raw) if exe_raw else "")
         return {
             "action": "uri",
@@ -1495,6 +1502,12 @@ def make_variant_label(source: str, exe_path: str = "", steam_appid=None) -> str
         return "Riot Games"
     if src == "xbox":
         return "Xbox"
+    if src == "ubisoft":
+        return "Ubisoft Connect"
+    if src == "ea":
+        return "EA App"
+    if src == "battlenet":
+        return "Battle.net"
     if src == "folder":
         return f"Folder ({exe_name})" if exe_name else "Folder"
     return f"Local ({exe_name})" if exe_name else "Local"
@@ -1581,7 +1594,7 @@ def merge_game_records(games: list, target_ids: list, primary_id: str = ""):
             primary["last_played"] = int(lp_o)
         primary["favorite"] = bool(primary.get("favorite")) or bool(g.get("favorite"))
 
-        for art_key in ("cover_path", "hero_path", "icon_path", "pre_launch_cmd", "post_exit_cmd", "custom_color"):
+        for art_key in ("cover_path", "hero_path", "icon_path", "save_dir", "pre_launch_cmd", "post_exit_cmd", "custom_color"):
             if not primary.get(art_key) and g.get(art_key):
                 primary[art_key] = g[art_key]
         if not primary.get("sgdb_id") and g.get("sgdb_id"):
@@ -4664,8 +4677,215 @@ def scan_xbox_games(xbox_roots: list = None, appx_family_map: dict = None) -> li
     return records
 
 
+def _read_ubisoft_registry_entries() -> list:
+    r"""Enumerate installed Ubisoft Connect games from HKLM\SOFTWARE\(WOW6432Node\)Ubisoft\Launcher\Installs."""
+    out = []
+    if winreg is None:
+        return out
+    seen_ids = set()
+    for sub in (r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs", r"SOFTWARE\Ubisoft\Launcher\Installs"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub, 0, winreg.KEY_READ) as root_k:
+                idx = 0
+                while True:
+                    try:
+                        uid = winreg.EnumKey(root_k, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    if uid in seen_ids:
+                        continue
+                    try:
+                        with winreg.OpenKey(root_k, uid, 0, winreg.KEY_READ) as gk:
+                            idir, _ = winreg.QueryValueEx(gk, "InstallDir")
+                        idir_s = str(idir or "").strip().strip('"')
+                        if idir_s:
+                            seen_ids.add(uid)
+                            out.append({"install_id": uid, "install_dir": idir_s, "name": ""})
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
+def scan_ubisoft_games(reg_entries: list = None) -> list:
+    """Scan installed Ubisoft Connect PC games from local Windows Registry entries (zero login)."""
+    entries = list(reg_entries) if reg_entries is not None else _read_ubisoft_registry_entries()
+    records = []
+    for row in entries:
+        uid = str(row.get("install_id") or "").strip()
+        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
+        if not idir or not os.path.isdir(idir):
+            continue
+        exe_p = find_main_exe(Path(idir))
+        name = (row.get("name") or "").strip() or Path(idir).name
+        if not name:
+            continue
+        rec = make_game_record(name=name, exe_path=exe_p, source="ubisoft", install_dir=idir)
+        if uid.isdigit():
+            rec["launch_uri"] = f"uplay://launch/{uid}/0"
+        if exe_p:
+            rec["watch_exe"] = os.path.basename(exe_p)
+        enrich_new_game_record(rec)
+        if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
+            rec["_platform_tag"] = "Ubisoft"
+            records.append(rec)
+    return records
+
+
+def _read_ea_registry_entries() -> list:
+    r"""Enumerate installed EA App / Origin games from HKLM\SOFTWARE\(WOW6432Node\)EA Games & Uninstall keys."""
+    out = []
+    if winreg is None:
+        return out
+    seen_dirs = set()
+    for sub in (r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games", r"SOFTWARE\WOW6432Node\Origin Games", r"SOFTWARE\Origin Games"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub, 0, winreg.KEY_READ) as root_k:
+                idx = 0
+                while True:
+                    try:
+                        gkey = winreg.EnumKey(root_k, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(root_k, gkey, 0, winreg.KEY_READ) as gk:
+                            idir = ""
+                            dname = gkey
+                            for vname in ("Install Dir", "InstallLocation", "InstallDir"):
+                                try:
+                                    v, _ = winreg.QueryValueEx(gk, vname)
+                                    if v:
+                                        idir = str(v).strip().strip('"')
+                                        break
+                                except OSError:
+                                    pass
+                            try:
+                                dn, _ = winreg.QueryValueEx(gk, "DisplayName")
+                                if dn:
+                                    dname = str(dn).strip()
+                            except OSError:
+                                pass
+                            if idir:
+                                dk = norm_path_key(idir)
+                                if dk and dk not in seen_dirs:
+                                    seen_dirs.add(dk)
+                                    out.append({"name": dname, "install_dir": idir})
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
+def scan_ea_games(reg_entries: list = None) -> list:
+    """Scan installed EA App / Origin games from local Windows Registry entries (zero login)."""
+    entries = list(reg_entries) if reg_entries is not None else _read_ea_registry_entries()
+    records = []
+    for row in entries:
+        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
+        if not idir or not os.path.isdir(idir):
+            continue
+        exe_p = find_main_exe(Path(idir))
+        if not exe_p or not os.path.isfile(exe_p):
+            continue
+        name = (row.get("name") or "").strip() or Path(idir).name
+        if "ea app" in name.lower() or name.lower() == "origin":
+            continue
+        rec = make_game_record(name=name, exe_path=exe_p, source="ea", install_dir=idir)
+        rec["watch_exe"] = os.path.basename(exe_p)
+        enrich_new_game_record(rec)
+        if not is_duplicate_game(records, rec["exe_path"]):
+            rec["_platform_tag"] = "EA App"
+            records.append(rec)
+    return records
+
+
+def _read_battlenet_uninstall_entries() -> list:
+    """Enumerate installed Battle.net / Blizzard games from Windows Uninstall Registry entries."""
+    out = []
+    if winreg is None:
+        return out
+    seen_dirs = set()
+    for hive, sub in (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ):
+        try:
+            with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as root_k:
+                idx = 0
+                while True:
+                    try:
+                        kname = winreg.EnumKey(root_k, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(root_k, kname, 0, winreg.KEY_READ) as gk:
+                            pub = ""
+                            dname = ""
+                            iloc = ""
+                            unins = ""
+                            for rn, attr in (("Publisher", "pub"), ("DisplayName", "dname"), ("InstallLocation", "iloc"), ("UninstallString", "unins")):
+                                try:
+                                    v, _ = winreg.QueryValueEx(gk, rn)
+                                    val_s = str(v or "").strip()
+                                    if attr == "pub": pub = val_s
+                                    elif attr == "dname": dname = val_s
+                                    elif attr == "iloc": iloc = val_s.strip('"')
+                                    elif attr == "unins": unins = val_s
+                                except OSError:
+                                    pass
+                            is_bnet = ("blizzard" in pub.lower()) or ("battle.net" in unins.lower() and "--uid=" in unins.lower())
+                            if not is_bnet or not iloc or not dname or dname.lower() == "battle.net":
+                                continue
+                            uid_m = re.search(r"--uid=([a-zA-Z0-9_]+)", unins)
+                            dk = norm_path_key(iloc)
+                            if dk and dk not in seen_dirs:
+                                seen_dirs.add(dk)
+                                out.append({
+                                    "name": dname,
+                                    "install_dir": iloc,
+                                    "product_code": uid_m.group(1) if uid_m else "",
+                                })
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
+def scan_battlenet_games(uninstall_entries: list = None) -> list:
+    """Scan installed Battle.net / Blizzard PC games from local Registry entries (zero login)."""
+    entries = list(uninstall_entries) if uninstall_entries is not None else _read_battlenet_uninstall_entries()
+    records = []
+    for row in entries:
+        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
+        if not idir or not os.path.isdir(idir):
+            continue
+        exe_p = find_main_exe(Path(idir))
+        if not exe_p or not os.path.isfile(exe_p):
+            continue
+        name = (row.get("name") or "").strip() or Path(idir).name
+        if name.lower() == "battle.net":
+            continue
+        rec = make_game_record(name=name, exe_path=exe_p, source="battlenet", install_dir=idir)
+        pcode = str(row.get("product_code") or "").strip()
+        if pcode:
+            rec["launch_uri"] = f"battlenet://{pcode}"
+        rec["watch_exe"] = os.path.basename(exe_p)
+        enrich_new_game_record(rec)
+        if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
+            rec["_platform_tag"] = "Battle.net"
+            records.append(rec)
+    return records
+
+
 def scan_all_storefront_games(
-    stores=("epic", "gog", "riot", "xbox"),
+    stores=("epic", "gog", "riot", "xbox", "ubisoft", "ea", "battlenet"),
     epic_manifests_dir: Path = None,
     epic_v2_jsonl: Path = None,
     gog_reg_entries: list = None,
@@ -4673,6 +4893,9 @@ def scan_all_storefront_games(
     riot_client_override: str = "",
     xbox_roots: list = None,
     xbox_appx_map: dict = None,
+    ubisoft_reg_entries: list = None,
+    ea_reg_entries: list = None,
+    battlenet_entries: list = None,
 ) -> list:
     """Run all selected native zero-login storefront scanners and return a deduplicated list of game records."""
     wanted = {s.lower() for s in (stores or ())}
@@ -4698,4 +4921,347 @@ def scan_all_storefront_games(
         _extend_unique(scan_riot_games(programdata_dir=riot_programdata_dir, riot_client_override=riot_client_override))
     if "xbox" in wanted:
         _extend_unique(scan_xbox_games(xbox_roots=xbox_roots, appx_family_map=xbox_appx_map))
+    if "ubisoft" in wanted:
+        _extend_unique(scan_ubisoft_games(reg_entries=ubisoft_reg_entries))
+    if "ea" in wanted:
+        _extend_unique(scan_ea_games(reg_entries=ea_reg_entries))
+    if "battlenet" in wanted:
+        _extend_unique(scan_battlenet_games(uninstall_entries=battlenet_entries))
     return combined
+
+
+# =============================================================================
+# Steam Historical Playtime Importer (localconfig.vdf)
+# =============================================================================
+
+
+def parse_steam_localconfig_playtime(vdf_text: str) -> dict:
+    """Parse Steam userdata/<id>/config/localconfig.vdf to extract {appid: {'playtime_sec', 'last_played'}}."""
+    if not vdf_text:
+        return {}
+    tokens = re.findall(r'"([^"]*)"|(\{)|(\})', vdf_text)
+    stack = []
+    pending_key = None
+    out = {}
+    apps_depth = None
+    cur_appid = ""
+    cur_pt_sec = 0
+    cur_last = 0
+
+    for qstr, lbrace, rbrace in tokens:
+        if lbrace:
+            blk_name = (pending_key or "").strip()
+            stack.append(blk_name)
+            depth = len(stack)
+            if apps_depth is None and blk_name.lower() == "apps":
+                # Guard: localconfig.vdf nests Software -> Valve -> Steam -> apps
+                if any(s.lower() == "steam" for s in stack[:-1]):
+                    apps_depth = depth
+            elif apps_depth is not None and depth == apps_depth + 1 and blk_name.isdigit():
+                cur_appid = blk_name
+                cur_pt_sec = 0
+                cur_last = 0
+            pending_key = None
+        elif rbrace:
+            depth = len(stack)
+            if apps_depth is not None and depth == apps_depth + 1 and cur_appid:
+                if cur_pt_sec > 0 or cur_last > 0:
+                    prev = out.get(cur_appid)
+                    if prev is None:
+                        out[cur_appid] = {"playtime_sec": cur_pt_sec, "last_played": cur_last}
+                    else:
+                        prev["playtime_sec"] = max(prev["playtime_sec"], cur_pt_sec)
+                        prev["last_played"] = max(prev["last_played"], cur_last)
+                cur_appid = ""
+                cur_pt_sec = 0
+                cur_last = 0
+            elif apps_depth is not None and depth == apps_depth:
+                apps_depth = None
+            if stack:
+                stack.pop()
+            pending_key = None
+        else:
+            if apps_depth is not None and len(stack) == apps_depth + 1 and cur_appid:
+                if pending_key is None:
+                    pending_key = qstr
+                else:
+                    kl = pending_key.lower()
+                    val_s = qstr.strip()
+                    if kl == "playtime" and val_s.isdigit():
+                        cur_pt_sec = max(cur_pt_sec, int(val_s) * 60)
+                    elif kl == "lastplayed" and val_s.isdigit():
+                        cur_last = max(cur_last, int(val_s))
+                    pending_key = None
+            else:
+                pending_key = qstr
+    return out
+
+
+def read_steam_local_playtimes(steam_dir: Path = None) -> dict:
+    """Read and merge Steam historical playtime from all local userdata/*/config/localconfig.vdf files."""
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if not sdir:
+        return {}
+    udir = Path(sdir) / "userdata"
+    if not udir.is_dir():
+        return {}
+    merged = {}
+    try:
+        for cfg in udir.glob("*/config/localconfig.vdf"):
+            try:
+                parsed = parse_steam_localconfig_playtime(cfg.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+            for appid, info in parsed.items():
+                prev = merged.get(appid)
+                if prev is None:
+                    merged[appid] = dict(info)
+                else:
+                    prev["playtime_sec"] = max(prev["playtime_sec"], info["playtime_sec"])
+                    prev["last_played"] = max(prev["last_played"], info["last_played"])
+    except OSError:
+        pass
+    return merged
+
+
+def apply_steam_playtime_map(games: list, playtime_map: dict) -> int:
+    """Apply Steam historical playtime & last_played to matching Steam games without lowering local values."""
+    if not games or not playtime_map:
+        return 0
+    updated = 0
+    for g in games:
+        sid = str(g.get("steam_appid") or "").strip()
+        if not sid or sid not in playtime_map:
+            continue
+        info = playtime_map[sid]
+        changed = False
+        st_sec = int(info.get("playtime_sec") or 0)
+        if st_sec > int(g.get("playtime_sec") or 0):
+            g["playtime_sec"] = st_sec
+            changed = True
+        st_lp = int(info.get("last_played") or 0)
+        if st_lp > int(g.get("last_played") or 0):
+            g["last_played"] = st_lp
+            changed = True
+        if changed:
+            updated += 1
+    return updated
+
+
+# =============================================================================
+# 1-Click Library Backup & Restore (.zip) + Per-Game Save Folder Backups
+# =============================================================================
+
+
+_PORTABLE_TOKEN = "__GAMESBAI_DATA__/"
+
+
+def _to_portable_asset_path(raw_path: str, data_dir: Path) -> str:
+    s = (raw_path or "").strip()
+    if not s:
+        return ""
+    try:
+        rel = Path(s).resolve().relative_to(Path(data_dir).resolve())
+        return _PORTABLE_TOKEN + rel.as_posix()
+    except Exception:
+        return s
+
+
+def _from_portable_asset_path(raw_path: str, data_dir: Path) -> str:
+    s = (raw_path or "").strip()
+    if s.startswith(_PORTABLE_TOKEN):
+        rel = s[len(_PORTABLE_TOKEN):].lstrip("/\\")
+        return os.path.normpath(str(Path(data_dir) / Path(rel)))
+    return s
+
+
+def export_library_backup_zip(data: dict, dest_zip: Path, data_dir: Path = DATA_DIR) -> dict:
+    """Export library.json, custom covers, heroes, icons, and custom .wav sounds into a portable .zip archive."""
+    dest = Path(dest_zip)
+    ddir = Path(data_dir)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    snap = json.loads(json.dumps(data))
+    for g in snap.get("games", []):
+        for key in ("cover_path", "hero_path", "icon_path"):
+            if g.get(key):
+                g[key] = _to_portable_asset_path(g[key], ddir)
+
+    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+    file_count = 0
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            zf.writestr("library.json", json.dumps(snap, ensure_ascii=False, indent=2))
+            file_count += 1
+            for sub_name in ("covers", "heroes", "icons", "sounds"):
+                sub_dir = ddir / sub_name
+                if not sub_dir.is_dir():
+                    continue
+                for root, _dirs, files in os.walk(sub_dir):
+                    for fn in files:
+                        if sub_name == "sounds" and (fn.startswith("sfx_") or fn.startswith(".cache_")):
+                            continue
+                        fp = Path(root) / fn
+                        try:
+                            if fp.is_symlink() or not fp.is_file():
+                                continue
+                            arc = fp.relative_to(ddir).as_posix()
+                            zf.write(fp, arcname=arc)
+                            file_count += 1
+                        except OSError:
+                            continue
+        os.replace(tmp, dest)
+        return {"zip_path": str(dest), "files": file_count, "bytes": int(dest.stat().st_size)}
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def restore_library_backup_zip(
+    src_zip: Path,
+    reg_path: str = APP_REG_PATH,
+    data_dir: Path = DATA_DIR,
+    fallback_file: Path = None,
+) -> dict:
+    """Restore library.json and custom assets from a GamesBai backup .zip (with zip-slip path-traversal protection)."""
+    zpath = Path(src_zip)
+    ddir = Path(data_dir).resolve()
+    if not zpath.is_file():
+        raise FileNotFoundError("Backup archive does not exist.")
+
+    allowed_prefixes = ("covers/", "heroes/", "icons/", "sounds/")
+    restored_assets = 0
+    raw_lib = None
+
+    with zipfile.ZipFile(zpath, "r") as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in Path(name).parts or re.match(r"^[a-zA-Z]:", name):
+                raise ValueError(f"Unsafe path in backup archive: {name}")
+            if info.is_dir():
+                continue
+            if name == "library.json":
+                raw_lib = json.loads(zf.read(info).decode("utf-8"))
+                continue
+            if any(name.startswith(pref) for pref in allowed_prefixes):
+                target = (ddir / Path(name)).resolve()
+                if ddir not in target.parents:
+                    raise ValueError(f"Unsafe target outside data directory: {name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info))
+                restored_assets += 1
+
+    if not isinstance(raw_lib, dict) or "games" not in raw_lib:
+        raise ValueError("Backup archive does not contain a valid library.json.")
+
+    for g in raw_lib.get("games", []):
+        for key in ("cover_path", "hero_path", "icon_path"):
+            if g.get(key):
+                g[key] = _from_portable_asset_path(g[key], ddir)
+
+    normalized = normalize_data_schema(raw_lib)
+    save_data(normalized, reg_path=reg_path, fallback_file=fallback_file)
+    return {
+        "data": normalized,
+        "games_count": len(normalized.get("games", [])),
+        "restored_assets": restored_assets,
+    }
+
+
+def _safe_game_slug(name: str, gid: str = "") -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", (name or "game").strip()).strip("_").lower()[:40]
+    short_id = re.sub(r"[^a-zA-Z0-9]", "", (gid or ""))[:6].lower()
+    if slug and short_id:
+        return f"{slug}_{short_id}"
+    return slug or short_id or "game"
+
+
+def backup_game_save_folder(
+    game: dict,
+    backups_root: Path = SAVE_BACKUPS_DIR,
+    keep_latest: int = 5,
+    max_bytes: int = 250 * 1024 * 1024,
+) -> dict:
+    """Create a timestamped .zip backup of a game's configured save folder with rolling retention."""
+    save_dir = (game.get("save_dir") or "").strip() if isinstance(game, dict) else ""
+    if not save_dir or not os.path.isdir(save_dir):
+        return {"ok": False, "error": "Save folder does not exist.", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
+    if not _is_safe_game_install_dir(save_dir):
+        return {"ok": False, "error": "Selected save folder is too broad (drive/user root).", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
+
+    sroot = Path(save_dir)
+    slug = _safe_game_slug(game.get("name", "game"), game.get("id", ""))
+    out_dir = Path(backups_root) / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+    dest = out_dir / f"{slug}_{ts_str}.zip"
+    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+
+    files_added = 0
+    total_raw = 0
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for root, _dirs, files in os.walk(sroot):
+                for fn in files:
+                    fp = Path(root) / fn
+                    try:
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        sz = fp.stat().st_size
+                        if total_raw + sz > max_bytes:
+                            raise ValueError("Save folder exceeds 250 MB backup limit.")
+                        arc = fp.relative_to(sroot).as_posix()
+                        zf.write(fp, arcname=arc)
+                        total_raw += sz
+                        files_added += 1
+                    except OSError:
+                        continue
+        if files_added == 0:
+            tmp.unlink(missing_ok=True)
+            return {"ok": False, "error": "Save folder is empty.", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
+        os.replace(tmp, dest)
+    except Exception as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"ok": False, "error": str(exc), "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
+
+    pruned = 0
+    keep_n = max(1, int(keep_latest))
+    existing = sorted(out_dir.glob("*.zip"), key=lambda p: p.name, reverse=True)
+    for old_zip in existing[keep_n:]:
+        try:
+            old_zip.unlink()
+            pruned += 1
+        except OSError:
+            pass
+
+    return {
+        "ok": True,
+        "error": "",
+        "zip_path": str(dest),
+        "files": files_added,
+        "bytes": int(dest.stat().st_size),
+        "pruned": pruned,
+    }
+
+
+def list_game_save_backups(game: dict, backups_root: Path = SAVE_BACKUPS_DIR) -> list:
+    """Return existing save-backup .zip paths for `game`, newest first."""
+    if not isinstance(game, dict):
+        return []
+    slug = _safe_game_slug(game.get("name", "game"), game.get("id", ""))
+    out_dir = Path(backups_root) / slug
+    if not out_dir.is_dir():
+        return []
+    return [str(p) for p in sorted(out_dir.glob("*.zip"), key=lambda p: p.name, reverse=True)]
+
+
+def find_missing_games(games: list, steam_libs: list = None) -> list:
+    """Return all games whose executable or install folder is currently missing on disk."""
+    if not games:
+        return []
+    return [g for g in games if is_game_missing(g, steam_libs=steam_libs)]

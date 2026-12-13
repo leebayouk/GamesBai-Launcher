@@ -42,6 +42,7 @@ from .core import (
     download_image_bytes,
     enrich_new_game_record,
     ensure_data_dirs,
+    find_missing_games,
     fmt_bytes,
     fmt_last_played,
     fmt_playtime,
@@ -374,12 +375,12 @@ if HAS_PYSIDE6:
             dlg.exec()
 
         def show_store_import_dialog(self):
-            """Native zero-login importer for Epic Games, GOG, Riot Games, and Xbox PC games."""
+            """Native zero-login importer for Epic, GOG, Riot, Xbox, Ubisoft Connect, EA App, and Battle.net games."""
             self.sfx.play("click")
             t = self._cur_theme()
-            dlg = self._dark_dialog("Import Storefront Games (Epic / GOG / Riot / Xbox)", 600)
+            dlg = self._dark_dialog("Import Storefront Games", 620)
             if hasattr(dlg, "setMaximumHeight"):
-                dlg.setMaximumHeight(640)
+                dlg.setMaximumHeight(660)
             lay = QVBoxLayout(dlg.body)
             lay.setContentsMargins(22, 20, 22, 20)
             lay.setSpacing(12)
@@ -390,25 +391,37 @@ if HAS_PYSIDE6:
             intro.setWordWrap(True)
             lay.addWidget(intro)
 
-            store_row = QHBoxLayout()
-            store_row.setSpacing(12)
             store_checks = {}
+            store_row1 = QHBoxLayout()
+            store_row1.setSpacing(12)
             for skey, slbl in (("epic", "Epic Games"), ("gog", "GOG"), ("riot", "Riot Games"), ("xbox", "Xbox")):
                 cb = QCheckBox(slbl)
                 cb.setChecked(True)
                 cb.setCursor(Qt.CursorShape.PointingHandCursor)
                 cb.setStyleSheet("QCheckBox { color: #e5e7eb; font-size: 12.5px; font-weight: 600; background: transparent; }")
-                store_row.addWidget(cb)
+                store_row1.addWidget(cb)
                 store_checks[skey] = cb
-            store_row.addStretch()
+            store_row1.addStretch()
             b_rescan = QPushButton("Rescan")
             b_rescan.setFixedHeight(30)
             b_rescan.setCursor(Qt.CursorShape.PointingHandCursor)
             b_rescan.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600; }")
-            store_row.addWidget(b_rescan)
-            lay.addLayout(store_row)
+            store_row1.addWidget(b_rescan)
+            lay.addLayout(store_row1)
 
-            status_lbl = QLabel("Scanning installed Epic, GOG, Riot, and Xbox games...")
+            store_row2 = QHBoxLayout()
+            store_row2.setSpacing(12)
+            for skey, slbl in (("ubisoft", "Ubisoft Connect"), ("ea", "EA App"), ("battlenet", "Battle.net")):
+                cb = QCheckBox(slbl)
+                cb.setChecked(True)
+                cb.setCursor(Qt.CursorShape.PointingHandCursor)
+                cb.setStyleSheet("QCheckBox { color: #e5e7eb; font-size: 12.5px; font-weight: 600; background: transparent; }")
+                store_row2.addWidget(cb)
+                store_checks[skey] = cb
+            store_row2.addStretch()
+            lay.addLayout(store_row2)
+
+            status_lbl = QLabel("Scanning installed Epic, GOG, Riot, Xbox, Ubisoft, EA, and Battle.net games...")
             status_lbl.setWordWrap(True)
             status_lbl.setStyleSheet("color: #9ea0b8; font-size: 12px;")
             lay.addWidget(status_lbl)
@@ -483,7 +496,7 @@ if HAS_PYSIDE6:
                         msg = (
                             f"All {already_cnt} detected storefront game(s) are already in your library."
                             if already_cnt > 0
-                            else "No installed Epic, GOG, Riot, or Xbox games were detected."
+                            else "No installed storefront games were detected for the selected launchers."
                         )
                         status_lbl.setText(msg)
                         elbl = QLabel(msg)
@@ -1438,6 +1451,29 @@ if HAS_PYSIDE6:
             lay.addLayout(desk_row)
             _s_hint("Checks your User & Public Desktop for game shortcuts on startup (never re-adds games you removed).")
 
+            # ---- 1-Click Library Backup & Restore ----
+            _s_div("Library Backup & Restore")
+            _s_hint("Export or restore your library.json, custom covers, icons, heroes, and custom .wav sound packs as a single portable .zip archive.")
+
+            bak_row = QHBoxLayout()
+            bak_row.setSpacing(8)
+            b_exp_bak = QPushButton("Export Backup (.zip)...")
+            b_exp_bak.setFixedHeight(32)
+            b_exp_bak.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_exp_bak.setStyleSheet(sec_btn_ss)
+            b_exp_bak.clicked.connect(self.export_library_backup_dialog)
+
+            b_imp_bak = QPushButton("Restore Backup (.zip)...")
+            b_imp_bak.setFixedHeight(32)
+            b_imp_bak.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_imp_bak.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 8px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_imp_bak.clicked.connect(lambda: (dlg.accept(), self.restore_library_backup_dialog()))
+
+            bak_row.addWidget(b_exp_bak)
+            bak_row.addWidget(b_imp_bak)
+            bak_row.addStretch()
+            lay.addLayout(bak_row)
+
             # ---- Built-In GitHub Auto-Updater ----
             _s_div(f"Updates & Help (Current: v{APP_VERSION})")
 
@@ -1820,6 +1856,13 @@ if HAS_PYSIDE6:
             b_stor.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 9px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
             b_stor.clicked.connect(lambda: (dlg.accept(), self.show_storage_analyzer_dialog()))
 
+            b_miss = QPushButton("Missing Games...")
+            b_miss.setFixedHeight(36)
+            b_miss.setToolTip("Review uninstalled or moved games and relocate or remove them in bulk")
+            b_miss.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_miss.setStyleSheet("QPushButton { background: #2a1a12; color: #fdba74; border: 1px solid #6b3519; border-radius: 9px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #3f2416; }")
+            b_miss.clicked.connect(lambda: (dlg.accept(), self.show_missing_games_dialog()))
+
             b_wgfx = QPushButton("Win11 Graphics...")
             b_wgfx.setFixedHeight(36)
             b_wgfx.setToolTip("Open Windows 11 Default Graphics Settings (HAGS / VRR / Auto HDR)")
@@ -1833,10 +1876,131 @@ if HAS_PYSIDE6:
             btn.clicked.connect(dlg.accept)
             btn_row.addWidget(b_clean)
             btn_row.addWidget(b_stor)
+            btn_row.addWidget(b_miss)
             btn_row.addWidget(b_wgfx)
             btn_row.addStretch()
             btn_row.addWidget(btn)
             lay.addLayout(btn_row)
+            dlg.exec()
+
+        def show_missing_games_dialog(self):
+            """Smart Missing-Game Cleanup dialog to review, relocate, or bulk-remove uninstalled/moved games."""
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog("Smart Missing-Game Cleanup", 600)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(620)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(22, 20, 22, 20)
+            lay.setSpacing(12)
+
+            status_lbl = QLabel("")
+            status_lbl.setWordWrap(True)
+            status_lbl.setStyleSheet("color: #cbd5e1; font-size: 12.5px;")
+            lay.addWidget(status_lbl)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setMinimumHeight(220)
+            sc.setMaximumHeight(360)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            body = QWidget()
+            body.setStyleSheet("background: transparent;")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 14, 0)
+            bl.setSpacing(8)
+            sc.setWidget(body)
+            lay.addWidget(sc)
+
+            b_rem_all = QPushButton("Remove All Missing")
+            b_rem_all.setFixedHeight(36)
+            b_rem_all.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_rem_all.setStyleSheet("QPushButton { background: #991b1b; color: #ffffff; border: none; border-radius: 9px; padding: 0 14px; font-weight: 700; } QPushButton:hover { background: #b91c1c; }")
+
+            def _rebuild():
+                while bl.count():
+                    it = bl.takeAt(0)
+                    w = it.widget()
+                    if w is not None:
+                        w.hide()
+                        w.deleteLater()
+                missing_list = find_missing_games(self.data.get("games", []))
+                if not missing_list:
+                    status_lbl.setText("All games in your library have valid paths on disk.")
+                    elbl = QLabel("No missing or uninstalled games detected.")
+                    elbl.setStyleSheet("color: #4ade80; padding: 16px; background: #0d0c16; border: 1px solid #166534; border-radius: 10px; font-weight: 600;")
+                    bl.addWidget(elbl)
+                    bl.addStretch()
+                    b_rem_all.setEnabled(False)
+                    b_rem_all.setText("Remove All Missing")
+                    return
+
+                status_lbl.setText(f"Found <b>{len(missing_list)}</b> game(s) with missing files or moved install folders:")
+                b_rem_all.setEnabled(True)
+                b_rem_all.setText(f"Remove All Missing ({len(missing_list)})")
+                for g in missing_list:
+                    gid = g["id"]
+                    card = QFrame()
+                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #4a3525; border-radius: 10px; }")
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 9, 12, 9)
+                    cl.setSpacing(10)
+
+                    info_col = QVBoxLayout()
+                    info_col.setSpacing(2)
+                    nl = QLabel(f"<b style='color:#ffffff;'>{html.escape(g['name'])}</b>")
+                    nl.setStyleSheet("font-size: 13px; border: none; background: transparent;")
+                    pl = QLabel(g.get("exe_path") or g.get("install_dir") or "Missing Steam appmanifest")
+                    pl.setStyleSheet("color: #fb923c; font-size: 11px; border: none; background: transparent;")
+                    info_col.addWidget(nl)
+                    info_col.addWidget(pl)
+                    cl.addLayout(info_col, 1)
+
+                    b_loc = QPushButton("Locate...")
+                    b_loc.setFixedHeight(28)
+                    b_loc.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_loc.setStyleSheet(f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 700; }}")
+                    b_loc.clicked.connect(lambda _, g_id=gid: (self.relocate_game_exe(g_id), _rebuild()))
+
+                    b_rm = QPushButton("Remove")
+                    b_rm.setFixedHeight(28)
+                    b_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_rm.setStyleSheet("QPushButton { background: #261620; color: #fca5a5; border: 1px solid #4c2330; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #3b1925; color: #fff; }")
+                    b_rm.clicked.connect(lambda _, g_id=gid: (self.delete_game(g_id), _rebuild()))
+
+                    cl.addWidget(b_loc)
+                    cl.addWidget(b_rm)
+                    bl.addWidget(card)
+                bl.addStretch()
+
+            def _remove_all():
+                miss_ids = [g["id"] for g in find_missing_games(self.data.get("games", []))]
+                if not miss_ids:
+                    return
+                for gid in miss_ids:
+                    if gid in self.running_sessions:
+                        self.stop_tracking_game(gid)
+                self.data["games"] = [g for g in self.data["games"] if g["id"] not in set(miss_ids)]
+                self.selected_ids -= set(miss_ids)
+                save_data(self.data, self.reg_path)
+                self.refresh_ui(f"Removed {len(miss_ids)} missing game(s)")
+                self.notify(f"Cleaned up {len(miss_ids)} missing game(s)", "#22c55e")
+                _rebuild()
+
+            b_rem_all.clicked.connect(_remove_all)
+            _rebuild()
+
+            bot = QHBoxLayout()
+            bot.setSpacing(8)
+            bot.addWidget(b_rem_all)
+            bot.addStretch()
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(36)
+            b_close.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 16px; }")
+            b_close.clicked.connect(dlg.accept)
+            bot.addWidget(b_close)
+            lay.addLayout(bot)
             dlg.exec()
 
         def show_cache_cleaner_dialog(self):

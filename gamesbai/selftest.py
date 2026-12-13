@@ -1,4 +1,4 @@
-"""Automated 110-group self-test suite for GamesBai Launcher."""
+"""Automated 115-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -12,6 +12,7 @@ from pathlib import Path
 
 import io
 import wave
+import zipfile
 
 from .constants import (
     APP_DISPLAY_NAME,
@@ -77,7 +78,9 @@ from .core import (
     add_game_if_unique,
     analyze_library_storage,
     apply_riot_shortcut_metadata,
+    apply_steam_playtime_map,
     auto_detect_game_icon,
+    backup_game_save_folder,
     build_launch_plan,
     build_scrollbar_qss,
     build_silent_update_installer_cmd,
@@ -100,12 +103,14 @@ from .core import (
     ease_out_back,
     ease_out_cubic,
     exp_damp,
+    export_library_backup_zip,
     extract_best_ico_frame,
     extract_dominant_hex_from_rgb_samples,
     fetch_online_cover_for_game,
     filter_and_sort_games,
     find_duplicate_game_groups,
     find_main_exe,
+    find_missing_games,
     find_riot_client_exe,
     find_spawned_child_game,
     fmt_bytes,
@@ -118,6 +123,7 @@ from .core import (
     is_newer_version,
     is_valorant_exe,
     launch_silent_update_installer,
+    list_game_save_backups,
     load_data,
     make_game_record,
     merge_game_records,
@@ -129,11 +135,13 @@ from .core import (
     parse_steam_libraries,
     parse_epic_item_manifest,
     parse_epic_v2_installations_jsonl,
+    parse_steam_localconfig_playtime,
     parse_steam_loginusers,
     parse_xbox_game_manifest,
     parse_xbox_gaming_root,
     parse_storefront_list,
     prepare_action_argv,
+    read_steam_local_playtimes,
     record_play_session,
     reorder_games_custom,
     resolve_graphics_target_exe,
@@ -141,6 +149,7 @@ from .core import (
     resolve_steam_acf_details,
     resolve_theme_palette,
     resource_path,
+    restore_library_backup_zip,
     run_action_command,
     save_data,
     scale_wav_bytes,
@@ -164,7 +173,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.1.7 GamesBai Launcher test suite (110 groups)...")
+    print("Running v7.2.0 GamesBai Launcher test suite (115 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1417,8 +1426,8 @@ def run_self_tests() -> int:
         assert "self._cover_boot_timer.start(350)" in _src_prod
 
         # 76. Async non-blocking Steam import worker + ergonomic Ctrl+R / F5 / Ctrl+, shortcuts
-        assert "steam_import_done = Signal(list, str)" in _src_prod
-        assert "def _on_steam_import_done(self, records: list, err_msg: str):" in _src_prod
+        assert "steam_import_done = Signal(list, dict, str)" in _src_prod
+        assert "def _on_steam_import_done(self, records: list, playtimes: dict, err_msg: str):" in _src_prod
         assert 'QKeySequence("Ctrl+R")' in _src_prod and 'QKeySequence("Ctrl+,")' in _src_prod
 
         # 77. MainWindow + DialogsMixin self.<attr> static integrity audit & Ctrl+R/F5 shortcut binding verification
@@ -1506,7 +1515,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.1.7"
+        assert APP_VERSION == "7.2.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1954,11 +1963,137 @@ def run_self_tests() -> int:
                 _ems = int(round(_ewf.getnframes() / 44100.0 * 1000.0))
                 assert _min_ms <= _ems <= _max_ms, f"Unexpected {_ek} duration: {_ems}ms"
 
+        # 111. 1-Click Library Backup & Restore (.zip export, portable path remap, restore & zip-slip guard)
+        bak_src_dir = tmp_dir / "BackupSrcData"
+        bak_dst_dir = tmp_dir / "BackupDstData"
+        (bak_src_dir / "covers").mkdir(parents=True)
+        (bak_src_dir / "sounds").mkdir(parents=True)
+        cov_sample = bak_src_dir / "covers" / "my_cover.png"
+        cov_sample.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        snd_custom = bak_src_dir / "sounds" / "click.wav"
+        snd_custom.write_bytes(synthesize_wav_bytes("click"))
+        (bak_src_dir / "sounds" / "sfx_v4_click_v85.wav").write_bytes(b"SKIP_CACHE")
+        bak_data = default_data()
+        bg1 = make_game_record("BackupTest", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir), cover_path=str(cov_sample))
+        add_game_if_unique(bak_data, bg1)
+        bak_zip = tmp_dir / "gamesbai_backup.zip"
+        exp_res = export_library_backup_zip(bak_data, bak_zip, data_dir=bak_src_dir)
+        assert bak_zip.is_file() and exp_res["files"] == 3  # library.json + my_cover.png + click.wav (cache skipped)
+        rest_db = tmp_dir / "restored_lib.json"
+        rest_res = restore_library_backup_zip(bak_zip, reg_path=test_reg, data_dir=bak_dst_dir, fallback_file=rest_db)
+        assert rest_res["games_count"] == 1 and rest_res["restored_assets"] == 2
+        rest_cov = rest_res["data"]["games"][0]["cover_path"]
+        assert os.path.isfile(rest_cov) and norm_path_key(rest_cov).startswith(norm_path_key(str(bak_dst_dir.resolve())))
+        # Zip-slip path traversal archive must be rejected
+        evil_zip = tmp_dir / "evil_backup.zip"
+        with zipfile.ZipFile(evil_zip, "w") as ezf:
+            ezf.writestr("../escape.txt", "bad")
+        got_slip_err = False
+        try:
+            restore_library_backup_zip(evil_zip, reg_path=test_reg, data_dir=bak_dst_dir, fallback_file=rest_db)
+        except ValueError:
+            got_slip_err = True
+        assert got_slip_err is True
+
+        # 112. Import Existing Steam Playtime (localconfig.vdf parser, multi-user merge & higher-local guard)
+        lc_vdf = """
+        "UserLocalConfigStore"
+        {
+            "Software"
+            {
+                "Valve"
+                {
+                    "Steam"
+                    {
+                        "apps"
+                        {
+                            "570"
+                            {
+                                "LastPlayed"    "1734000000"
+                                "Playtime"      "420"
+                                "Cloud"
+                                {
+                                    "last_sync_state" "synchronized"
+                                }
+                            }
+                            "322170"
+                            {
+                                "LastPlayed"    "1733000000"
+                                "Playtime"      "90"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        pt_parsed = parse_steam_localconfig_playtime(lc_vdf)
+        assert pt_parsed["570"]["playtime_sec"] == 420 * 60 and pt_parsed["570"]["last_played"] == 1734000000
+        assert pt_parsed["322170"]["playtime_sec"] == 90 * 60
+        fake_st_pt = tmp_dir / "SteamPT"
+        (fake_st_pt / "userdata" / "111" / "config").mkdir(parents=True)
+        (fake_st_pt / "userdata" / "111" / "config" / "localconfig.vdf").write_text(lc_vdf, encoding="utf-8")
+        pt_disk = read_steam_local_playtimes(fake_st_pt)
+        assert pt_disk["570"]["playtime_sec"] == 25200
+        g_pt1 = make_game_record("Dota 2", "", "steam", steam_appid="570")
+        g_pt2 = make_game_record("Geometry Dash", "", "steam", steam_appid="322170")
+        g_pt2["playtime_sec"] = 99999  # Higher local playtime must NOT be overwritten
+        assert apply_steam_playtime_map([g_pt1, g_pt2], pt_disk) == 2  # g_pt1 updated playtime+lp, g_pt2 updated lp only
+        assert g_pt1["playtime_sec"] == 25200 and g_pt2["playtime_sec"] == 99999
+
+        # 113. Additional Zero-Login Storefront Importers (Ubisoft Connect, EA App, Battle.net)
+        sf2_root = tmp_dir / "StorefrontTests2"
+        ubi_dir = sf2_root / "Ubisoft" / "Rainbow Six Siege"
+        ea_dir = sf2_root / "EA" / "Apex Legends"
+        bn_dir = sf2_root / "Blizzard" / "Overwatch"
+        for _d in (ubi_dir, ea_dir, bn_dir):
+            _d.mkdir(parents=True)
+        (ubi_dir / "RainbowSix.exe").write_bytes(b"MZ" + b"\x00" * 512)
+        (ea_dir / "r5apex.exe").write_bytes(b"MZ" + b"\x00" * 512)
+        (bn_dir / "Overwatch.exe").write_bytes(b"MZ" + b"\x00" * 512)
+        sf2_res = scan_all_storefront_games(
+            stores=("ubisoft", "ea", "battlenet"),
+            ubisoft_reg_entries=[{"install_id": "635", "install_dir": str(ubi_dir), "name": "Rainbow Six Siege"}],
+            ea_reg_entries=[{"name": "Apex Legends", "install_dir": str(ea_dir)}],
+            battlenet_entries=[{"name": "Overwatch 2", "install_dir": str(bn_dir), "product_code": "Pro"}],
+        )
+        sf2_map = {g["name"]: g for g in sf2_res}
+        assert {"Rainbow Six Siege", "Apex Legends", "Overwatch 2"} == set(sf2_map.keys())
+        assert build_launch_plan(sf2_map["Rainbow Six Siege"], set())["uri"] == "uplay://launch/635/0"
+        assert build_launch_plan(sf2_map["Overwatch 2"], set())["uri"] == "battlenet://Pro"
+        assert sf2_map["Apex Legends"]["source"] == "ea"
+        for _sk2 in ("store_ubisoft", "store_ea", "store_battlenet"):
+            assert _sk2 in SVG_ICONS
+
+        # 114. Smart Missing-Game Cleanup (find_missing_games + show_missing_games_dialog wiring)
+        mg_ok = make_game_record("ValidTitle", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        mg_gone = make_game_record("GoneTitle", str(tmp_dir / "does_not_exist.exe"), "local")
+        miss_found = find_missing_games([mg_ok, mg_gone])
+        assert len(miss_found) == 1 and miss_found[0]["name"] == "GoneTitle"
+        assert "show_missing_games_dialog" in _dlg_methods
+
+        # 115. Per-Game Save Folder Backup (timestamped .zip, rolling keep_latest retention & Inspector/post-exit wiring)
+        sv_game_dir = tmp_dir / "MyGameSaves"
+        sv_game_dir.mkdir(parents=True)
+        (sv_game_dir / "slot1.sav").write_bytes(b"SAVE_DATA_V1" * 20)
+        g_sv = make_game_record("Hollow Knight", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        g_sv["save_dir"] = str(sv_game_dir)
+        g_sv["auto_backup_saves"] = True
+        sv_bak_root = tmp_dir / "SaveBackupsOut"
+        for _bi in range(4):
+            bres = backup_game_save_folder(g_sv, backups_root=sv_bak_root, keep_latest=2)
+            assert bres["ok"] is True and bres["files"] == 1 and os.path.isfile(bres["zip_path"])
+            time.sleep(0.01)
+        listed_baks = list_game_save_backups(g_sv, backups_root=sv_bak_root)
+        assert len(listed_baks) == 2, f"Expected rolling keep_latest=2, got {len(listed_baks)}"
+        assert "self._save_dir_edit" in _ui_txt and "self._sw_sbak" in _ui_txt
+        assert "self.backup_save_for_game(gid, auto=True)" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 110 v7.1.7 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 115 v7.2.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

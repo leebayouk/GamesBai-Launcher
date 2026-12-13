@@ -1711,6 +1711,12 @@ if HAS_PYSIDE6:
                     pills.append(("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")))
                 elif _src == "xbox":
                     pills.append(("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")))
+                elif _src == "ubisoft":
+                    pills.append(("Ubisoft", QColor(14, 116, 144, 220), QColor("#cffafe")))
+                elif _src == "ea":
+                    pills.append(("EA", QColor(220, 38, 38, 220), QColor("#fee2e2")))
+                elif _src == "battlenet":
+                    pills.append(("Battle.net", QColor(29, 78, 216, 220), QColor("#dbeafe")))
             v_cnt = len(self.game.get("variants") or [])
             if v_cnt > 0:
                 pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
@@ -2299,6 +2305,53 @@ if HAS_PYSIDE6:
             post_row.addWidget(b_post)
             lay.addLayout(post_row)
 
+            # Save Folder Backup (per-game)
+            save_lbl = QLabel("Save folder backup (optional)")
+            save_lbl.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600; background: transparent;")
+            lay.addWidget(save_lbl)
+            save_row = QHBoxLayout()
+            save_row.setSpacing(6)
+            self._save_dir_edit = QLineEdit()
+            self._save_dir_edit.setPlaceholderText(r"e.g. %APPDATA%\MyGame\Saves")
+            self._save_dir_edit.setStyleSheet(edit_ss)
+            self._save_dir_edit.editingFinished.connect(self._save_args)
+            b_save_dir = QPushButton("...")
+            b_save_dir.setFixedSize(32, 30)
+            b_save_dir.setToolTip("Browse game save folder")
+            b_save_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_save_dir.setStyleSheet(browse_ss)
+            b_save_dir.clicked.connect(self._browse_save_dir)
+            save_row.addWidget(self._save_dir_edit, 1)
+            save_row.addWidget(b_save_dir)
+            lay.addLayout(save_row)
+
+            save_btn_row = QHBoxLayout()
+            save_btn_row.setSpacing(6)
+            b_open_save = QPushButton("Open Saves")
+            b_open_save.setFixedHeight(28)
+            b_open_save.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_open_save.setStyleSheet(browse_ss)
+            b_open_save.clicked.connect(self._open_save_folder)
+            b_bak_now = QPushButton("Backup Now")
+            b_bak_now.setFixedHeight(28)
+            b_bak_now.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_bak_now.setStyleSheet(browse_ss)
+            b_bak_now.clicked.connect(self._backup_saves_now)
+            save_btn_row.addWidget(b_open_save, 1)
+            save_btn_row.addWidget(b_bak_now, 1)
+            lay.addLayout(save_btn_row)
+
+            r_sbak = QHBoxLayout()
+            self._l_sbak = QLabel("Auto-backup saves on game exit")
+            self._l_sbak.setToolTip("Automatically zips this game's save folder on exit (keeps latest 5 backups)")
+            self._l_sbak.setStyleSheet("color: #d5d7e6; font-size: 12px; background: transparent;")
+            self._sw_sbak = ToggleSwitch(False)
+            self._sw_sbak.toggled.connect(self._on_auto_save_bak_toggled)
+            r_sbak.addWidget(self._l_sbak)
+            r_sbak.addStretch()
+            r_sbak.addWidget(self._sw_sbak)
+            lay.addLayout(r_sbak)
+
             # Quick Toggles: Windows 11 Graphics Tweaks & Run as Administrator
             r_gpu = QHBoxLayout()
             self._l_gpu = QLabel("Force High-Perf GPU")
@@ -2513,6 +2566,11 @@ if HAS_PYSIDE6:
             self._post_edit.blockSignals(True)
             self._post_edit.setText(g.get("post_exit_cmd", ""))
             self._post_edit.blockSignals(False)
+            self._save_dir_edit.blockSignals(True)
+            self._save_dir_edit.setText(g.get("save_dir", ""))
+            self._save_dir_edit.blockSignals(False)
+            self._sw_sbak.accent = t["accent"]
+            self._sw_sbak.setChecked(bool(g.get("auto_backup_saves", False)))
 
             variants = g.get("variants") or []
             if variants:
@@ -2542,7 +2600,7 @@ if HAS_PYSIDE6:
                 sw_w.setChecked(val_b)
                 sw_w.setEnabled(exe_ok)
                 sw_w.setCursor(Qt.CursorShape.PointingHandCursor if exe_ok else Qt.CursorShape.ArrowCursor)
-            is_uri_store = g.get("source") in ("steam", "epic", "xbox")
+            is_uri_store = g.get("source") in ("steam", "epic", "xbox", "ubisoft", "ea", "battlenet")
             self._sw_adm.accent = t["accent"]
             self._sw_adm.setChecked(False if is_uri_store else bool(g.get("run_as_admin", False)))
             self._sw_adm.setEnabled(not is_uri_store)
@@ -2608,6 +2666,31 @@ if HAS_PYSIDE6:
                 edit_w.setText(os.path.normpath(path))
                 self._save_args()
 
+        def _browse_save_dir(self):
+            folder = QFileDialog.getExistingDirectory(self, "Select Game Save Folder")
+            if folder:
+                self._save_dir_edit.setText(os.path.normpath(folder))
+                self._save_args()
+
+        def _open_save_folder(self):
+            sdir = os.path.expandvars(self._save_dir_edit.text().strip())
+            if sdir and os.path.isdir(sdir):
+                open_path_in_os(sdir)
+            else:
+                self._win.notify("Set an existing save folder path first", "#ea580c")
+
+        def _backup_saves_now(self):
+            self._save_args()
+            if self._gid:
+                self._win.backup_save_for_game(self._gid, auto=False)
+
+        def _on_auto_save_bak_toggled(self, val: bool):
+            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            if g:
+                g["auto_backup_saves"] = bool(val)
+                save_data(self._win.data, self._win.reg_path)
+                self._win.notify(f"Auto-backup saves {'enabled' if val else 'disabled'} for {g['name']}")
+
         def _on_variant_selected(self, idx: int):
             if idx <= 0 or not self._gid:
                 return
@@ -2650,6 +2733,7 @@ if HAS_PYSIDE6:
                 self._watch_edit.blockSignals(False)
             pre_txt = self._pre_edit.text().strip()
             post_txt = self._post_edit.text().strip()
+            save_dir_txt = os.path.expandvars(self._save_dir_edit.text().strip())
             prio_val = str(self._prio_combo.currentData() or "above_normal")
             aff_val = self._current_affinity_spec()
             self._aff_hint_lbl.setText(f"Active affinity: {format_cpu_affinity_summary(aff_val)}")
@@ -2660,6 +2744,7 @@ if HAS_PYSIDE6:
                         or g.get("watch_exe", "") != watch_val
                         or g.get("pre_launch_cmd", "") != pre_txt
                         or g.get("post_exit_cmd", "") != post_txt
+                        or g.get("save_dir", "") != save_dir_txt
                         or g.get("cpu_priority", "above_normal") != prio_val
                         or (g.get("cpu_affinity") or "") != aff_val
                     )
@@ -2668,6 +2753,7 @@ if HAS_PYSIDE6:
                         g["watch_exe"] = watch_val
                         g["pre_launch_cmd"] = pre_txt
                         g["post_exit_cmd"] = post_txt
+                        g["save_dir"] = save_dir_txt
                         g["cpu_priority"] = prio_val
                         g["cpu_affinity"] = aff_val
                         save_data(self._win.data, self._win.reg_path)
