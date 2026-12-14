@@ -5,7 +5,7 @@
   - **Adaptive Ambient Glow & Hover Aura Boost:** Smoothly glides the canvas ambient glow to match the hovered game's dominant cover color (works in both Grid View and List View), with a subtle hover aura boost and an on/off toggle in Settings.
   - **Tactile Click Ripples & Launch Halo:** Added on-demand 60 FPS click ripples to primary buttons, sidebar rows, Grid tiles, and List View rows, plus an outer launch halo ring when starting a game.
 * **UI Revisions & Quality-of-Life Polish**
-  - **Hover Quick-Launch Play Badge:** Added a painted circular play indicator on `FullCoverTile` that scales in on hover for playable games (zero extra child widgets).
+  - **Crisp Unclipped Hover Borders:** Fixed tile hover micro-lift geometry so the rounded accent border stays cleanly unclipped on all four sides.
   - **1-Click Filter Reset:** Empty filtered views now show a **Reset Filters** button to clear search, store, and sidebar filters in one click.
   - **Live Header Running Pill & Footer RAM Indicator:** Displays a compact `● N RUNNING` badge beside the library header during active sessions and a lightweight `RAM XX%` indicator in the footer status bar (updated alongside the 30s clock only when visible).
 * **Verified 127-Group Self-Test Suite**

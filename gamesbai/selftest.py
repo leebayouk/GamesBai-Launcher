@@ -2263,7 +2263,7 @@ def run_self_tests() -> int:
         assert "def _on_tile_hovered(self, gid: str):" in _mw_txt
         assert "Adaptive ambient glow:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
 
-        # 127. Tuned Animation Feel Presets & Additional UI Revisions (hover play badge, list ripple, reset filters, header running pill, footer RAM)
+        # 127. Tuned Animation Feel Presets & Additional UI Revisions (unclipped hover lift border, list ripple, reset filters, header running pill, footer RAM)
         assert default_data()["settings"]["motion_preset"] == "balanced"
         assert normalize_data_schema({"settings": {"motion_preset": "bogus"}})["settings"]["motion_preset"] == "balanced"
         for _mp in MOTION_PRESETS:
@@ -2276,6 +2276,7 @@ def run_self_tests() -> int:
         assert "def reset_library_filters(self):" in _mw_txt
         assert "self.running_hdr_pill" in _mw_txt and "self.ram_lbl" in _mw_txt
         assert "Motion feel:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+        assert "Hover quick-launch play badge" not in _ui_txt and "inset_x = 3.0 - 1.4 * ht" in _ui_txt
 
     if winreg is not None:
         try:

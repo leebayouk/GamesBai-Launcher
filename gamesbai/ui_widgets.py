@@ -2044,12 +2044,15 @@ if HAS_PYSIDE6:
                 p.scale(sc, sc)
                 p.translate(-w * 0.5, -h * 0.5)
             ht = ease_out_cubic(self._hover_t)
-            lift = float(_ACTIVE_MOTION_PROFILE["lift_px"]) * ht
-            if lift > 0.01:
-                p.translate(0.0, -lift)
-            inset = 3.0 - 2.2 * ht
-            rect = QRectF(inset, inset, w - inset * 2.0, h - inset * 2.0)
-            ckey = (w, h, round(inset, 2))
+            lift_max = max(0.0, min(2.4, float(_ACTIVE_MOTION_PROFILE["lift_px"])))
+            inset_x = 3.0 - 1.4 * ht
+            top_y = (1.6 + lift_max) * (1.0 - ht) + 1.6 * ht
+            if lift_max <= 0.01:
+                top_y = 2.6 - 1.0 * ht
+            bot_pad = 2.6 - 1.0 * ht if lift_max <= 0.01 else (2.6 + (lift_max * 0.5 - 1.0) * ht)
+            bot_pad = max(1.6, bot_pad)
+            rect = QRectF(inset_x, top_y, w - inset_x * 2.0, h - top_y - bot_pad)
+            ckey = (w, h, round(inset_x, 2), round(top_y, 2), round(bot_pad, 2))
             if self._clip_cache_key != ckey or self._clip_cache_path is None:
                 clip = QPainterPath()
                 clip.addRoundedRect(rect, 14, 14)
@@ -2208,30 +2211,6 @@ if HAS_PYSIDE6:
                     p.restore()
                 else:
                     p.drawPixmap(sx, sy, star_pm)
-
-            # 5b) Hover quick-launch play badge (zero extra child widgets, drawn only when hovered & playable)
-            if ht > 0.05 and not self.is_missing and not self.is_running and not self.is_selected:
-                b_sz = 26.0 if self.width() < 205 else 30.0
-                b_sc = 0.72 + 0.28 * ease_out_back(min(1.0, ht), overshoot=1.35)
-                bx = rect.right() - b_sz * 0.5 - 10.0
-                by = rect.y() + 10.0 + (22.0 if is_fav else 0.0) + b_sz * 0.5
-                p.save()
-                p.setOpacity(p.opacity() * min(1.0, ht * 1.15))
-                p.translate(bx, by)
-                p.scale(b_sc, b_sc)
-                p.setPen(QPen(QColor(255, 255, 255, 95), 1.1))
-                p.setBrush(QColor(self.theme["btn"]))
-                p.drawEllipse(QPointF(0.0, 0.0), b_sz * 0.5, b_sz * 0.5)
-                tri = QPainterPath()
-                r_tri = b_sz * 0.20
-                tri.moveTo(-r_tri * 0.65, -r_tri)
-                tri.lineTo(r_tri * 1.15, 0.0)
-                tri.lineTo(-r_tri * 0.65, r_tri)
-                tri.closeSubpath()
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor("#0e0b16"))
-                p.drawPath(tri)
-                p.restore()
 
             # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
             p.setClipping(False)
