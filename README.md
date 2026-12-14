@@ -4,7 +4,7 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.4.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.4.1-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
@@ -12,7 +12,7 @@
 [![Tests](https://img.shields.io/badge/Self--Tests-127%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v740) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v741) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,11 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.4.0
+## 🆕 What's New in v7.4.1
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| 🎯 **Clean Tile Hover & Unclipped Rounded Borders (v7.4.1)** | Removed the hover play button badge from cover tiles and fixed tile hover micro-lift geometry so the rounded accent border never clips at the top edge (**127 automated test groups**). |
 | ✨ **Motion Feel Presets, Adaptive Ambient Glow, Click Ripples & UI Polish (v7.4.0)** | Added 4 selectable **Motion feel** presets (`Snappy`, `Balanced`, `Fluid`, `Reduced Motion`) in Settings, tactile click ripples on buttons/tiles/list rows, adaptive hover ambient glow with subtle aura boost, unclipped hover-lifted rounded tile borders, 1-click **Reset Filters** on empty filtered views, live `● N RUNNING` header pill, and lightweight footer `RAM XX%` indicator (0% idle CPU, **127 automated test groups**). |
 | ⚡ **Full Codebase Optimization, Overscan Pause & Animated WebP / File-Lock Fixes (v7.3.3)** | Eliminated 60 FPS zoom disk thrashing, paused off-screen overscan `QMovie` decoders, fixed animated WebP RIFF parsing for >4 KB metadata, added Windows lock-safe atomic artwork writes (`mtime_ns` reload), targeted cache eviction + in-place background cover updates, early `Content-Length` rejection, and `ThemedDialog` drag/signal fixes (**125 automated test groups**). |
 | 📦 **50 MB Artwork Download Limit (v7.3.2)** | Raised web artwork download cap from `15 MB` to `50 MB` with a `30s` timeout so large animated `.webp` and `.gif` covers download cleanly (**125 automated test groups**). |
@@ -153,7 +154,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.4.0 && git push origin v7.4.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **127 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.4.1 && git push origin v7.4.1`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **127 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

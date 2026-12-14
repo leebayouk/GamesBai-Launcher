@@ -183,7 +183,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.4.0 GamesBai Launcher test suite (127 groups)...")
+    print("Running v7.4.1 GamesBai Launcher test suite (127 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1525,7 +1525,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.4.0"
+        assert APP_VERSION == "7.4.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2284,5 +2284,5 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 127 v7.4.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 127 v7.4.1 AUTOMATED TEST GROUPS PASSED!")
     return 0
