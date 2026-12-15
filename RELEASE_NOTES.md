@@ -1,7 +1,8 @@
-### What's New in v7.4.1
+### What's New in v7.4.2
 
-* **Tile Hover Cleanup & Rounded Border Fix**
-  - **Removed Hover Play Button:** Removed the circular play badge overlay on `FullCoverTile` hover to keep game cover artwork clean and uncluttered.
-  - **Unclipped Hover Borders:** Fixed the hover micro-lift rect inset so the rounded accent border stays cleanly unclipped along all four edges across every motion preset.
+* **Smoother Fluid Motion Preset**
+  - **Longer Scroll Glide:** Lowered `scroll_drag` from `10.8` to `8.2` in the **Fluid (Silky)** preset for longer, silkier wheel-scroll momentum.
+  - **Softer Spring Rails:** Tuned sidebar and store-pill spring rail physics from `280 / 24` to `210 / 20` for a gentler glide with clean settling.
+  - **Gradual Ambient Glow:** Slowed `glow_speed` from `6.5` to `4.2` so cover-matched ambient glow transitions more smoothly on hover while keeping 0% idle CPU.
 * **Verified 127-Group Self-Test Suite**
-  - All 127 automated test groups pass, including regression checks for the removed hover play badge and bounded tile border inset.
+  - All 127 automated test groups pass across `gamesbai/` and `launcher.py`.

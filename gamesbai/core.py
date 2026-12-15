@@ -277,14 +277,14 @@ def get_motion_profile(preset: str = "balanced") -> dict:
             "preset": "fluid",
             "hover_speed": 18.0,
             "press_speed": 26.0,
-            "glow_speed": 6.5,
+            "glow_speed": 4.2,
             "ripple_dur": 0.38,
             "ripple_alpha": 82,
             "lift_px": 2.4,
             "glint_dur": 0.52,
-            "rail_stiffness": 280.0,
-            "rail_damping": 24.0,
-            "scroll_drag": 10.8,
+            "rail_stiffness": 210.0,
+            "rail_damping": 20.0,
+            "scroll_drag": 8.2,
             "reduced": False,
         }
     if key == "reduced":
