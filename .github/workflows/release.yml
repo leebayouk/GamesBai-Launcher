@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v7.4.2)'
+        description: 'Release tag (e.g. v7.4.3)'
         required: true
-        default: 'v7.4.2'
+        default: 'v7.4.3'
 
 permissions:
   contents: write
@@ -44,10 +44,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Run automated self-test suite (127 groups)
+      - name: Compile-check all Python modules (-O0 & -O2)
         shell: pwsh
         run: |
-          python launcher.py --self-test
+          python -W error::SyntaxWarning -m compileall -q launcher.py generate_icon.py gamesbai
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -OO -W error::SyntaxWarning -c "import sys, launcher, gamesbai; assert 'gamesbai.selftest' not in sys.modules; assert launcher.APP_VERSION == gamesbai.APP_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run automated self-test suite (129 groups)
+        shell: pwsh
+        run: |
+          python -W error::SyntaxWarning -W error::DeprecationWarning launcher.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run real PySide6 offscreen GUI smoke test

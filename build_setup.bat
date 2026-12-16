@@ -14,7 +14,7 @@ if not exist "icon.ico" (
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 127 test groups)...
+echo [2/5] Running automated self-tests (all 129 test groups)...
 python launcher.py --self-test
 if errorlevel 1 goto :error
 set QT_QPA_PLATFORM=offscreen
@@ -73,7 +73,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
-echo SUCCESS! Optimized v7.4.2 standalone installer created at:
+echo SUCCESS! Optimized v7.4.3 standalone installer created at:
 echo   %CD%\Output\GamesBaiLauncher_Setup.exe
 echo ========================================================
 pause

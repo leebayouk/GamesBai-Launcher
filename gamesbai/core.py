@@ -391,12 +391,14 @@ class SoundEffectsManager:
         self._wavs = {}
         self._files = {}
         self._lock = threading.Lock()
+        self._cache_lock = threading.RLock()
 
     def set_volume(self, volume: int):
         new_vol = max(0, min(100, int(volume)))
-        if new_vol != self.volume:
-            self.volume = new_vol
-            self._files.clear()
+        with self._cache_lock:
+            if new_vol != self.volume:
+                self.volume = new_vol
+                self._files.clear()
 
     def _get_sounds_dir(self) -> Path:
         return self._sounds_dir if self._sounds_dir is not None else SOUNDS_DIR
@@ -435,58 +437,74 @@ class SoundEffectsManager:
         if custom_p is not None:
             raw = custom_p.read_bytes()
         else:
-            raw = self._wavs.get(kind)
-            if raw is None:
-                raw = synthesize_wav_bytes(kind)
-                self._wavs[kind] = raw
+            with self._cache_lock:
+                raw = self._wavs.get(kind)
+                if raw is None:
+                    raw = synthesize_wav_bytes(kind)
+                    self._wavs[kind] = raw
         return scale_wav_bytes(raw, v / 100.0)
 
     def _ensure_wav_file(self, kind: str, vol_pct: int = None):
         v = self.volume if vol_pct is None else max(0, min(100, int(vol_pct)))
-        custom_p = self.custom_sound_path(kind)
-        if custom_p is not None:
-            try:
-                mt = custom_p.stat().st_mtime_ns
-            except OSError:
-                mt = 0
-            if v >= 100:
-                return str(custom_p)
-            ckey = ("custom", kind, v, mt)
+        with self._cache_lock:
+            custom_p = self.custom_sound_path(kind)
+            if custom_p is not None:
+                try:
+                    mt = custom_p.stat().st_mtime_ns
+                except OSError:
+                    mt = 0
+                if v >= 100:
+                    return str(custom_p)
+                ckey = ("custom", kind, v, mt)
+                cached_path = self._files.get(ckey)
+                if cached_path and os.path.isfile(cached_path):
+                    return cached_path
+                tmp = None
+                try:
+                    raw = self._get_scaled_wav_bytes(kind, v)
+                    sdir = self._get_sounds_dir()
+                    sdir.mkdir(parents=True, exist_ok=True)
+                    dest = sdir / f".cache_custom_{kind}_v{v}.wav"
+                    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+                    tmp.write_bytes(raw)
+                    os.replace(tmp, dest)
+                    self._prune_stale_cache_files(sdir, f".cache_custom_{kind}_v", dest.name)
+                    self._files[ckey] = str(dest)
+                    return str(dest)
+                except Exception:
+                    return str(custom_p)
+                finally:
+                    if tmp is not None:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+            ckey = ("synth", kind, v)
             cached_path = self._files.get(ckey)
             if cached_path and os.path.isfile(cached_path):
                 return cached_path
+            tmp = None
             try:
                 raw = self._get_scaled_wav_bytes(kind, v)
                 sdir = self._get_sounds_dir()
                 sdir.mkdir(parents=True, exist_ok=True)
-                dest = sdir / f".cache_custom_{kind}_v{v}.wav"
-                tmp = dest.with_suffix(".tmp")
-                tmp.write_bytes(raw)
-                os.replace(tmp, dest)
-                self._prune_stale_cache_files(sdir, f".cache_custom_{kind}_v", dest.name)
+                dest = sdir / f"sfx_{self._CACHE_VER}_{kind}_v{v}.wav"
+                if not dest.exists() or dest.stat().st_size != len(raw):
+                    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+                    tmp.write_bytes(raw)
+                    os.replace(tmp, dest)
+                self._prune_stale_cache_files(sdir, f"sfx_{self._CACHE_VER}_{kind}_v", dest.name)
                 self._files[ckey] = str(dest)
                 return str(dest)
             except Exception:
-                return str(custom_p)
-
-        ckey = ("synth", kind, v)
-        cached_path = self._files.get(ckey)
-        if cached_path and os.path.isfile(cached_path):
-            return cached_path
-        try:
-            raw = self._get_scaled_wav_bytes(kind, v)
-            sdir = self._get_sounds_dir()
-            sdir.mkdir(parents=True, exist_ok=True)
-            dest = sdir / f"sfx_{self._CACHE_VER}_{kind}_v{v}.wav"
-            if not dest.exists() or dest.stat().st_size != len(raw):
-                tmp = dest.with_suffix(".tmp")
-                tmp.write_bytes(raw)
-                os.replace(tmp, dest)
-            self._prune_stale_cache_files(sdir, f"sfx_{self._CACHE_VER}_{kind}_v", dest.name)
-            self._files[ckey] = str(dest)
-            return str(dest)
-        except Exception:
-            return None
+                return None
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def _play_memory_sync(self, raw: bytes):
         if winsound is None:
@@ -516,6 +534,36 @@ class SoundEffectsManager:
             return True
         except Exception:
             return False
+
+    def play_async(self, kind: str, volume_override: int = None) -> bool:
+        """Play a sound without blocking the UI thread if synthesis/caching is needed."""
+        v = self.volume if volume_override is None else max(0, min(100, int(volume_override)))
+        if self.muted or v <= 0 or kind not in self._ALLOWED:
+            return False
+        if winsound is None or sys.platform != "win32":
+            return False
+        with self._cache_lock:
+            is_ready = ("synth", kind, v) in self._files or any(
+                k[0] == "custom" and k[1] == kind and k[2] == v for k in self._files
+            )
+        if is_ready:
+            return self.play(kind, volume_override=v)
+        threading.Thread(target=self.play, args=(kind, v), daemon=True).start()
+        return True
+
+    def prewarm_async(self, cues=("click", "nav", "swoosh", "intro")):
+        """Pre-generate and cache WAV files on a background thread so UI clicks have 0ms latency."""
+        if self.muted or self.volume <= 0 or winsound is None or sys.platform != "win32":
+            return
+        vol_snap = self.volume
+        def _worker():
+            for cue in cues:
+                if cue in self._ALLOWED:
+                    try:
+                        self._ensure_wav_file(cue, vol_pct=vol_snap)
+                    except Exception:
+                        pass
+        threading.Thread(target=_worker, daemon=True).start()
 
     def stop(self):
         if winsound is None or sys.platform != "win32":
@@ -565,6 +613,7 @@ def default_data() -> dict:
             "win11_backdrop_user_set": False,
             "adaptive_glow": True,
             "motion_preset": "balanced",
+            "show_startup_splash": True,
             "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
             "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
             "tile_aspect": "portrait",   # "portrait" (2:3 box art), "landscape", "square"
@@ -2342,9 +2391,15 @@ def set_steam_autologin_user(account_name: str, steam_dir: Path = None) -> bool:
                 old_txt = vdf.read_text(encoding="utf-8", errors="ignore")
                 new_txt = update_steam_loginusers_most_recent(old_txt, acc)
                 if new_txt != old_txt:
-                    tmp = vdf.with_suffix(".vdf.tmp")
-                    tmp.write_text(new_txt, encoding="utf-8")
-                    os.replace(tmp, vdf)
+                    tmp = vdf.with_suffix(f".vdf.tmp.{os.getpid()}.{threading.get_ident()}")
+                    try:
+                        tmp.write_text(new_txt, encoding="utf-8")
+                        os.replace(tmp, vdf)
+                    finally:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
             except Exception:
                 pass
     return reg_ok
@@ -4091,11 +4146,8 @@ def fetch_online_cover_for_game(
     for url in urls:
         try:
             raw, ext = download_image_bytes(url, timeout=timeout)
-            cdir.mkdir(parents=True, exist_ok=True)
-            fname = f"cover_steam_{appid}{ext}" if game.get("steam_appid") else f"cover_auto_{gid}{ext}"
-            dest = cdir / fname
-            dest.write_bytes(raw)
-            return str(dest)
+            stem = f"cover_steam_{appid}" if game.get("steam_appid") else f"cover_auto_{gid}"
+            return write_artwork_file_safe(cdir, stem, ext, raw_bytes=raw)
         except Exception:
             continue
     return ""
@@ -4211,10 +4263,8 @@ def sgdb_fetch_and_save_game_art(
             continue
         try:
             raw, ext = download_image_bytes(url, timeout=timeout)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            dest = out_dir / f"sgdb_{kind}_{gid}{ext}"
-            dest.write_bytes(raw)
-            result[path_key] = str(dest)
+            saved_p = write_artwork_file_safe(out_dir, f"sgdb_{kind}_{gid}", ext, raw_bytes=raw)
+            result[path_key] = saved_p
             result["updated"] += 1
         except Exception:
             continue

@@ -58,7 +58,6 @@ from .win32_api import (
     is_process_running_by_name,
     launch_elevated_and_wait,
     list_windows_power_plans,
-    norm_path_key,
     open_path_in_os,
     purge_windows_standby_ram,
     resolve_windows_lnk,
@@ -143,7 +142,6 @@ from .ui_widgets import (
     HAS_PYSIDE6,
     _PYSIDE6_IMPORT_ERR,
 )
-from .selftest import run_self_tests
 
 if HAS_PYSIDE6:
     from .ui_widgets import (
@@ -202,6 +200,7 @@ if HAS_PYSIDE6:
         ToggleSwitch,
         _SMOOTH_CLOCK,
         _COVER_ART_CACHE,
+        _COVER_DOM_COLOR_CACHE,
         _TILE_ICON_CACHE,
         _load_highres_exe_pixmap,
         app_brand_icon,
@@ -273,6 +272,8 @@ if HAS_PYSIDE6:
             self._title_widgets = {}
             self._tile_widgets = {}
             self._list_row_widgets = {}
+            self._missing_cache_ts = 0.0
+            self._missing_cache_map = {}
             self._cleaned_up = False
             self._animating_reveal = False
             self._reveal_target_pos = None
@@ -362,6 +363,7 @@ if HAS_PYSIDE6:
             self._cover_boot_timer.setSingleShot(True)
             self._cover_boot_timer.timeout.connect(self._queue_missing_covers)
             self._cover_boot_timer.start(350)
+            self.sfx.prewarm_async()
 
             self._clock_timer = QTimer(self)
             self._clock_timer.setTimerType(Qt.TimerType.CoarseTimer)
@@ -460,6 +462,7 @@ if HAS_PYSIDE6:
                 self.toast_overlay.clear()
             _SMOOTH_CLOCK.clear()
             _COVER_ART_CACHE.clear()
+            _COVER_DOM_COLOR_CACHE.clear()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
             try:
@@ -532,10 +535,17 @@ if HAS_PYSIDE6:
                             self._play_timer.start()
 
         def eventFilter(self, obj, event):
-            # Fast-path exit when maximized or hidden (only needed for frameless edge resize)
-            if not self.isVisible() or self.isMaximized():
-                return super().eventFilter(obj, event)
+            # Fast-path exit on non-mouse events or when maximized/hidden (only needed for frameless edge resize)
             et = event.type()
+            if et not in (
+                QEvent.Type.MouseMove,
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+                QEvent.Type.Leave,
+            ):
+                return False
+            if not self.isVisible() or self.isMaximized():
+                return False
             if et == QEvent.Type.MouseMove:
                 gp = event.globalPosition().toPoint()
                 if self._manual_resize_edge:
@@ -543,13 +553,19 @@ if HAS_PYSIDE6:
                     return True
                 if isinstance(obj, QWidget) and (obj is self or obj.window() is self):
                     lp = self.mapFromGlobal(gp)
+                    lx, ly = lp.x(), lp.y()
+                    w, h = self.width(), self.height()
+                    if 12 < lx < (w - 12) and 12 < ly < (h - 12):
+                        if self._resize_cursor_shape is not None:
+                            self._clear_resize_cursor()
+                        return False
                     cap_btns = (
                         getattr(self, "btn_win_min", None),
                         getattr(self, "btn_win_max", None),
                         getattr(self, "btn_win_close", None),
                     )
                     m_edge = 3 if obj in cap_btns else 7
-                    edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=m_edge)
+                    edge = detect_resize_edges(lx, ly, w, h, margin=m_edge)
                     _, cur_shape = self._edge_to_qt_edges_and_cursor(edge)
                     self._set_resize_cursor(cur_shape)
             elif et == QEvent.Type.MouseButtonPress:
@@ -716,11 +732,21 @@ if HAS_PYSIDE6:
                 self._clear_resize_cursor()
                 self._update_shell_rounding()
                 if self._virtual_grid is not None:
-                    QTimer.singleShot(0, self._virtual_grid.sync_viewport)
+                    QTimer.singleShot(0, self._sync_virtual_grid_deferred)
                 self._sync_power_state()
             elif et == QEvent.Type.ActivationChange:
                 self._clear_resize_cursor()
                 self._sync_power_state()
+
+        def _sync_virtual_grid_deferred(self):
+            vg = getattr(self, "_virtual_grid", None)
+            if vg is None or self._quitting:
+                return
+            try:
+                if vg.isVisible():
+                    vg.sync_viewport()
+            except RuntimeError:
+                pass
 
         def _schedule_window_state_save(self):
             if (
@@ -1826,6 +1852,7 @@ if HAS_PYSIDE6:
                 except Exception:
                     pass
             self.canvas.bg_color = t["bg"]
+            self.canvas.set_ambient_glow_boost(False)
             self.canvas.set_ambient_glow_hex(t["glow"], animate=False)
             self.canvas.backdrop_translucent = win11_glass
             self.canvas.update()
@@ -2103,6 +2130,7 @@ if HAS_PYSIDE6:
         def _on_manual_refresh(self):
             _TILE_ICON_CACHE.clear()
             _COVER_ART_CACHE.clear()
+            _COVER_DOM_COLOR_CACHE.clear()
             try:
                 QPixmapCache.clear()
             except Exception:
@@ -2119,7 +2147,12 @@ if HAS_PYSIDE6:
                 else:
                     self.inspector.refresh_content()
 
+        def _invalidate_missing_cache(self):
+            self._missing_cache_ts = 0.0
+            self._missing_cache_map.clear()
+
         def refresh_ui(self, status_msg: str = "", reload_disk: bool = False):
+            self._invalidate_missing_cache()
             if reload_disk:
                 self.data = load_data(self.reg_path)
             valid_ids = {g["id"] for g in self.data.get("games", [])}
@@ -2253,6 +2286,7 @@ if HAS_PYSIDE6:
                 return
             if switch_game_variant(game, variant_idx):
                 self.sfx.play("click")
+                self._invalidate_missing_cache()
                 save_data(self.data, self.reg_path)
                 self.render_games()
                 self.notify(f"{game['name']}: switched to {game.get('variant_label', game.get('source', 'local'))}")
@@ -2647,13 +2681,19 @@ if HAS_PYSIDE6:
             all_games = self.data.get("games", [])
             self._update_sidebar_counts(all_games)
 
-            # Single-pass missing-file evaluation (avoids repeated disk & Steam VDF lookups per game)
-            needs_steam_libs = any(
-                g.get("source") == "steam" and not (g.get("exe_path") or "").strip() and not (g.get("install_dir") or "").strip()
-                for g in all_games
-            )
-            cached_steam_libs = get_steam_libraries() if needs_steam_libs else []
-            missing_map = {g["id"]: is_game_missing(g, steam_libs=cached_steam_libs) for g in all_games}
+            # Cached single-pass missing-file evaluation (0 disk stats during rapid search/filter clicks)
+            now_mono = time.monotonic()
+            if (now_mono - self._missing_cache_ts) < 5.0 and len(self._missing_cache_map) == len(all_games) and all(g["id"] in self._missing_cache_map for g in all_games):
+                missing_map = self._missing_cache_map
+            else:
+                needs_steam_libs = any(
+                    g.get("source") == "steam" and not (g.get("exe_path") or "").strip() and not (g.get("install_dir") or "").strip()
+                    for g in all_games
+                )
+                cached_steam_libs = get_steam_libraries() if needs_steam_libs else []
+                missing_map = {g["id"]: is_game_missing(g, steam_libs=cached_steam_libs) for g in all_games}
+                self._missing_cache_map = missing_map
+                self._missing_cache_ts = now_mono
 
             saved_scroll_y = self.scroll.verticalScrollBar().value() if hasattr(self, "scroll") else 0
             self.library_container.setUpdatesEnabled(False)
@@ -4147,8 +4187,10 @@ if HAS_PYSIDE6:
             try:
                 res = restore_library_backup_zip(Path(src), reg_path=self.reg_path)
                 self.data = res["data"]
+                self._invalidate_missing_cache()
                 _TILE_ICON_CACHE.clear()
                 _COVER_ART_CACHE.clear()
+                _COVER_DOM_COLOR_CACHE.clear()
                 self.apply_theme(self.data["settings"].get("theme", "purple"), persist=False, rerender=True)
                 self.notify(
                     f"Restored {res['games_count']} games & {res['restored_assets']} custom assets", "#22c55e"
@@ -4372,6 +4414,16 @@ def run_gui_smoke_test() -> int:
             win.set_view("grid")
             win.cycle_tile_aspect()
             win._on_tile_scale_changed(100)
+            win._on_tile_hovered(g1["id"])
+            win._on_tile_hovered("")
+            win.set_store_filter("steam")
+            app.processEvents()
+            assert len(win._visible_order_ids) == 1
+            win.reset_library_filters()
+            app.processEvents()
+            assert len(win._visible_order_ids) == 3
+            set_active_motion_preset("fluid")
+            set_active_motion_preset("balanced")
             win.open_game_inspector(g1["id"])
             app.processEvents()
             assert win._is_inspector_open() and win.inspector._gid == g1["id"]
@@ -4424,23 +4476,24 @@ def main():
     app.setFont(QFont(preview_data["settings"].get("ui_font", "Segoe UI"), 10))
 
     start_hidden = ("--tray" in sys.argv) or bool(preview_data["settings"].get("start_in_tray", False))
+    show_splash = bool(preview_data["settings"].get("show_startup_splash", True))
     splash = None
-    if not start_hidden:
+    if not start_hidden and show_splash:
         splash = StartupSplash(accent=pal["accent"], btn_color=pal["btn"])
         splash.show()
-        splash.set_progress(24)
+        splash.set_progress(35, flush=True)
 
     win = MainWindow(initial_data=preview_data)
     app.aboutToQuit.connect(win._cleanup_before_exit)
     if splash:
-        win.sfx.play("intro")
-        splash.set_progress(62)
-        splash.schedule_stage(480, 88)
-        splash.schedule_finish(1050)
+        win.sfx.play_async("intro")
+        splash.set_progress(74, flush=True)
+        splash.schedule_stage(120, 92)
+        splash.schedule_finish(240)
         splash.intro_finished.connect(win.reveal_animated)
     elif start_hidden and win.tray:
         win.hide()
     else:
-        win.reveal_animated()
+        win.reveal_animated(smooth_popup=True)
 
     sys.exit(app.exec())

@@ -22,6 +22,7 @@ from .win32_api import (
     extract_windows_exe_icon_rgba,
     format_cpu_affinity_summary,
     get_app_graphics_prefs,
+    norm_path_key,
     normalize_watch_exe,
     open_path_in_os,
     set_app_graphics_pref,
@@ -287,10 +288,10 @@ if HAS_PYSIDE6:
         cache_key = None
         if icon_path and os.path.isfile(icon_path):
             is_exe_icon = icon_path.lower().endswith(".exe")
-            try:
-                cache_key = ("exe_ic" if is_exe_icon else "img", icon_path, os.path.getmtime(icon_path), bool(is_missing))
-            except OSError:
+            mt_ic = _safe_mtime_ns(icon_path)
+            if mt_ic <= 0:
                 return None, None
+            cache_key = ("exe_ic" if is_exe_icon else "img", icon_path, mt_ic, bool(is_missing))
             if cache_key in _TILE_ICON_CACHE:
                 val = _TILE_ICON_CACHE.pop(cache_key)
                 _TILE_ICON_CACHE[cache_key] = val
@@ -299,11 +300,7 @@ if HAS_PYSIDE6:
             if pm is not None and not pm.isNull():
                 raw_pm = to_grayscale(pm) if is_missing else pm
         elif not has_cover and exe_path and os.path.isfile(exe_path):
-            try:
-                exe_mt = os.path.getmtime(exe_path)
-            except OSError:
-                exe_mt = 0
-            cache_key = ("exe", exe_path, exe_mt, bool(is_missing))
+            cache_key = ("exe", exe_path, _safe_mtime_ns(exe_path), bool(is_missing))
             if cache_key in _TILE_ICON_CACHE:
                 val = _TILE_ICON_CACHE.pop(cache_key)
                 _TILE_ICON_CACHE[cache_key] = val
@@ -377,22 +374,25 @@ if HAS_PYSIDE6:
     def evict_cached_cover_path(path: str):
         if not path:
             return
-        for k in [k for k in _COVER_ART_CACHE if k[0] == path]:
+        nk = norm_path_key(path)
+        for k in [k for k in _COVER_ART_CACHE if k[0] == path or norm_path_key(k[0]) == nk]:
             _COVER_ART_CACHE.pop(k, None)
+        for k in [k for k in _COVER_DOM_COLOR_CACHE if k[0] == path or norm_path_key(k[0]) == nk]:
+            _COVER_DOM_COLOR_CACHE.pop(k, None)
 
     def evict_cached_icon_path(path: str):
         if not path:
             return
-        for k in [k for k in _TILE_ICON_CACHE if k[1] == path]:
+        nk = norm_path_key(path)
+        for k in [k for k in _TILE_ICON_CACHE if k[1] == path or norm_path_key(k[1]) == nk]:
             _TILE_ICON_CACHE.pop(k, None)
 
     def get_cached_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool = False):
         """Load, center-crop-scale, and LRU-cache full-bleed cover art pixmaps for game tiles."""
         if not cover_path or not os.path.isfile(cover_path):
             return None
-        try:
-            mt = os.path.getmtime(cover_path)
-        except OSError:
+        mt = _safe_mtime_ns(cover_path)
+        if mt <= 0:
             return None
         tw = max(48, int(target_w))
         th = max(48, int(target_h))
@@ -401,12 +401,38 @@ if HAS_PYSIDE6:
             val = _COVER_ART_CACHE.pop(ckey)
             _COVER_ART_CACHE[ckey] = val
             return val
-        pm = load_best_pixmap(cover_path)
-        if pm is None or pm.isNull():
-            return None
-        if is_missing:
-            pm = to_grayscale(pm)
-        scaled = pm.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        scaled = None
+        if not cover_path.lower().endswith(".ico"):
+            try:
+                reader = QImageReader(cover_path)
+                reader.setAutoTransform(True)
+                src_sz = reader.size()
+                if src_sz.isValid() and src_sz.width() > 0 and src_sz.height() > 0:
+                    sw, sh = compute_movie_scaled_size(src_sz.width(), src_sz.height(), tw, th)
+                    if sw < src_sz.width() or sh < src_sz.height():
+                        reader.setScaledSize(QSize(sw, sh))
+                    img = reader.read()
+                    if not img.isNull():
+                        if is_missing:
+                            img = img.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
+                                QImage.Format.Format_ARGB32_Premultiplied
+                            )
+                        pm_fast = QPixmap.fromImage(img)
+                        if not pm_fast.isNull():
+                            scaled = (
+                                pm_fast
+                                if (pm_fast.width() >= tw and pm_fast.height() >= th and (pm_fast.width() == tw or pm_fast.height() == th))
+                                else pm_fast.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                            )
+            except Exception:
+                scaled = None
+        if scaled is None:
+            pm = load_best_pixmap(cover_path)
+            if pm is None or pm.isNull():
+                return None
+            if is_missing:
+                pm = to_grayscale(pm)
+            scaled = pm.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         cx0 = max(0, (scaled.width() - tw) // 2)
         cy0 = max(0, (scaled.height() - th) // 2)
         cropped = scaled.copy(cx0, cy0, min(tw, scaled.width()), min(th, scaled.height()))
@@ -427,7 +453,7 @@ if HAS_PYSIDE6:
         def _ensure_timer(self):
             if self._timer is None:
                 self._timer = QTimer()
-                self._timer.setTimerType(Qt.TimerType.CoarseTimer)
+                self._timer.setTimerType(Qt.TimerType.PreciseTimer)
                 self._timer.setInterval(SMOOTH_INTERVAL_MS)
                 self._timer.timeout.connect(self._tick)
 
@@ -552,7 +578,7 @@ if HAS_PYSIDE6:
             self._fade_out = 0.0
             self._ready_to_finish = False
             self._finish_emitted = False
-            self._min_duration = 1.72
+            self._min_duration = 0.42
             self._shockwaves = []
             self._fired_entry_wave = False
             self._fired_ready_wave = False
@@ -561,16 +587,17 @@ if HAS_PYSIDE6:
             self._font_title = QFont("Segoe UI", 22, QFont.Weight.ExtraBold)
 
             self._timer = QTimer(self)
-            self._timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._timer.setTimerType(Qt.TimerType.PreciseTimer)
             self._timer.setInterval(SMOOTH_INTERVAL_MS)  # Smooth 60+ FPS for brief intro only
             self._timer.timeout.connect(self._step)
             self._timer.start()
 
-        def set_progress(self, val: int, text: str = ""):
+        def set_progress(self, val: int, text: str = "", flush: bool = False):
             if self._closing or self._finish_emitted:
                 return
             self._target_progress = max(self._target_progress, min(100.0, float(val)))
-            QApplication.processEvents()
+            if flush:
+                QApplication.processEvents()
 
         def schedule_stage(self, delay_ms: int, val: int, text: str = ""):
             t = QTimer(self)
@@ -617,7 +644,7 @@ if HAS_PYSIDE6:
             self._last_ts = now
             self._elapsed = now - self._start_ts
 
-            self._display_progress = exp_damp(self._display_progress, self._target_progress, 7.5, dt)
+            self._display_progress = exp_damp(self._display_progress, self._target_progress, 12.0, dt)
             if self._target_progress >= 99.5 and self._display_progress > 99.0:
                 self._display_progress = 100.0
 
@@ -644,7 +671,7 @@ if HAS_PYSIDE6:
                     self._closing = True
 
             if self._closing:
-                self._fade_out += dt * 3.6
+                self._fade_out += dt * 6.0
                 if self._fade_out >= 1.0:
                     self._timer.stop()
                     self.hide()
@@ -1547,6 +1574,7 @@ if HAS_PYSIDE6:
             self._reveal_t = 1.0
             self._reveal_delay = 0.0
             self._play_pulse_phase = 0.0
+            self._is_alive = True
             self._movie = None
             self._movie_src_size = (0, 0)
             self._movie_last_paint_ts = 0.0
@@ -1691,6 +1719,7 @@ if HAS_PYSIDE6:
                     self._stop_cover_movie()
 
         def stop_timers(self):
+            self._is_alive = False
             self._stop_cover_movie()
             _SMOOTH_CLOCK.remove(self._anim_key)
 
@@ -1704,7 +1733,16 @@ if HAS_PYSIDE6:
             if self.is_running:
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             if self._want_cover_movie():
-                self._start_cover_movie()
+                QTimer.singleShot(0, self._deferred_start_movie)
+
+        def _deferred_start_movie(self):
+            if not getattr(self, "_is_alive", False):
+                return
+            try:
+                if self._want_cover_movie():
+                    self._start_cover_movie()
+            except RuntimeError:
+                pass
 
         def start_reveal_fade(self, delay_sec: float = 0.0):
             self._reveal_t = 0.0

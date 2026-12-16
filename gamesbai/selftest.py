@@ -1,4 +1,4 @@
-"""Automated 127-group self-test suite for GamesBai Launcher."""
+"""Automated 129-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -183,7 +183,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.4.2 GamesBai Launcher test suite (127 groups)...")
+    print("Running v7.4.3 GamesBai Launcher test suite (129 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1525,7 +1525,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.4.2"
+        assert APP_VERSION == "7.4.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2278,11 +2278,51 @@ def run_self_tests() -> int:
         assert "Motion feel:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
         assert "Hover quick-launch play badge" not in _ui_txt and "inset_x = 3.0 - 1.4 * ht" in _ui_txt
 
+        # 128. Fast Startup & UI Responsiveness (lazy selftest, snappy/optional splash, PreciseTimer active clock, decode-time scaling, missing-file cache, fast-path eventFilter, async SFX)
+        assert default_data()["settings"]["show_startup_splash"] is True
+        assert "from .selftest import run_self_tests" not in _mw_txt.split("def main():", 1)[0]
+        assert "self._min_duration = 0.42" in _ui_txt
+        assert "Qt.TimerType.PreciseTimer" in _ui_txt
+        assert "reader.setScaledSize(QSize(sw, sh))" in _ui_txt
+        assert "def _deferred_start_movie(self):" in _ui_txt
+        assert "self._missing_cache_ts" in _mw_txt and "def _invalidate_missing_cache(self):" in _mw_txt
+        assert "12 < lx < (w - 12) and 12 < ly < (h - 12)" in _mw_txt
+        assert "def play_async(" in (_pkg_dir / "core.py").read_text(encoding="utf-8")
+        assert "def prewarm_async(" in (_pkg_dir / "core.py").read_text(encoding="utf-8")
+        assert "Startup splash screen:" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+
+        # 129. Thread-Safe SFX Stress Test, Atomic Cover Writes, Normalized Cache Eviction & Deferred Qt Lifecycle Safety
+        sfx_conc_dir = tmp_dir / "sfx_concurrent"
+        sfx_conc = SoundEffectsManager(muted=False, volume=85, sounds_dir=sfx_conc_dir)
+        sfx_errs = []
+        def _sfx_worker(idx: int):
+            try:
+                for cue in ("click", "nav", "swoosh", "intro"):
+                    p_w = sfx_conc._ensure_wav_file(cue)
+                    assert p_w and os.path.isfile(p_w)
+            except Exception as exc:
+                sfx_errs.append(exc)
+        sfx_threads = [threading.Thread(target=_sfx_worker, args=(i,)) for i in range(8)]
+        for th_x in sfx_threads:
+            th_x.start()
+        for th_x in sfx_threads:
+            th_x.join()
+        assert sfx_errs == [], f"Concurrent SoundEffectsManager errors: {sfx_errs}"
+        assert list(sfx_conc_dir.glob("*.tmp*")) == [], "Leftover SFX temp files after concurrent access"
+        _core_txt = (_pkg_dir / "core.py").read_text(encoding="utf-8")
+        assert "self._cache_lock = threading.RLock()" in _core_txt
+        assert _core_txt.count("write_artwork_file_safe(") >= 3
+        assert "def _sync_virtual_grid_deferred(self):" in _mw_txt
+        assert "self._is_alive = True" in _ui_txt and 'if not getattr(self, "_is_alive", False):' in _ui_txt
+        assert "_COVER_DOM_COLOR_CACHE.pop(k, None)" in _ui_txt
+        assert 'def set_progress(self, val: int, text: str = "", flush: bool = False):' in _ui_txt
+        assert "norm_path_key," not in _mw_txt.split("class MainWindow", 1)[0]
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 127 v7.4.2 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 129 v7.4.3 AUTOMATED TEST GROUPS PASSED!")
     return 0

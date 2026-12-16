@@ -1201,6 +1201,15 @@ if HAS_PYSIDE6:
             lay.addLayout(mf_row)
             _s_hint("Tunes hover lift, click ripples, spring rails, ambient glow speed, and scroll momentum (0% idle CPU).")
 
+            sp_row = QHBoxLayout()
+            sp_row.addWidget(QLabel("Startup splash screen:"))
+            sp_row.addStretch()
+            sw_startup_splash = ToggleSwitch(bool(s.get("show_startup_splash", True)))
+            sw_startup_splash.accent = t["accent"]
+            sp_row.addWidget(sw_startup_splash)
+            lay.addLayout(sp_row)
+            _s_hint("Show the quick animated splash on launch (turn off for instant window open).")
+
             amb_row = QHBoxLayout()
             amb_row.addWidget(QLabel("Adaptive ambient glow:"))
             amb_row.addStretch()
@@ -1636,6 +1645,7 @@ if HAS_PYSIDE6:
                 s["win11_backdrop"] = bd_keys[cb_backdrop.currentIndex()]
                 s["win11_backdrop_user_set"] = True
                 s["motion_preset"] = str(cb_motion.currentData() or "balanced")
+                s["show_startup_splash"] = bool(sw_startup_splash._checked)
                 s["adaptive_glow"] = bool(sw_adaptive_glow._checked)
                 s["controller_nav"] = bool(sw_controller._checked)
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
