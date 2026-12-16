@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.4.3-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.5.0-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-129%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-137%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v743) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v750) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,11 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.4.3
+## 🆕 What's New in v7.5.0
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| 🚀 **Async Persistence, Disk Thumbnail Cache, Visual Cover Picker, Save Restore & Virtualized List View (v7.5.0)** | Offloaded `save_data()` to debounced background `AsyncDataSaver` (with synchronous exit flush), replaced App Booster's PowerShell query with native Win32 process snapshots, added persistent disk thumbnail cache + async `QImage` cover decoding, added `VirtualizedListView` for 1,000+ game libraries, pre-cached `FullCoverTile` pills/colors + `p.translate()` hover lift, added **Visual Cover Picker** (SteamGridDB static/animated + Steam Store), **1-click Save Backup Restore** with auto safety snapshots + live backup metadata in Game Inspector, separated keyboard/controller focus ring (`_focused_gid`) from multi-select, and split `core.py` into `storage.py`, `artwork.py`, `updater.py`, and `importers.py` (**137 automated test groups**). |
 | ⚡ **Faster Startup, Snappier Responsiveness & Full Audit Fixes (v7.4.3)** | Cut startup splash wait from ~2s to ~0.55s with an optional **Startup splash screen** toggle in Settings, lazy-loaded `selftest.py`, added thread-safe async SFX prewarming, switched active `_SmoothFrameClock` and `StartupSplash` to jitter-free `PreciseTimer` (0% idle CPU), added decode-time `QImageReader` cover scaling, 5s missing-file cache, fast-path `eventFilter`, atomic lock-safe online/SGDB cover writes, normalized `_COVER_DOM_COLOR_CACHE` eviction, and deferred Qt lifecycle guards (**129 automated test groups**). |
 | 🌊 **Smoother Fluid Motion Preset (v7.4.2)** | Tuned the **Fluid (Silky)** motion preset for longer wheel-scroll momentum glide (`scroll_drag: 8.2`), softer sidebar/store-pill spring rail transitions (`210 / 20`), and slower ambient glow color shifts (`glow_speed: 4.2`) while keeping 0% idle CPU (**127 automated test groups**). |
 | 🎯 **Clean Tile Hover & Unclipped Rounded Borders (v7.4.1)** | Removed the hover play button badge from cover tiles and fixed tile hover micro-lift geometry so the rounded accent border never clips at the top edge (**127 automated test groups**). |
@@ -146,7 +147,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **129 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **137 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -156,7 +157,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.4.3 && git push origin v7.4.3`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **129 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.5.0 && git push origin v7.5.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **137 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

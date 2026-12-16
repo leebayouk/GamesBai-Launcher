@@ -1,4 +1,4 @@
-"""Automated 129-group self-test suite for GamesBai Launcher."""
+"""Automated 137-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -74,6 +74,7 @@ from .win32_api import (
     validate_discord_client_id,
 )
 from .core import (
+    AsyncDataSaver,
     SoundEffectsManager,
     _clean_shortcut_icon_path,
     _is_safe_game_install_dir,
@@ -83,6 +84,7 @@ from .core import (
     apply_steam_playtime_map,
     auto_detect_game_icon,
     backup_game_save_folder,
+    boost_close_apps,
     build_launch_plan,
     build_scrollbar_qss,
     build_silent_update_installer_cmd,
@@ -99,6 +101,7 @@ from .core import (
     compute_tile_dimensions,
     compute_window_popup_frame,
     compute_virtual_grid_layout,
+    compute_virtual_list_layout,
     configure_valorant_record,
     default_data,
     detect_resize_edges,
@@ -107,6 +110,7 @@ from .core import (
     ease_in_out_sine,
     ease_out_back,
     ease_out_cubic,
+    evict_disk_thumb_cache,
     exp_damp,
     export_library_backup_zip,
     export_session_log_csv,
@@ -121,6 +125,7 @@ from .core import (
     find_spawned_child_game,
     fmt_bytes,
     format_release_notes_html,
+    get_game_save_backup_summary,
     get_maintenance_targets,
     get_motion_profile,
     get_steam_watch_candidates,
@@ -149,6 +154,7 @@ from .core import (
     parse_xbox_gaming_root,
     parse_storefront_list,
     prepare_action_argv,
+    prune_thumb_cache,
     read_steam_local_playtimes,
     record_play_session,
     reorder_games_custom,
@@ -157,6 +163,7 @@ from .core import (
     resolve_steam_acf_details,
     resolve_theme_palette,
     resource_path,
+    restore_game_save_backup,
     restore_library_backup_zip,
     run_action_command,
     save_data,
@@ -165,6 +172,7 @@ from .core import (
     scan_desktop_for_games,
     scan_folder_for_games,
     scan_maintenance_targets,
+    search_cover_candidates,
     search_online_steam_appid,
     set_game_playtime,
     sgdb_fetch_and_save_game_art,
@@ -173,6 +181,7 @@ from .core import (
     steam_portrait_cover_url,
     switch_game_variant,
     synthesize_wav_bytes,
+    thumb_cache_path,
     unmerge_game_variants,
     update_steam_loginusers_most_recent,
     write_artwork_file_safe,
@@ -183,7 +192,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.4.3 GamesBai Launcher test suite (129 groups)...")
+    print("Running v7.5.0 GamesBai Launcher test suite (137 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1205,9 +1214,14 @@ def run_self_tests() -> int:
         _prod_files = [
             _pkg_dir / "constants.py",
             _pkg_dir / "win32_api.py",
+            _pkg_dir / "storage.py",
+            _pkg_dir / "artwork.py",
+            _pkg_dir / "updater.py",
+            _pkg_dir / "importers.py",
             _pkg_dir / "core.py",
             _pkg_dir / "ui_widgets.py",
             _pkg_dir / "dialogs.py",
+            _pkg_dir / "session_tracker.py",
             _pkg_dir / "main_window.py",
             _root_dir / "launcher.py",
         ]
@@ -1381,11 +1395,26 @@ def run_self_tests() -> int:
         assert rec_lol["watch_exe"] == "LeagueClientUx.exe"
         assert rec_lol["name"] == "League of Legends"
 
-        # 69. Stop Tracking safety & interruptible process wait in _run_local_game
-        assert "if close_wrapper_on_exit and not self._is_session_stopped(gid):" in _src_prod
-        assert "if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):" in _src_prod
-        assert "while proc.poll() is None and not self._is_session_stopped(gid):" in _src_prod
-        assert "if gid not in self.selected_ids and self.selected_ids:" in _src_prod
+        # 69. Behavioral Stop Tracking & Session State Guards in SessionTrackerMixin
+        from .session_tracker import SessionTrackerMixin as _ST_Mixin
+        class _MockTrackerHost(_ST_Mixin):
+            def __init__(self):
+                self._quitting = False
+                self.running_sessions = {}
+                self.finished_events = []
+                class _Sig:
+                    def __init__(self, sink): self._sink = sink
+                    def emit(self, *a): self._sink.append(a)
+                self.game_finished = _Sig(self.finished_events)
+        _mh = _MockTrackerHost()
+        assert _mh._is_session_stopped("g1") is True and _mh._is_session_rescued("g1") is False
+        _mh.running_sessions["g1"] = {"rescued": False, "process_seen": False}
+        assert _mh._is_session_stopped("g1") is False
+        _mh.running_sessions["g1"]["rescued"] = True
+        assert _mh._is_session_stopped("g1") is True and _mh._is_session_rescued("g1") is True
+        _mh.running_sessions["g1"]["rescued"] = False
+        _mh._quitting = True
+        assert _mh._is_session_stopped("g1") is True
 
         # 70. Zero per-call Win32 ctypes.Structure definitions inside hot functions across all modules
         _nested_ctypes_structs = []
@@ -1442,9 +1471,11 @@ def run_self_tests() -> int:
 
         # 77. MainWindow + DialogsMixin self.<attr> static integrity audit & Ctrl+R/F5 shortcut binding verification
         _tree_dlg = _ast_mod.parse((_pkg_dir / "dialogs.py").read_text(encoding="utf-8"))
+        _tree_st = _ast_mod.parse((_pkg_dir / "session_tracker.py").read_text(encoding="utf-8"))
         _mw_cls = next(n for n in _ast_mod.walk(_tree_self) if isinstance(n, _ast_mod.ClassDef) and n.name == "MainWindow")
         _dlg_cls = next(n for n in _ast_mod.walk(_tree_dlg) if isinstance(n, _ast_mod.ClassDef) and n.name == "DialogsMixin")
-        _mw_classes = (_mw_cls, _dlg_cls)
+        _st_cls = next(n for n in _ast_mod.walk(_tree_st) if isinstance(n, _ast_mod.ClassDef) and n.name == "SessionTrackerMixin")
+        _mw_classes = (_mw_cls, _dlg_cls, _st_cls)
         _mw_defined = {it.name for _c in _mw_classes for it in _c.body if isinstance(it, _ast_mod.FunctionDef)}
         for _c in _mw_classes:
             for _it in _c.body:
@@ -1480,10 +1511,12 @@ def run_self_tests() -> int:
         assert "sc_ref.activated.connect(self._on_manual_refresh)" in _src_prod
         assert "sc_f5.activated.connect(self._on_manual_refresh)" in _src_prod
 
-        # 78. Stop Tracking & quitting safety across child monitor, elevated watch, and Steam empty-exe watch
-        assert "if close_wrapper_on_exit and not self._is_session_stopped(gid):" in _src_prod
-        assert "if use_watch and not self._is_session_stopped(gid):" in _src_prod
-        assert "if close_wrapper_on_exit and not self._is_session_rescued(gid):" not in _src_prod
+        # 78. Behavioral Stop Tracking & quitting safety in _wait_for_watch_exe & _watch_steam_game
+        _mh78 = _MockTrackerHost()
+        _mh78.running_sessions["g78"] = {"rescued": True, "process_seen": False}
+        assert _mh78._wait_for_watch_exe("g78", "FakeGame.exe", "normal", "") == (True, 0)
+        _mh78._watch_steam_game("g78", "FakeSteam", "FakeGame.exe")
+        assert len(_mh78.finished_events) == 1 and _mh78.finished_events[0][0] == "g78" and _mh78.finished_events[0][3] is True
 
         # 79. dropEvent GPU + dismissed-key cleanup & update dialog concurrency/quitting guards
         assert "def _accept_dropped_rec(rec_item: dict):" in _src_prod
@@ -1525,7 +1558,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.4.3"
+        assert APP_VERSION == "7.5.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -1682,7 +1715,7 @@ def run_self_tests() -> int:
             "show_cache_cleaner_dialog", "show_storage_analyzer_dialog", "show_about_dialog",
         ):
             assert _req_dlg in _dlg_methods, f"Missing dialog method in DialogsMixin: {_req_dlg}"
-        assert "class MainWindow(DialogsMixin, QMainWindow):" in (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
+        assert "class MainWindow(SessionTrackerMixin, DialogsMixin, QMainWindow):" in (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
 
         # 94. Real PySide6 offscreen GUI smoke test entrypoint & CLI flag contract
         assert 'if "--gui-smoke-test" in sys.argv:' in _src_main
@@ -1723,12 +1756,24 @@ def run_self_tests() -> int:
         assert lp_dota_loc["action"] == "steam" and lp_dota_loc["uri"] == "steam://rungameid/570"
         assert lp_dota_loc["watch_exe"] == "dota2.exe" and lp_dota_loc["run_as_admin"] is False
 
-        # 97. Steam launch timeout (120s) & storefront auto-close safety (never kills Steam if game never started or is still running)
+        # 97. Behavioral Steam watcher (process_seen tracking + clean finish) & storefront auto-close guard
         _mw_txt = (_pkg_dir / "main_window.py").read_text(encoding="utf-8")
-        assert "for _ in range(120):" in _mw_txt
-        assert 'sess["process_seen"] = True' in _mw_txt
-        assert 'if sess and sess.get("process_seen") and not sess.get("manual_stop"):' in _mw_txt
-        assert "if any(is_process_running_by_name(ex) for ex in watch_guards):" in _mw_txt
+        import gamesbai.session_tracker as _st_mod
+        _orig_proc_fn = _st_mod.is_process_running_by_name
+        _mh97 = _MockTrackerHost()
+        _mh97.running_sessions["g97"] = {"rescued": False, "process_seen": False}
+        _polls = [0]
+        def _fake_running(name):
+            _polls[0] += 1
+            return _polls[0] == 1  # Seen on first poll, exited on second
+        try:
+            _st_mod.is_process_running_by_name = _fake_running
+            _mh97._watch_steam_game("g97", "Dota 2", "dota2.exe")
+        finally:
+            _st_mod.is_process_running_by_name = _orig_proc_fn
+        assert _mh97.running_sessions["g97"]["process_seen"] is True
+        assert _mh97.running_sessions["g97"]["watch_exe"] == "dota2.exe"
+        assert len(_mh97.finished_events) == 1 and _mh97.finished_events[0][0] == "g97" and _mh97.finished_events[0][3] is False
 
         # 98. Smarter Source / Launcher Process Table (multi-API watch_candidates & 35+ known Steam titles)
         assert len(STEAM_APPID_KNOWN_EXES) >= 35
@@ -2318,11 +2363,178 @@ def run_self_tests() -> int:
         assert 'def set_progress(self, val: int, text: str = "", flush: bool = False):' in _ui_txt
         assert "norm_path_key," not in _mw_txt.split("class MainWindow", 1)[0]
 
+        # 130. Debounced Background AsyncDataSaver (coalesced rapid writes, immutable snapshot, sync flush)
+        async_db = tmp_dir / "async_debounced.json"
+        write_calls = [0]
+        def _counting_save(payload_d, reg_path=APP_REG_PATH, fallback_file=None):
+            write_calls[0] += 1
+            return save_data(payload_d, reg_path=reg_path, fallback_file=fallback_file)
+
+        saver = AsyncDataSaver(delay_sec=0.05, save_fn=_counting_save)
+        d_async = default_data()
+        for idx_w in range(8):
+            d_async["settings"]["tile_scale"] = 80 + idx_w * 5
+            saver.schedule(d_async, reg_path=test_reg, fallback_file=async_db)
+        assert saver.is_pending() is True
+        # Mutate in-memory dict after schedule to verify snapshot isolation before flush
+        d_async["settings"]["tile_scale"] = 999
+        assert saver.flush(timeout=3.0) is True
+        assert saver.is_pending() is False
+        assert write_calls[0] <= 2, f"Expected coalesced writes (<=2), got {write_calls[0]}"
+        loaded_async = load_data(reg_path=test_reg, fallback_file=async_db)
+        assert loaded_async["settings"]["tile_scale"] == 115
+        assert "self._data_saver = AsyncDataSaver(" in _mw_txt
+        assert "self._data_saver.flush()" in _mw_txt
+
+        # 131. Native Win32 App Booster (zero PowerShell spawn, protected process filtering & exe deduplication)
+        _boost_src = _core_txt[_core_txt.index("def boost_close_apps"):_core_txt.index("def boost_restore_apps")]
+        assert "get-ciminstance" not in _boost_src.lower() and '["powershell"' not in _boost_src.lower(), "App Booster must use native Win32 snapshot, not PowerShell"
+        def _fake_snap(include_names=None):
+            assert include_names == {"chrome.exe", "discord.exe"}
+            return [
+                {"pid": 10, "ppid": 1, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+                {"pid": 20, "ppid": 1, "name": "chrome.exe", "exe_path": r"C:\Program Files\Chrome\chrome.exe"},
+                {"pid": 21, "ppid": 20, "name": "CHROME.EXE", "exe_path": r"C:\Program Files\Chrome\chrome.exe"},
+                {"pid": 30, "ppid": 1, "name": "Discord.exe", "exe_path": r"C:\Users\Test\Discord\Discord.exe"},
+                {"pid": 40, "ppid": 1, "name": "notepad.exe", "exe_path": r"C:\Windows\notepad.exe"},
+            ]
+        captured_boost = boost_close_apps(["chrome.exe", "explorer.exe", "discord"], snapshot_fn=_fake_snap)
+        assert len(captured_boost) == 2
+        assert {p for p, _ in captured_boost} == {"chrome.exe", "discord.exe"}
+
+        # 132. Persistent Disk Thumbnail Cache (keying, targeted eviction, LRU pruning) & Async Cover Decoding
+        tc_dir = tmp_dir / "thumb_cache_test"
+        tc_dir.mkdir(parents=True)
+        cov_a = str(tmp_dir / "cover_alpha.png")
+        cov_b = str(tmp_dir / "cover_beta.png")
+        tp1 = thumb_cache_path(cov_a, 1000, 147, 214, False, cache_dir=tc_dir)
+        tp2 = thumb_cache_path(cov_a, 2000, 147, 214, False, cache_dir=tc_dir)
+        tp3 = thumb_cache_path(cov_a, 1000, 147, 214, True, cache_dir=tc_dir)
+        tp4 = thumb_cache_path(cov_b, 1000, 147, 214, False, cache_dir=tc_dir)
+        assert len({tp1, tp2, tp3, tp4}) == 4
+        for idx_t, tpf in enumerate((tp1, tp2, tp3, tp4)):
+            tpf.write_bytes(b"PNG" + bytes([idx_t]) * 64)
+            os.utime(tpf, (1700000000 + idx_t * 10, 1700000000 + idx_t * 10))
+        assert evict_disk_thumb_cache(cov_a, cache_dir=tc_dir) == 3
+        assert not tp1.exists() and tp4.exists()
+        for idx_p in range(6):
+            pf_p = tc_dir / f"th_lru{idx_p:06d}_0123456789abcdef.png"
+            pf_p.write_bytes(b"X" * 100)
+            os.utime(pf_p, (1700000100 + idx_p * 10, 1700000100 + idx_p * 10))
+        assert prune_thumb_cache(cache_dir=tc_dir, max_files=3, max_bytes=1024 * 1024) == 4
+        assert len(list(tc_dir.glob("th_*.png"))) == 3
+        assert "class _AsyncThumbBridge(" in _ui_txt and "def request_async_cover_pixmap(" in _ui_txt
+        assert "shutdown_async_thumb_pool()" in _mw_txt
+
+        # 133. Virtualized List View Geometry (constant memory for 1,000+ games) & VirtualizedListView Wiring
+        vl_empty = compute_virtual_list_layout(0, 700, 0)
+        assert vl_empty["total_height"] == 0 and vl_empty["start_idx"] == 0 and vl_empty["end_idx"] == 0
+        vl_top = compute_virtual_list_layout(1000, 700, 0, row_h=76, v_spacing=10, overscan_rows=3)
+        assert vl_top["total_height"] == 1000 * 76 + 999 * 10
+        assert vl_top["start_idx"] == 0 and vl_top["end_idx"] <= 15
+        vl_mid = compute_virtual_list_layout(1000, 700, 43000, row_h=76, v_spacing=10, overscan_rows=3)
+        assert vl_mid["start_idx"] >= 490 and (vl_mid["end_idx"] - vl_mid["start_idx"]) <= 18
+        assert "class VirtualizedListView(QWidget):" in _ui_txt
+        assert "self._virtual_list = vlist" in _mw_txt
+
+        # 134. 1-Click Save Backup Restore (auto safety snapshot, zip-slip rejection) & Live Backup Summary
+        sr_save_dir = tmp_dir / "RestoreSaveGame"
+        sr_save_dir.mkdir(parents=True)
+        (sr_save_dir / "slot1.sav").write_bytes(b"PROGRESS_V1")
+        sr_game = make_game_record("RestoreQuest", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+        sr_game["save_dir"] = str(sr_save_dir)
+        sr_baks = tmp_dir / "RestoreBackupsRoot"
+        b1_res = backup_game_save_folder(sr_game, backups_root=sr_baks, keep_latest=5)
+        assert b1_res["ok"] is True
+        (sr_save_dir / "slot1.sav").write_bytes(b"PROGRESS_V2_CORRUPT")
+        time.sleep(0.02)
+        rest_r = restore_game_save_backup(sr_game, b1_res["zip_path"], backups_root=sr_baks, create_safety_snapshot=True)
+        assert rest_r["ok"] is True and rest_r["restored_files"] == 1
+        assert rest_r["safety_backup"] and os.path.isfile(rest_r["safety_backup"])
+        assert (sr_save_dir / "slot1.sav").read_bytes() == b"PROGRESS_V1"
+        bsum = get_game_save_backup_summary(sr_game, backups_root=sr_baks)
+        assert bsum["count"] == 2 and bsum["total_bytes"] > 0 and bsum["latest_ts"] > 0
+        evil_save_zip = tmp_dir / "evil_save.zip"
+        with zipfile.ZipFile(evil_save_zip, "w") as ezf:
+            ezf.writestr("../pwned.sav", "BAD")
+        evil_res = restore_game_save_backup(sr_game, evil_save_zip, backups_root=sr_baks)
+        assert evil_res["ok"] is False and "unsafe" in evil_res["error"].lower()
+        assert (sr_save_dir / "slot1.sav").read_bytes() == b"PROGRESS_V1"
+        assert "show_save_restore_dialog" in _dlg_methods
+
+        # 135. Visual Cover Picker (SteamGridDB static + animated grids & zero-API-key Steam Store candidates)
+        class _MockCoverPicker(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path.startswith("/sgdb/search/autocomplete/"):
+                    body = json.dumps({"success": True, "data": [{"id": 4242, "name": "Hades"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/sgdb/grids/game/4242") and "types=animated" in self.path:
+                    body = json.dumps({"success": True, "data": [
+                        {"url": "https://cdn.example/anim1.webp", "thumb": "https://cdn.example/anim1_t.webp", "width": 600, "height": 900, "mime": "image/webp"},
+                    ]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/sgdb/grids/game/4242"):
+                    body = json.dumps({"success": True, "data": [
+                        {"url": "https://cdn.example/static1.png", "thumb": "https://cdn.example/static1_t.png", "width": 600, "height": 900, "mime": "image/png"},
+                        {"url": "https://cdn.example/anim1.webp", "thumb": "https://cdn.example/anim1_t.webp", "width": 600, "height": 900, "mime": "image/webp"},
+                    ]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/storesearch"):
+                    body = json.dumps({"items": [{"id": 1145360, "name": "Hades"}, {"id": 1145350, "name": "Hades II"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockCoverPicker) as srv_cp:
+            port_cp = srv_cp.server_address[1]
+            threading.Thread(target=srv_cp.serve_forever, daemon=True).start()
+            try:
+                cands_all = search_cover_candidates(
+                    "Hades",
+                    sgdb_api_key="KEY123",
+                    search_base_url=f"http://127.0.0.1:{port_cp}/storesearch",
+                    sgdb_base_url=f"http://127.0.0.1:{port_cp}/sgdb",
+                    limit=9,
+                )
+                assert len(cands_all) >= 4
+                assert cands_all[0]["source"] == "SteamGridDB" and cands_all[0]["animated"] is True
+                assert len({c["url"] for c in cands_all}) == len(cands_all)
+                assert any(c["source"] == "Steam" for c in cands_all)
+                cands_nokey = search_cover_candidates(
+                    "Hades",
+                    sgdb_api_key="",
+                    search_base_url=f"http://127.0.0.1:{port_cp}/storesearch",
+                    limit=4,
+                )
+                assert len(cands_nokey) >= 2 and all(c["source"] == "Steam" for c in cands_nokey)
+            finally:
+                srv_cp.shutdown()
+        assert "show_cover_picker_dialog" in _dlg_methods
+
+        # 136. Separate Focus Ring (_focused_gid), Cheaper Tile Paint Cache & Modular Split Architecture
+        for _split_mod in ("storage.py", "artwork.py", "updater.py", "importers.py"):
+            assert (_pkg_dir / _split_mod).is_file(), f"Missing extracted module: gamesbai/{_split_mod}"
+        assert len(_core_txt.splitlines()) < 3700, f"Expected slimmed core.py facade, got {len(_core_txt.splitlines())} lines"
+        assert "def _rebuild_paint_cache(self):" in _ui_txt
+        assert "p.translate(0.0, -lift_max * ht)" in _ui_txt
+        assert "self._focused_gid = gid" in _mw_txt
+        assert "self.selected_ids = {gid}" not in _mw_txt
+
+        # 137. SessionTrackerMixin Extraction & Behavioral _run_local_game Subprocess Tracking
+        assert (_pkg_dir / "session_tracker.py").is_file()
+        _mh137 = _MockTrackerHost()
+        _mh137.running_sessions["g137"] = {"rescued": False, "process_seen": False, "pid": 0}
+        _mh137._run_local_game("g137", "QuickPy", sys.executable, '-c "import time; time.sleep(0.05)"', False)
+        assert _mh137.running_sessions["g137"]["process_seen"] is True
+        assert _mh137.running_sessions["g137"]["pid"] > 0
+        assert len(_mh137.finished_events) == 1 and _mh137.finished_events[0][0] == "g137" and _mh137.finished_events[0][3] is False
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 129 v7.4.3 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 137 v7.5.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

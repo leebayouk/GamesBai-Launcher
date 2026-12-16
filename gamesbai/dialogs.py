@@ -17,6 +17,7 @@ from .constants import (
     GITHUB_REPO,
     ICONS_DIR,
     MOTION_PRESETS,
+    SAVE_BACKUPS_DIR,
     MOTION_PRESET_LABELS,
     SOUNDS_DIR,
     TILE_ASPECT_LABELS,
@@ -54,9 +55,11 @@ from .core import (
     format_release_notes_html,
     get_steam_autologin_user,
     get_steam_libraries,
+    get_game_save_backup_summary,
     get_steam_login_accounts,
     get_storage_file_path,
     is_duplicate_game,
+    list_game_save_backups,
     is_game_forgotten,
     is_game_missing,
     make_desktop_game_key,
@@ -66,10 +69,11 @@ from .core import (
     parse_storefront_list,
     resolve_graphics_target_exe,
     resource_path,
-    save_data,
+    restore_game_save_backup,
     scan_all_storefront_games,
     scan_folder_for_games,
     scan_maintenance_targets,
+    search_cover_candidates,
     set_game_playtime,
     steam_header_url,
     switch_steam_account,
@@ -96,6 +100,7 @@ if HAS_PYSIDE6:
         QLineEdit,
         QListWidget,
         QProgressBar,
+        QPixmap,
         QPushButton,
         QRadioButton,
         QScrollArea,
@@ -192,7 +197,7 @@ if HAS_PYSIDE6:
             b_skip.setStyleSheet("QPushButton { background: #1a192c; color: #9ca3af; border: 1px solid #2e2d45; border-radius: 9px; padding: 0 12px; }")
             def _skip():
                 self.data["settings"]["skipped_update_version"] = latest
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 dlg.reject()
             b_skip.clicked.connect(_skip)
 
@@ -593,7 +598,7 @@ if HAS_PYSIDE6:
                         if force_gpu:
                             self._apply_high_gpu_for_game(rec)
                         added_n += 1
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 dlg.accept()
                 if added_n > 0:
                     self.refresh_ui(f"Imported {added_n} storefront game(s)")
@@ -753,7 +758,7 @@ if HAS_PYSIDE6:
                             if force_gpu:
                                 self._apply_high_gpu_for_game(rec)
                             added_n += 1
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     dlg.accept()
                     if added_n > 0:
                         self.refresh_ui(f"Added {added_n} game(s) from Desktop")
@@ -811,7 +816,7 @@ if HAS_PYSIDE6:
                 folders.append(os.path.normpath(chosen))
                 lst.addItem(os.path.normpath(chosen))
                 self.data["settings"]["game_folders"] = folders
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
 
             def _rem_f():
                 idx = lst.currentRow()
@@ -819,7 +824,7 @@ if HAS_PYSIDE6:
                     folders.pop(idx)
                     lst.takeItem(idx)
                     self.data["settings"]["game_folders"] = folders
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
 
             b_add.clicked.connect(_add_f)
             b_rem.clicked.connect(_rem_f)
@@ -851,7 +856,7 @@ if HAS_PYSIDE6:
                         else:
                             skipped += 1
                 if added > 0:
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                 dlg.accept()
                 msg = f"Scanned {len(folders)} folder(s): added {added} game(s)"
                 if skipped:
@@ -952,7 +957,7 @@ if HAS_PYSIDE6:
                     return
                 kind = "icon" if rb_icon.isChecked() else "cover"
                 game["artwork_url"] = url
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.status_lbl.setText(f"Downloading {kind} for {game['name']}...")
 
                 def _worker():
@@ -971,6 +976,323 @@ if HAS_PYSIDE6:
             btns.addWidget(b_cancel)
             btns.addWidget(b_dl)
             lay.addLayout(btns)
+            dlg.exec()
+
+        def show_cover_picker_dialog(self, gid: str):
+            """Visual Cover Picker modal showing 6-9 online & SteamGridDB (static + animated) cover candidates."""
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog(f"Visual Cover Picker — {game['name']}", 680)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(680)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(20, 16, 20, 16)
+            lay.setSpacing(10)
+
+            s_row = QHBoxLayout()
+            s_row.setSpacing(8)
+            ed_q = QLineEdit(game["name"])
+            ed_q.setPlaceholderText("Search game title for covers...")
+            b_go = QPushButton("Search")
+            b_go.setFixedSize(88, 34)
+            b_go.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_go.setStyleSheet(
+                f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 9px; font-weight: 700; }}"
+            )
+            s_row.addWidget(ed_q, 1)
+            s_row.addWidget(b_go)
+            lay.addLayout(s_row)
+
+            status_lbl = QLabel("Searching online & SteamGridDB covers...")
+            status_lbl.setStyleSheet("color: #9ea0b8; font-size: 12px;")
+            lay.addWidget(status_lbl)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setMinimumHeight(380)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            grid_host = QWidget()
+            grid_host.setStyleSheet("background: transparent;")
+            grid_lay = QGridLayout(grid_host)
+            grid_lay.setContentsMargins(2, 2, 12, 6)
+            grid_lay.setSpacing(10)
+            sc.setWidget(grid_host)
+            lay.addWidget(sc, 1)
+
+            foot = QHBoxLayout()
+            b_url = QPushButton("Paste Custom URL...")
+            b_url.setFixedHeight(34)
+            b_url.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_url.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 9px; padding: 0 12px; font-weight: 600; }")
+            b_url.clicked.connect(lambda: (dlg.accept(), self.download_artwork_dialog(gid)))
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(34)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.reject)
+            foot.addWidget(b_url)
+            foot.addStretch()
+            foot.addWidget(b_close)
+            lay.addLayout(foot)
+
+            thumb_labels = {}
+            req_token = [0]
+
+            def _clear_grid():
+                thumb_labels.clear()
+                while grid_lay.count():
+                    it = grid_lay.takeAt(0)
+                    w = it.widget()
+                    if w is not None:
+                        w.hide()
+                        w.deleteLater()
+
+            def _apply_candidate(cand: dict):
+                url = cand.get("url", "")
+                if not url:
+                    return
+                status_lbl.setText(f"Downloading cover ({cand.get('source', 'Web')})...")
+                game["artwork_url"] = url
+                self._save_data_async()
+
+                def _dl_worker():
+                    try:
+                        raw, ext = download_image_bytes(url, timeout=30)
+                        saved = write_artwork_file_safe(COVERS_DIR, f"pick_cover_{gid}", ext, raw_bytes=raw)
+                        self.web_art_result.emit(gid, "cover", saved, "")
+                    except Exception as exc:
+                        self.web_art_result.emit(gid, "cover", "", f"Cover download failed: {exc}")
+
+                threading.Thread(target=_dl_worker, daemon=True).start()
+                dlg.accept()
+
+            def _on_thumb_ready(tkey: str, raw_bytes: bytes):
+                lbl = thumb_labels.get(tkey)
+                if lbl is None or not raw_bytes:
+                    return
+                try:
+                    pm = QPixmap()
+                    if pm.loadFromData(raw_bytes) and not pm.isNull():
+                        sc_pm = pm.scaled(180, 232, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                        cx0 = max(0, (sc_pm.width() - 180) // 2)
+                        cy0 = max(0, (sc_pm.height() - 232) // 2)
+                        lbl.setPixmap(sc_pm.copy(cx0, cy0, min(180, sc_pm.width()), min(232, sc_pm.height())))
+                        lbl.setText("")
+                except RuntimeError:
+                    pass
+
+            def _on_results_ready(cands: list, err: str):
+                try:
+                    b_go.setEnabled(True)
+                    _clear_grid()
+                    if err:
+                        status_lbl.setText(f"Search failed: {err}")
+                        return
+                    if not cands:
+                        status_lbl.setText("No matching cover candidates found. Try a shorter search term.")
+                        return
+                    status_lbl.setText(f"Found {len(cands)} cover option(s). Click Apply on any cover:")
+                    cur_tok = req_token[0]
+                    for idx, cand in enumerate(cands):
+                        card = QFrame()
+                        card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                        cl = QVBoxLayout(card)
+                        cl.setContentsMargins(8, 8, 8, 8)
+                        cl.setSpacing(6)
+
+                        img_lbl = QLabel("Loading...")
+                        img_lbl.setFixedSize(180, 232)
+                        img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                        img_lbl.setStyleSheet("background: #171626; color: #7c7e99; border-radius: 7px; font-size: 11px;")
+                        cl.addWidget(img_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+
+                        badge_txt = f"{cand.get('source', 'Web')} • {cand.get('label', 'Cover')}"
+                        if cand.get("animated"):
+                            badge_txt = "ANIM • " + badge_txt
+                        meta_l = QLabel(badge_txt)
+                        meta_l.setWordWrap(True)
+                        meta_l.setStyleSheet(
+                            f"color: {'#4ade80' if cand.get('animated') else '#cbd5e1'}; font-size: 11px; font-weight: 600; border: none;"
+                        )
+                        cl.addWidget(meta_l)
+
+                        b_use = QPushButton("Apply Cover")
+                        b_use.setFixedHeight(30)
+                        b_use.setCursor(Qt.CursorShape.PointingHandCursor)
+                        b_use.setStyleSheet(
+                            f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 7px; font-size: 11.5px; font-weight: 700; }}"
+                        )
+                        b_use.clicked.connect(lambda _, c_item=cand: _apply_candidate(c_item))
+                        cl.addWidget(b_use)
+                        grid_lay.addWidget(card, idx // 3, idx % 3)
+
+                        tkey = f"{cur_tok}:{idx}"
+                        thumb_labels[tkey] = img_lbl
+                        t_url = cand.get("thumb_url") or cand.get("url") or ""
+                        if t_url:
+                            def _load_thumb(tk=tkey, u=t_url):
+                                try:
+                                    raw_b, _ = download_image_bytes(u, timeout=10, max_mb=15)
+                                    self.cover_thumb_ready.emit(tk, raw_b)
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_load_thumb, daemon=True).start()
+                except RuntimeError:
+                    pass
+
+            def _start_search():
+                q_str = ed_q.text().strip() or game["name"]
+                req_token[0] += 1
+                b_go.setEnabled(False)
+                _clear_grid()
+                status_lbl.setText(f"Searching covers for '{q_str}'...")
+                sg_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
+                appid = game.get("steam_appid") if q_str.lower() == game["name"].lower() else None
+
+                def _search_worker():
+                    try:
+                        cands = search_cover_candidates(q_str, sgdb_api_key=sg_key, steam_appid=appid, limit=9, timeout=8)
+                        self.cover_picker_results.emit(cands, "")
+                    except Exception as exc:
+                        self.cover_picker_results.emit([], str(exc))
+
+                threading.Thread(target=_search_worker, daemon=True).start()
+
+            self.cover_picker_results.connect(_on_results_ready)
+            self.cover_thumb_ready.connect(_on_thumb_ready)
+
+            def _disc_picker(_r=None):
+                for sig, fn in ((self.cover_picker_results, _on_results_ready), (self.cover_thumb_ready, _on_thumb_ready)):
+                    try:
+                        sig.disconnect(fn)
+                    except Exception:
+                        pass
+
+            dlg.finished.connect(_disc_picker)
+            b_go.clicked.connect(_start_search)
+            ed_q.returnPressed.connect(_start_search)
+            _start_search()
+            dlg.exec()
+
+        def show_save_restore_dialog(self, gid: str):
+            """1-Click Save Backup Restore dialog (creates a safety snapshot of current saves before restoring)."""
+            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            if not game:
+                return
+            self.sfx.play("click")
+            t = self._cur_theme()
+            dlg = self._dark_dialog(f"Restore Save Backup — {game['name']}", 560)
+            if hasattr(dlg, "setMaximumHeight"):
+                dlg.setMaximumHeight(580)
+            lay = QVBoxLayout(dlg.body)
+            lay.setContentsMargins(22, 18, 22, 18)
+            lay.setSpacing(10)
+
+            save_dir = (game.get("save_dir") or "").strip()
+            intro = QLabel(
+                "Choose a timestamped save backup to restore. GamesBai automatically takes a safety snapshot "
+                "of your current save folder before extracting."
+            )
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+
+            bsum = get_game_save_backup_summary(game)
+            meta_lbl = QLabel(
+                f"Save folder: <code>{html.escape(save_dir or 'Not set')}</code>  •  "
+                f"<b>{bsum['count']}</b> backup(s) ({fmt_bytes(bsum['total_bytes'])})"
+            )
+            meta_lbl.setWordWrap(True)
+            meta_lbl.setStyleSheet("color: #9ea0b8; font-size: 11.5px;")
+            lay.addWidget(meta_lbl)
+
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setMinimumHeight(200)
+            sc.setMaximumHeight(320)
+            style_transparent_scroll_area(sc, t["accent"], t["btn"])
+            body = QWidget()
+            body.setStyleSheet("background: transparent;")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 14, 0)
+            bl.setSpacing(7)
+            sc.setWidget(body)
+            lay.addWidget(sc, 1)
+
+            def _rebuild_list():
+                while bl.count():
+                    it = bl.takeAt(0)
+                    w = it.widget()
+                    if w is not None:
+                        w.hide()
+                        w.deleteLater()
+                baks = list_game_save_backups(game)
+                if not baks:
+                    el = QLabel("No save backups found for this game yet. Click 'Backup Now' in Game Inspector first.")
+                    el.setWordWrap(True)
+                    el.setStyleSheet("color: #9ea0b8; padding: 14px; background: #0d0c16; border: 1px solid #24233a; border-radius: 10px;")
+                    bl.addWidget(el)
+                    bl.addStretch()
+                    return
+                for zp in baks:
+                    try:
+                        st = os.stat(zp)
+                        dt_s = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        sz_s = fmt_bytes(st.st_size)
+                    except OSError:
+                        dt_s, sz_s = "Unknown date", "?"
+                    card = QFrame()
+                    card.setStyleSheet("QFrame { background: #0d0c16; border: 1px solid #26253b; border-radius: 10px; }")
+                    cl = QHBoxLayout(card)
+                    cl.setContentsMargins(12, 9, 12, 9)
+                    info = QLabel(
+                        f"<b style='color:#ffffff;'>{html.escape(dt_s)}</b>  "
+                        f"<span style='color:{t['btn']}; font-weight:700;'>({sz_s})</span><br>"
+                        f"<span style='color:#8b8ca6; font-size:11px;'>{html.escape(os.path.basename(zp))}</span>"
+                    )
+                    info.setStyleSheet("border: none; background: transparent;")
+                    b_r = QPushButton("Restore")
+                    b_r.setFixedSize(82, 30)
+                    b_r.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b_r.setStyleSheet(
+                        f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; }}"
+                    )
+                    def _do_restore(_, zip_p=zp):
+                        res = restore_game_save_backup(game, zip_p)
+                        if res.get("ok"):
+                            msg = f"Restored {res['restored_files']} save file(s) for {game['name']}"
+                            self.notify(msg, "#22c55e")
+                            dlg.accept()
+                        else:
+                            self.notify(f"Save restore failed: {res.get('error', 'unknown error')}", "#ea580c")
+                    b_r.clicked.connect(_do_restore)
+                    cl.addWidget(info, 1)
+                    cl.addWidget(b_r)
+                    bl.addWidget(card)
+                bl.addStretch()
+
+            _rebuild_list()
+
+            foot = QHBoxLayout()
+            b_open_dir = QPushButton("Open Backups Folder")
+            b_open_dir.setFixedHeight(34)
+            b_open_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_open_dir.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 9px; padding: 0 12px; font-weight: 600; }")
+            def _open_bak_root():
+                ensure_data_dirs()
+                baks_now = list_game_save_backups(game)
+                open_path_in_os(os.path.dirname(baks_now[0]) if baks_now else str(SAVE_BACKUPS_DIR))
+            b_open_dir.clicked.connect(_open_bak_root)
+            b_close = QPushButton("Close")
+            b_close.setFixedHeight(34)
+            b_close.setStyleSheet("QPushButton { background: #232238; color: #fff; border: none; border-radius: 9px; padding: 0 18px; }")
+            b_close.clicked.connect(dlg.accept)
+            foot.addWidget(b_open_dir)
+            foot.addStretch()
+            foot.addWidget(b_close)
+            lay.addLayout(foot)
             dlg.exec()
 
         def show_settings_dialog(self):
@@ -1485,7 +1807,7 @@ if HAS_PYSIDE6:
                     self.status_lbl.setText("Paste your SteamGridDB API key first")
                     return
                 s["steamgriddb_api_key"] = key_val
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self._queue_missing_covers(force_sgdb=False)
                 self.status_lbl.setText("Fetching missing covers & heroes from SteamGridDB...")
 
@@ -1680,7 +2002,7 @@ if HAS_PYSIDE6:
                 if s["auto_game_mode"] and sys.platform == "win32":
                     set_windows_game_mode(True)
                 self._sync_power_state()
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.apply_theme(s.get("theme", "purple"), persist=False)
                 if s["steamgriddb_api_key"] and s["sgdb_auto_art"]:
                     self._queue_missing_covers()
@@ -1906,7 +2228,7 @@ if HAS_PYSIDE6:
                 new_sec = hrs * 3600 + mins * 60
                 ok, delta = set_game_playtime(self.data, gid, new_sec, log_adjustment=True)
                 if ok and delta != 0:
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     if not self.update_tile_in_place(gid):
                         self.render_games()
                     self.notify(f"Updated {game['name']} playtime to {fmt_playtime(new_sec)}", "#22c55e")
@@ -2000,7 +2322,7 @@ if HAS_PYSIDE6:
                     def _merge_one(_, target_ids=ids):
                         res = merge_game_records(self.data["games"], target_ids)
                         if res is not None:
-                            save_data(self.data, self.reg_path)
+                            self._save_data_async()
                             self.refresh_ui(f"Merged duplicate copies of {res['name']}")
                             self.notify(f"Merged {res['name']}", "#22c55e")
                             _rebuild()
@@ -2018,7 +2340,7 @@ if HAS_PYSIDE6:
                     if merge_game_records(self.data["games"], [g["id"] for g in grp]) is not None:
                         merged_n += 1
                 if merged_n > 0:
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     self.refresh_ui(f"Merged {merged_n} duplicate game group(s)")
                     self.notify(f"Merged {merged_n} duplicate group(s)", "#22c55e")
                 _rebuild()
@@ -2299,7 +2621,7 @@ if HAS_PYSIDE6:
                         self.stop_tracking_game(gid)
                 self.data["games"] = [g for g in self.data["games"] if g["id"] not in set(miss_ids)]
                 self.selected_ids -= set(miss_ids)
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.refresh_ui(f"Removed {len(miss_ids)} missing game(s)")
                 self.notify(f"Cleaned up {len(miss_ids)} missing game(s)", "#22c55e")
                 _rebuild()
@@ -2542,7 +2864,7 @@ if HAS_PYSIDE6:
                             g["install_size_bytes"] = sz_map[g["id"]]
                             changed = True
                     if changed:
-                        save_data(self.data, self.reg_path)
+                        self._save_data_async()
                         self.render_games()
                         self._sync_inspector_after_mutation()
 

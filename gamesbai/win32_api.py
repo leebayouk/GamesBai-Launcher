@@ -817,8 +817,8 @@ def _win32_query_process_path(pid: int) -> str:
     return ""
 
 
-def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
-    """Snapshot running Windows processes with PID, parent PID, exe name, and optional path for new PIDs."""
+def _win32_snapshot_processes(resolve_paths_exclude: set = None, include_names: set = None) -> list:
+    """Snapshot running Windows processes with PID, parent PID, exe name, and optional path lookup."""
     if sys.platform != "win32":
         return []
     try:
@@ -830,6 +830,7 @@ def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
             return []
         rows = []
         excl = resolve_paths_exclude if resolve_paths_exclude is not None else None
+        inc_low = {str(n).lower() for n in include_names} if include_names else None
         try:
             pe = _WIN32_PROCESSENTRY32W()
             pe.dwSize = ctypes.sizeof(_WIN32_PROCESSENTRY32W)
@@ -839,7 +840,10 @@ def _win32_snapshot_processes(resolve_paths_exclude: set = None) -> list:
                     ppid = int(pe.th32ParentProcessID)
                     name = pe.szExeFile or ""
                     epath = ""
-                    if excl is not None and pid not in excl and name and not is_wrapper_helper_exe(name):
+                    if inc_low is not None:
+                        if name.lower() in inc_low:
+                            epath = _win32_query_process_path(pid)
+                    elif excl is not None and pid not in excl and name and not is_wrapper_helper_exe(name):
                         epath = _win32_query_process_path(pid)
                     rows.append({"pid": pid, "ppid": ppid, "name": name, "exe_path": epath})
                     if not k32.Process32NextW(snap, ctypes.byref(pe)):

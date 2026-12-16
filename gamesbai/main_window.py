@@ -4,7 +4,6 @@ import ctypes
 import datetime
 import gc
 import os
-import shlex
 import subprocess
 import sys
 import threading
@@ -12,12 +11,10 @@ import time
 from pathlib import Path
 
 from .constants import (
-    ABOVE_NORMAL_PRIORITY_CLASS,
     APP_DISPLAY_NAME,
     APP_REG_PATH,
     APP_VERSION,
     COVERS_DIR,
-    CPU_PRIORITY_FLAGS,
     DEFAULT_BOOSTER_APPS,
     DEFAULT_STOREFRONT_CLIENTS,
     GITHUB_REPO,
@@ -39,11 +36,6 @@ from .win32_api import (
     DiscordRPCClient,
     XboxControllerPoller,
     _get_win32_api,
-    _unquote_win_token,
-    _win32_find_pids_by_name,
-    _win32_is_pid_running,
-    _win32_snapshot_processes,
-    apply_process_cpu_tuning,
     apply_windows_backdrop,
     build_clean_game_env,
     choose_target_power_plan,
@@ -56,7 +48,6 @@ from .win32_api import (
     get_windows_game_mode,
     get_windows_memory_status,
     is_process_running_by_name,
-    launch_elevated_and_wait,
     list_windows_power_plans,
     open_path_in_os,
     purge_windows_standby_ram,
@@ -66,11 +57,11 @@ from .win32_api import (
     set_gpu_preference,
     set_startup_registry,
     set_windows_game_mode,
-    terminate_wrapper_pid_gracefully,
     trim_windows_working_set,
     validate_discord_client_id,
 )
 from .core import (
+    AsyncDataSaver,
     DEFAULT_WINDOW_H,
     DEFAULT_WINDOW_W,
     SoundEffectsManager,
@@ -101,7 +92,6 @@ from .core import (
     filter_and_sort_games,
     find_local_steam_cover,
     find_main_exe,
-    find_spawned_child_game,
     fmt_bytes,
     fmt_elapsed,
     fmt_last_played,
@@ -130,7 +120,6 @@ from .core import (
     resolve_theme_palette,
     restore_library_backup_zip,
     run_action_command,
-    save_data,
     scan_desktop_for_games,
     scan_folder_for_games,
     sgdb_fetch_and_save_game_art,
@@ -149,6 +138,7 @@ if HAS_PYSIDE6:
         BrandLogo,
         DraggableTopBar,
         EmptyHeroCircle,
+        VirtualizedListView,
         VirtualizedTileGrid,
         FullCoverTile,
         GameInspectorDrawer,
@@ -208,14 +198,16 @@ if HAS_PYSIDE6:
         evict_cached_icon_path,
         get_cover_dominant_hex,
         set_active_motion_preset,
+        shutdown_async_thumb_pool,
         style_transparent_scroll_area,
         svg_icon,
         svg_pixmap,
     )
     from .dialogs import DialogsMixin
+    from .session_tracker import SessionTrackerMixin
 
 
-    class MainWindow(DialogsMixin, QMainWindow):
+    class MainWindow(SessionTrackerMixin, DialogsMixin, QMainWindow):
         game_finished = Signal(str, str, int, bool)
         diag_info_ready = Signal(list, str)
         cover_ready = Signal(str, str)
@@ -234,6 +226,8 @@ if HAS_PYSIDE6:
         steam_import_done = Signal(list, dict, str)
         store_scan_done = Signal(list)
         save_backup_done = Signal(str, dict, bool)
+        cover_picker_results = Signal(list, str)
+        cover_thumb_ready = Signal(str, bytes)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -268,6 +262,8 @@ if HAS_PYSIDE6:
             self._last_selected_gid = None
             self._visible_order_ids = []
             self._focused_idx = -1
+            self._focused_gid = ""
+            self._data_saver = AsyncDataSaver(delay_sec=0.18)
             self._fetching_covers = set()
             self._title_widgets = {}
             self._tile_widgets = {}
@@ -278,6 +274,7 @@ if HAS_PYSIDE6:
             self._animating_reveal = False
             self._reveal_target_pos = None
             self._virtual_grid = None
+            self._virtual_list = None
             self._cur_tile_scale = float(self.data["settings"].get("tile_scale", 80))
             self._target_tile_scale = self._cur_tile_scale
             self._last_applied_tile_dim = compute_tile_dimensions(
@@ -605,19 +602,41 @@ if HAS_PYSIDE6:
                 self._clear_resize_cursor()
             return super().eventFilter(obj, event)
 
+        def _nav_row_step(self) -> int:
+            if self.current_view == "grid" and self._virtual_grid is not None:
+                return max(1, int(self._virtual_grid._last_layout.get("cols", 1)))
+            return 1
+
         def keyPressEvent(self, event):
             k = event.key()
             if not isinstance(QApplication.focusWidget(), QLineEdit) and self._visible_order_ids:
-                if k in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+                if k == Qt.Key.Key_Right:
                     self._move_selection_cursor(1)
                     event.accept()
                     return
-                if k in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+                if k == Qt.Key.Key_Left:
                     self._move_selection_cursor(-1)
                     event.accept()
                     return
-                if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and 0 <= self._focused_idx < len(self._visible_order_ids):
-                    self.launch_game(self._visible_order_ids[self._focused_idx])
+                if k == Qt.Key.Key_Down:
+                    self._move_selection_cursor(self._nav_row_step())
+                    event.accept()
+                    return
+                if k == Qt.Key.Key_Up:
+                    self._move_selection_cursor(-self._nav_row_step())
+                    event.accept()
+                    return
+                if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._focused_gid:
+                    self.launch_game(self._focused_gid)
+                    event.accept()
+                    return
+                if k == Qt.Key.Key_Escape and (self.selected_ids or self._focused_gid):
+                    if self.selected_ids:
+                        self.clear_selection()
+                    else:
+                        self._focused_gid = ""
+                        self._focused_idx = -1
+                        self._sync_tile_selection_ui()
                     event.accept()
                     return
             super().keyPressEvent(event)
@@ -625,11 +644,14 @@ if HAS_PYSIDE6:
         def _move_selection_cursor(self, step: int):
             if not self._visible_order_ids:
                 return
-            self._focused_idx = (self._focused_idx + step) % len(self._visible_order_ids)
+            if self._focused_idx < 0:
+                self._focused_idx = 0 if step >= 0 else (len(self._visible_order_ids) - 1)
+            else:
+                self._focused_idx = (self._focused_idx + step) % len(self._visible_order_ids)
             gid = self._visible_order_ids[self._focused_idx]
-            self.selected_ids = {gid}
+            self._focused_gid = gid
             self._last_selected_gid = gid
-            self.sfx.play("nav")
+            self.sfx.play_async("nav")
             self._sync_tile_selection_ui(scroll_to_gid=gid)
 
         def _poll_xbox_controller(self):
@@ -641,16 +663,20 @@ if HAS_PYSIDE6:
                 self._pad_timer.setInterval(target_ms)
             if not act:
                 return
-            if act in ("right", "down"):
+            if act == "right":
                 self._move_selection_cursor(1)
-            elif act in ("left", "up"):
+            elif act == "left":
                 self._move_selection_cursor(-1)
-            elif act == "launch" and 0 <= self._focused_idx < len(self._visible_order_ids):
-                self.launch_game(self._visible_order_ids[self._focused_idx])
-            elif act == "fav" and 0 <= self._focused_idx < len(self._visible_order_ids):
-                self.toggle_favorite(self._visible_order_ids[self._focused_idx])
-            elif act == "inspect" and 0 <= self._focused_idx < len(self._visible_order_ids):
-                self.open_game_inspector(self._visible_order_ids[self._focused_idx])
+            elif act == "down":
+                self._move_selection_cursor(self._nav_row_step())
+            elif act == "up":
+                self._move_selection_cursor(-self._nav_row_step())
+            elif act == "launch" and self._focused_gid:
+                self.launch_game(self._focused_gid)
+            elif act == "fav" and self._focused_gid:
+                self.toggle_favorite(self._focused_gid)
+            elif act == "inspect" and self._focused_gid:
+                self.open_game_inspector(self._focused_gid)
             elif act == "lb":
                 order = ("all", "favorites", "recent", "forgotten", "hidden")
                 idx = order.index(self.current_filter) if self.current_filter in order else 0
@@ -667,8 +693,12 @@ if HAS_PYSIDE6:
             elif act == "back":
                 if self._is_inspector_open():
                     self.inspector.close_drawer()
-                else:
+                elif self.selected_ids:
                     self.clear_selection()
+                elif self._focused_gid:
+                    self._focused_gid = ""
+                    self._focused_idx = -1
+                    self._sync_tile_selection_ui()
 
         # ---- Window State Persistence & Frameless Corners ----
 
@@ -686,14 +716,22 @@ if HAS_PYSIDE6:
             if x is not None and y is not None:
                 self.move(x, y)
 
-        def _save_window_state(self):
+        def _save_data_async(self, immediate: bool = False):
+            """Debounced background persistence (with optional synchronous flush for shutdown)."""
+            if immediate:
+                self._data_saver.schedule(self.data, self.reg_path)
+                self._data_saver.flush()
+            else:
+                self._data_saver.schedule(self.data, self.reg_path)
+
+        def _save_window_state(self, immediate: bool = False):
             is_max = self.isMaximized()
             win_cfg = self.data["settings"].setdefault("window", {})
             win_cfg["maximized"] = is_max
             if not is_max and self.isVisible():
                 g = self.geometry()
                 win_cfg["x"], win_cfg["y"], win_cfg["w"], win_cfg["h"] = g.x(), g.y(), g.width(), g.height()
-            save_data(self.data, self.reg_path)
+            self._save_data_async(immediate=immediate)
 
         def _update_shell_rounding(self):
             is_max = self.isMaximized()
@@ -731,7 +769,7 @@ if HAS_PYSIDE6:
             if et == QEvent.Type.WindowStateChange:
                 self._clear_resize_cursor()
                 self._update_shell_rounding()
-                if self._virtual_grid is not None:
+                if self._virtual_grid is not None or self._virtual_list is not None:
                     QTimer.singleShot(0, self._sync_virtual_grid_deferred)
                 self._sync_power_state()
             elif et == QEvent.Type.ActivationChange:
@@ -739,14 +777,16 @@ if HAS_PYSIDE6:
                 self._sync_power_state()
 
         def _sync_virtual_grid_deferred(self):
-            vg = getattr(self, "_virtual_grid", None)
-            if vg is None or self._quitting:
+            if self._quitting:
                 return
-            try:
-                if vg.isVisible():
-                    vg.sync_viewport()
-            except RuntimeError:
-                pass
+            for vw in (getattr(self, "_virtual_grid", None), getattr(self, "_virtual_list", None)):
+                if vw is None:
+                    continue
+                try:
+                    if vw.isVisible():
+                        vw.sync_viewport()
+                except RuntimeError:
+                    pass
 
         def _schedule_window_state_save(self):
             if (
@@ -782,6 +822,8 @@ if HAS_PYSIDE6:
                 self._sync_store_pill_rail(animate=False)
             if self._virtual_grid is not None:
                 self._virtual_grid.sync_viewport()
+            if self._virtual_list is not None:
+                self._virtual_list.sync_viewport()
             self._sync_topbar_responsive()
             self._schedule_window_state_save()
 
@@ -842,7 +884,9 @@ if HAS_PYSIDE6:
                 self.discord_rpc.clear_and_disconnect()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
-            self._save_window_state()
+            self._save_window_state(immediate=True)
+            self._data_saver.flush()
+            shutdown_async_thumb_pool()
             self._unregister_global_hotkey()
             if self._single_server:
                 self._single_server.close()
@@ -1036,7 +1080,7 @@ if HAS_PYSIDE6:
             self.data["settings"]["sound_muted"] = bool(muted)
             if hasattr(self, "act_tray_mute"):
                 self.act_tray_mute.setChecked(bool(muted))
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.status_lbl.setText("Sounds muted" if muted else "Sounds unmuted")
 
         def _on_tray_activated(self, reason):
@@ -1045,12 +1089,12 @@ if HAS_PYSIDE6:
 
         def _set_break_reminder(self, hours: int):
             self.data["settings"]["break_reminder_hours"] = int(hours)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.status_lbl.setText(f"Break reminder set to {f'every {hours}h' if hours else 'off'}")
 
         def _toggle_hide_on_play(self, checked: bool):
             self.data["settings"]["hide_on_play"] = bool(checked)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
 
         def _setup_single_instance_server(self):
             QLocalServer.removeServer(SINGLE_INSTANCE_KEY)
@@ -1314,7 +1358,7 @@ if HAS_PYSIDE6:
                         _accept_dropped_rec(rec)
 
             if added > 0:
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             msg = f"Dropped: added {added} game(s)"
             if skipped:
                 msg += f", skipped {skipped} duplicate(s)"
@@ -1833,7 +1877,7 @@ if HAS_PYSIDE6:
             self.data["settings"]["theme"] = key
             if persist:
                 self.sfx.play("click")
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             t = self._cur_theme()
             set_active_motion_preset(self.data["settings"].get("motion_preset", "balanced"))
 
@@ -1927,7 +1971,7 @@ if HAS_PYSIDE6:
 
         def _on_sort_changed(self, idx: int):
             self.data["settings"]["sort_index"] = int(idx)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             if idx == 5:
                 self.status_lbl.setText("Custom order active — drag any tile onto another to reorder")
             self.render_games()
@@ -1987,7 +2031,7 @@ if HAS_PYSIDE6:
             self.sfx.play("click")
             self.data["settings"]["tile_aspect"] = mode
             if persist:
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             self._update_view_buttons()
             self.render_games()
             self.notify(f"Tile layout: {TILE_ASPECT_LABELS[mode]}")
@@ -2017,7 +2061,7 @@ if HAS_PYSIDE6:
                 _SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)
 
         def _persist_tile_scale(self):
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
 
         def _ensure_inspector(self):
             if self.inspector is None and hasattr(self, "canvas"):
@@ -2163,7 +2207,7 @@ if HAS_PYSIDE6:
             self.render_games()
 
         def _sync_tile_selection_ui(self, scroll_to_gid: str = ""):
-            """Update selection borders in place with zero widget rebuilds in both Grid & List View."""
+            """Update selection & keyboard-focus rings in place with zero widget rebuilds in both Grid & List View."""
             self._update_batch_bar()
             if self.current_view == "grid" and self._virtual_grid is not None:
                 if scroll_to_gid and scroll_to_gid not in self._tile_widgets:
@@ -2175,11 +2219,20 @@ if HAS_PYSIDE6:
                         self._virtual_grid.sync_viewport()
                 for t_gid, tile in self._tile_widgets.items():
                     tile.set_selected(t_gid in self.selected_ids)
+                    tile.set_focused(t_gid == self._focused_gid)
                 if scroll_to_gid and scroll_to_gid in self._tile_widgets and hasattr(self.scroll, "ensureWidgetVisible"):
                     self.scroll.ensureWidgetVisible(self._tile_widgets[scroll_to_gid], 24, 24)
-            elif self.current_view == "list" and self._list_row_widgets:
+            elif self.current_view == "list" and self._virtual_list is not None:
+                if scroll_to_gid and scroll_to_gid not in self._list_row_widgets:
+                    yr = self._virtual_list.get_gid_y_range(scroll_to_gid)
+                    if yr is not None and hasattr(self, "scroll"):
+                        content_w = self.scroll.widget()
+                        top_off = self._virtual_list.mapTo(content_w, QPoint(0, 0)).y() if content_w is not None else 0
+                        self.scroll.verticalScrollBar().setValue(max(0, top_off + yr[0] - 24))
+                        self._virtual_list.sync_viewport()
                 for r_gid, row_w in self._list_row_widgets.items():
                     row_w.set_selected(r_gid in self.selected_ids)
+                    row_w.set_focused(r_gid == self._focused_gid)
                 if scroll_to_gid and scroll_to_gid in self._list_row_widgets and hasattr(self.scroll, "ensureWidgetVisible"):
                     self.scroll.ensureWidgetVisible(self._list_row_widgets[scroll_to_gid], 24, 24)
             else:
@@ -2242,7 +2295,7 @@ if HAS_PYSIDE6:
             make_fav = not all(g.get("favorite") for g in targets)
             for g in targets:
                 g["favorite"] = make_fav
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.refresh_ui(f"{'Starred' if make_fav else 'Unstarred'} {len(targets)} game(s)")
 
         def batch_toggle_admin(self):
@@ -2255,7 +2308,7 @@ if HAS_PYSIDE6:
             make_adm = not all(g.get("run_as_admin") for g in targets)
             for g in targets:
                 g["run_as_admin"] = make_adm
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.refresh_ui(f"Run as administrator {'enabled' if make_adm else 'disabled'} for {len(targets)} game(s)")
 
         def batch_remove(self):
@@ -2277,7 +2330,7 @@ if HAS_PYSIDE6:
             self.data["games"] = [g for g in self.data["games"] if g["id"] not in self.selected_ids]
             self.selected_ids.clear()
             self._update_batch_bar()
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.refresh_ui(f"Removed {removed} selected game(s)")
 
         def switch_variant_for_game(self, gid: str, variant_idx: int):
@@ -2287,7 +2340,7 @@ if HAS_PYSIDE6:
             if switch_game_variant(game, variant_idx):
                 self.sfx.play("click")
                 self._invalidate_missing_cache()
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.render_games()
                 self.notify(f"{game['name']}: switched to {game.get('variant_label', game.get('source', 'local'))}")
 
@@ -2295,7 +2348,7 @@ if HAS_PYSIDE6:
             created = unmerge_game_variants(self.data["games"], gid)
             if created:
                 self.sfx.play("click")
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.refresh_ui(f"Split {len(created)} merged version(s) back into separate tiles")
                 self.notify(f"Split into {len(created) + 1} separate tiles")
 
@@ -2401,7 +2454,7 @@ if HAS_PYSIDE6:
 
         def _on_tile_reordered(self, src_gid: str, dst_gid: str):
             if reorder_games_custom(self.data["games"], src_gid, dst_gid):
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.status_lbl.setText("Saved custom tile order")
                 self.render_games()
 
@@ -2410,7 +2463,7 @@ if HAS_PYSIDE6:
         def _flush_art_updates(self):
             if self._art_dirty_save:
                 self._art_dirty_save = False
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             dirty_gids = list(self._art_dirty_gids)
             self._art_dirty_gids.clear()
             if dirty_gids and self.current_view == "grid" and self._virtual_grid is not None:
@@ -2468,7 +2521,7 @@ if HAS_PYSIDE6:
                     self._submit_art_task(self._download_online_cover, dict(g), False)
 
             if local_updated:
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.render_games()
 
         def auto_fetch_cover_for_game(self, gid: str):
@@ -2560,7 +2613,7 @@ if HAS_PYSIDE6:
                     evict_cached_cover_path(saved_path)
                     evict_cached_icon_path(old_p)
                     evict_cached_icon_path(saved_path)
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     if not self.update_tile_in_place(gid):
                         self.refresh_ui(f"Downloaded {kind} for {g['name']}")
                     else:
@@ -2678,6 +2731,7 @@ if HAS_PYSIDE6:
             self._tile_widgets.clear()
             self._list_row_widgets.clear()
             self._virtual_grid = None
+            self._virtual_list = None
             all_games = self.data.get("games", [])
             self._update_sidebar_counts(all_games)
 
@@ -2704,8 +2758,12 @@ if HAS_PYSIDE6:
                 self.library_container.setUpdatesEnabled(True)
             if not self._visible_order_ids:
                 self._focused_idx = -1
-            elif self._focused_idx >= len(self._visible_order_ids):
-                self._focused_idx = len(self._visible_order_ids) - 1
+                self._focused_gid = ""
+            elif self._focused_gid and self._focused_gid in self._visible_order_ids:
+                self._focused_idx = self._visible_order_ids.index(self._focused_gid)
+            else:
+                self._focused_gid = ""
+                self._focused_idx = -1
             if saved_scroll_y > 0 and hasattr(self, "scroll"):
                 sb = self.scroll.verticalScrollBar()
                 sb.setValue(min(saved_scroll_y, sb.maximum()))
@@ -2808,6 +2866,7 @@ if HAS_PYSIDE6:
                     tile.tile_hovered.connect(self._on_tile_hovered)
                     tile.tile_reordered.connect(self._on_tile_reordered)
                     tile.inspect_requested.connect(self.open_game_inspector)
+                    tile.set_focused(gid_i == self._focused_gid)
                     tile.title_w.renamed.connect(lambda new_name, g_id=gid_i: self.rename_game(g_id, new_name))
                     tile.title_w.edit_finished.connect(self._on_inline_edit_finished)
                     return tile
@@ -2822,9 +2881,31 @@ if HAS_PYSIDE6:
 
                 vgrid.set_items(filtered, _make_tile, on_materialize=_on_mat, on_release=_on_rel)
             else:
-                for g in filtered:
-                    self.library_lay.addWidget(self._build_list_row(g, t, allow_reorder=is_custom_sort, missing_override=missing_map.get(g["id"])))
+                vlist = VirtualizedListView(
+                    scroll_area=self.scroll,
+                    row_h=76,
+                    v_spacing=10,
+                    overscan_rows=3,
+                )
+                self._virtual_list = vlist
+                self.library_lay.addWidget(vlist)
                 self.library_lay.addStretch()
+
+                def _make_row(g_item: dict) -> QFrame:
+                    return self._build_list_row(
+                        g_item, t, allow_reorder=is_custom_sort, missing_override=missing_map.get(g_item["id"])
+                    )
+
+                def _on_row_mat(g_id: str, row_w: GameListRow):
+                    self._list_row_widgets[g_id] = row_w
+                    if hasattr(row_w, "title_w"):
+                        self._title_widgets[g_id] = row_w.title_w
+
+                def _on_row_rel(g_id: str):
+                    self._list_row_widgets.pop(g_id, None)
+                    self._title_widgets.pop(g_id, None)
+
+                vlist.set_items(filtered, _make_row, on_materialize=_on_row_mat, on_release=_on_row_rel)
 
         def _render_empty_state(self, t):
             self.library_lay.addStretch()
@@ -2908,7 +2989,7 @@ if HAS_PYSIDE6:
             )
             row.setObjectName("GameRow")
             row.setFixedHeight(76)
-            self._list_row_widgets[gid] = row
+            row.set_focused(gid == self._focused_gid)
             row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             row.customContextMenuRequested.connect(
                 lambda pos, g_id=gid, w=row: self._show_card_menu(g_id, w.mapToGlobal(pos))
@@ -2934,7 +3015,7 @@ if HAS_PYSIDE6:
             title_w = InlineTitleWidget(g["name"], max_px=340, muted=missing, font_family=tile_font, accent=t["accent"])
             title_w.renamed.connect(lambda new_name, g_id=gid: self.rename_game(g_id, new_name))
             title_w.edit_finished.connect(self._on_inline_edit_finished)
-            self._title_widgets[gid] = title_w
+            row.title_w = title_w
             info.addWidget(title_w)
 
             sub = QHBoxLayout()
@@ -3136,6 +3217,10 @@ if HAS_PYSIDE6:
 
             art_menu.addSeparator()
 
+            a_pick_cov = QAction("Pick cover visually...", self)
+            a_pick_cov.triggered.connect(lambda: self.show_cover_picker_dialog(gid))
+            art_menu.addAction(a_pick_cov)
+
             a_cov = QAction("Change cover...", self)
             a_cov.triggered.connect(lambda: self.change_local_artwork(gid, "cover"))
             art_menu.addAction(a_cov)
@@ -3169,7 +3254,7 @@ if HAS_PYSIDE6:
             for g in self.data["games"]:
                 if g["id"] == gid and g.get("source") != "steam":
                     g["run_as_admin"] = bool(enable)
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     self.refresh_ui(f"Run as administrator {'enabled' if enable else 'disabled'} for {g['name']}")
                     return
 
@@ -3200,7 +3285,7 @@ if HAS_PYSIDE6:
             self._run_pre_launch_actions(game)
 
             record_play_session(self.data, gid, elapsed_sec=0, count_session=True)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
 
             gname = game["name"]
             watch_exe = plan.get("watch_exe", "")
@@ -3261,7 +3346,7 @@ if HAS_PYSIDE6:
                         exe_name = os.path.basename(detected_st_exe)
                         game["exe_path"] = os.path.normpath(detected_st_exe)
                         self.running_sessions[gid]["exe_name"] = exe_name
-                        save_data(self.data, self.reg_path)
+                        self._save_data_async()
                 if hide_on_play and exe_name and self.tray:
                     self.minimize_to_tray()
                 watch_cands = list(plan.get("watch_candidates") or ())
@@ -3321,51 +3406,6 @@ if HAS_PYSIDE6:
                 daemon=True,
             ).start()
 
-        def _is_session_rescued(self, gid: str) -> bool:
-            sess = self.running_sessions.get(gid)
-            return bool(sess and sess.get("rescued"))
-
-        def _is_session_stopped(self, gid: str) -> bool:
-            if self._quitting or gid not in self.running_sessions:
-                return True
-            return bool(self.running_sessions[gid].get("rescued"))
-
-        def _wait_for_watch_exe(self, gid: str, watch_exe: str, cpu_priority: str, cpu_affinity: str, wrapper_proc=None) -> tuple:
-            """Monitor a Watch-Process Override executable spawned by a wrapper/updater launcher."""
-            detected = False
-            for _ in range(90):
-                if self._is_session_stopped(gid):
-                    return True, 0
-                if is_process_running_by_name(watch_exe):
-                    detected = True
-                    break
-                if wrapper_proc is not None and wrapper_proc.poll() is not None:
-                    for _w in range(15):
-                        if self._is_session_stopped(gid):
-                            return True, 0
-                        if is_process_running_by_name(watch_exe):
-                            detected = True
-                            break
-                        time.sleep(1)
-                    break
-                time.sleep(1)
-            if not detected:
-                return False, 0
-
-            pids = _win32_find_pids_by_name(watch_exe) if sys.platform == "win32" else []
-            sess = self.running_sessions.get(gid)
-            if sess is not None and pids:
-                sess["pid"] = pids[0]
-            if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
-                for p_id in pids:
-                    apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-            t0 = time.time()
-            while is_process_running_by_name(watch_exe):
-                if self._is_session_stopped(gid):
-                    break
-                time.sleep(0.35)
-            return True, max(0, int(time.time() - t0))
-
         def _stop_tracking_active_game(self):
             if not self.running_sessions:
                 return
@@ -3384,281 +3424,6 @@ if HAS_PYSIDE6:
             self._on_game_finished(gid, gname, elapsed, rescued=False)
             self.notify(f"Stopped tracking {gname}", "#9ea0b8")
 
-        def _monitor_wrapper_and_auto_child(
-            self,
-            gid: str,
-            wrapper_pid: int,
-            wrapper_exe: str,
-            install_dir: str,
-            baseline_pids: set,
-            cpu_priority: str,
-            cpu_affinity: str,
-            close_wrapper_on_exit: bool,
-            wrapper_proc=None,
-        ) -> tuple:
-            """Monitor a launched local .exe and automatically switch tracking to any real child game
-            it spawns (e.g. HoYoverse / Minecraft / custom launchers). Clears PLAYING the moment the
-            real game closes even if the launcher window stays open in the background.
-            Returns (detected_child: bool, elapsed_sec: int).
-            """
-            eff_dir = install_dir or (os.path.dirname(wrapper_exe) if wrapper_exe else "")
-            wrapper_name = os.path.basename(wrapper_exe)
-            pending_pid = 0
-            pending_hits = 0
-            mon_start = time.monotonic()
-            last_scan_ts = 0.0
-
-            def _wrapper_alive() -> bool:
-                if wrapper_proc is not None:
-                    if wrapper_proc.poll() is None:
-                        return True
-                    return False
-                if wrapper_pid > 0 and _win32_is_pid_running(wrapper_pid):
-                    return True
-                return False
-
-            def _wait_child_exit(cpid: int, cname: str) -> int:
-                t0 = time.time()
-                while _win32_is_pid_running(cpid) or is_process_running_by_name(cname):
-                    if self._is_session_stopped(gid):
-                        break
-                    time.sleep(0.35)
-                return max(0, int(time.time() - t0))
-
-            while True:
-                if self._is_session_stopped(gid):
-                    return False, 0
-
-                if not _wrapper_alive():
-                    # If the process already ran for >= 12s, it was the real game (not a short bootstrapper) -> exit instantly!
-                    if (time.monotonic() - mon_start) >= 12.0:
-                        return False, 0
-                    # Short-lived bootstrapper: quick 1.4s child-handoff check (4 x 0.35s)
-                    for _ in range(4):
-                        if self._is_session_stopped(gid):
-                            return False, 0
-                        time.sleep(0.35)
-                        procs = _win32_snapshot_processes(resolve_paths_exclude=baseline_pids)
-                        cand2 = find_spawned_child_game(wrapper_pid, wrapper_exe, eff_dir, baseline_pids, procs)
-                        if cand2 is not None:
-                            cpid = int(cand2["pid"])
-                            cname = os.path.basename(cand2["name"])
-                            sess = self.running_sessions.get(gid)
-                            if sess is not None:
-                                sess["pid"] = cpid
-                                sess["watch_exe"] = cname
-                            if cpu_priority != "normal" or cpu_affinity:
-                                apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-                            return True, _wait_child_exit(cpid, cname)
-                    return False, 0
-
-                now_m = time.monotonic()
-                # Scan for spawned child games at 1 Hz (fast response to wrappers, zero wasted overhead)
-                if (now_m - last_scan_ts) >= 1.0:
-                    last_scan_ts = now_m
-                    procs = _win32_snapshot_processes(resolve_paths_exclude=baseline_pids)
-                    cand = find_spawned_child_game(wrapper_pid, wrapper_exe, eff_dir, baseline_pids, procs)
-                    if cand is not None:
-                        cpid = int(cand["pid"])
-                        if cpid == pending_pid:
-                            pending_hits += 1
-                        else:
-                            pending_pid = cpid
-                            pending_hits = 1
-
-                        if pending_hits >= 2:
-                            cname = os.path.basename(cand["name"])
-                            sess = self.running_sessions.get(gid)
-                            if sess is not None:
-                                sess["pid"] = cpid
-                                sess["watch_exe"] = cname
-                            if cpu_priority != "normal" or cpu_affinity:
-                                apply_process_cpu_tuning(pid=cpid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-                            elapsed_child = _wait_child_exit(cpid, cname)
-                            if close_wrapper_on_exit and not self._is_session_stopped(gid):
-                                terminate_wrapper_pid_gracefully(wrapper_pid, wrapper_name)
-                            return True, elapsed_child
-                    else:
-                        pending_pid = 0
-                        pending_hits = 0
-
-                time.sleep(0.35)
-
-        def _run_local_game(
-            self,
-            gid: str,
-            gname: str,
-            exe_path: str,
-            args_str: str,
-            run_as_admin: bool,
-            cpu_priority: str = "above_normal",
-            cpu_affinity: str = "",
-            watch_exe: str = "",
-            install_dir: str = "",
-            close_wrapper_on_exit: bool = False,
-        ):
-            start = time.time()
-            use_watch = bool(watch_exe and watch_exe.lower() != os.path.basename(exe_path).lower())
-            launched_pid = [0]
-
-            def _record_pid(pid_val: int):
-                if pid_val > 0:
-                    launched_pid[0] = int(pid_val)
-                sess_ref = self.running_sessions.get(gid)
-                if sess_ref is not None and pid_val > 0:
-                    sess_ref["pid"] = int(pid_val)
-                    sess_ref["process_seen"] = True
-
-            baseline_pids = (
-                {int(r["pid"]) for r in _win32_snapshot_processes()}
-                if (sys.platform == "win32" and not use_watch)
-                else set()
-            )
-
-            try:
-                if run_as_admin and sys.platform == "win32":
-                    ok = launch_elevated_and_wait(
-                        exe_path,
-                        args_str,
-                        cpu_priority=cpu_priority,
-                        cpu_affinity=cpu_affinity,
-                        on_pid=_record_pid,
-                        wait=False,
-                    )
-                    if not ok:
-                        if gid in self.running_sessions:
-                            self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
-                        return
-                    if use_watch and not self._is_session_stopped(gid):
-                        found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity)
-                        if found:
-                            if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):
-                                terminate_wrapper_pid_gracefully(launched_pid[0], exe_path)
-                            if gid in self.running_sessions:
-                                self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
-                            return
-                        wrapper_name = os.path.basename(exe_path)
-                        while wrapper_name and is_process_running_by_name(wrapper_name):
-                            if self._is_session_stopped(gid):
-                                break
-                            time.sleep(0.35)
-                    else:
-                        found_c, c_el = self._monitor_wrapper_and_auto_child(
-                            gid, launched_pid[0], exe_path, install_dir, baseline_pids,
-                            cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=None,
-                        )
-                        if found_c:
-                            if gid in self.running_sessions:
-                                self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
-                            return
-                else:
-                    try:
-                        extra = [_unquote_win_token(tok) for tok in shlex.split(args_str, posix=False)] if args_str else []
-                    except ValueError:
-                        extra = args_str.split()
-                    prio_flag = CPU_PRIORITY_FLAGS.get(cpu_priority, ABOVE_NORMAL_PRIORITY_CLASS)
-                    norm_exe = os.path.normpath(exe_path)
-                    with clean_win32_dll_search_dir():
-                        proc = subprocess.Popen(
-                            [norm_exe] + extra,
-                            cwd=os.path.dirname(norm_exe) or None,
-                            env=build_clean_game_env(),
-                            creationflags=prio_flag if sys.platform == "win32" else 0,
-                        )
-                    _record_pid(proc.pid)
-                    if sys.platform == "win32" and (cpu_affinity or cpu_priority != "above_normal"):
-                        apply_process_cpu_tuning(
-                            pid=proc.pid,
-                            priority_key=cpu_priority,
-                            affinity_spec=cpu_affinity,
-                            process_handle=getattr(proc, "_handle", None),
-                        )
-                    if use_watch:
-                        found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc)
-                        if found:
-                            if close_wrapper_on_exit and not self._is_session_stopped(gid):
-                                terminate_wrapper_pid_gracefully(proc.pid, norm_exe)
-                            if gid in self.running_sessions:
-                                self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
-                            return
-                        while proc.poll() is None and not self._is_session_stopped(gid):
-                            time.sleep(0.35)
-                    elif sys.platform == "win32":
-                        found_c, c_el = self._monitor_wrapper_and_auto_child(
-                            gid, proc.pid, norm_exe, install_dir, baseline_pids,
-                            cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=proc,
-                        )
-                        if found_c:
-                            if gid in self.running_sessions:
-                                self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
-                            return
-                    else:
-                        while proc.poll() is None and not self._is_session_stopped(gid):
-                            time.sleep(0.35)
-            except Exception:
-                if gid in self.running_sessions:
-                    self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
-                return
-            if gid in self.running_sessions:
-                self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
-
-        def _watch_steam_game(
-            self,
-            gid: str,
-            gname: str,
-            exe_name: str,
-            cpu_priority: str = "above_normal",
-            cpu_affinity: str = "",
-            watch_candidates: list = None,
-        ):
-            cands = []
-            for raw_c in ([exe_name] + list(watch_candidates or ())):
-                c_name = (raw_c or "").strip()
-                if c_name and c_name.lower() not in {x.lower() for x in cands}:
-                    cands.append(c_name)
-            if not cands:
-                for _ in range(6):
-                    if self._is_session_stopped(gid):
-                        break
-                    time.sleep(0.5)
-                if not self._quitting and gid in self.running_sessions:
-                    self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
-                return
-            active_exe = ""
-            for _ in range(120):
-                if self._is_session_stopped(gid):
-                    if not self._quitting and gid in self.running_sessions:
-                        self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
-                    return
-                for cand in cands:
-                    if is_process_running_by_name(cand):
-                        active_exe = cand
-                        break
-                if active_exe:
-                    break
-                time.sleep(1)
-            if not active_exe:
-                if gid in self.running_sessions:
-                    self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
-                return
-            pids = _win32_find_pids_by_name(active_exe) if sys.platform == "win32" else []
-            sess = self.running_sessions.get(gid)
-            if sess is not None:
-                sess["process_seen"] = True
-                sess["watch_exe"] = active_exe
-                if pids:
-                    sess["pid"] = pids[0]
-            if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
-                for pid in pids:
-                    apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-            t0 = time.time()
-            while is_process_running_by_name(active_exe):
-                if self._is_session_stopped(gid):
-                    break
-                time.sleep(0.35)
-            if gid in self.running_sessions:
-                self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
-
         def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, rescued: bool = False):
             if gid not in self.running_sessions:
                 return
@@ -3666,7 +3431,7 @@ if HAS_PYSIDE6:
             was_rescued = bool(rescued or (sess and sess.get("rescued") and not sess.get("manual_stop")))
             if elapsed_sec > 0:
                 record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False, log_session=True)
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
             fin_g = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
             if fin_g and fin_g.get("auto_backup_saves") and (fin_g.get("save_dir") or "").strip():
@@ -3983,7 +3748,7 @@ if HAS_PYSIDE6:
                 dismissed.remove(dkey)
             if self.data["settings"].get("force_high_gpu", True):
                 self._apply_high_gpu_for_game(rec)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             if is_val_redirected:
                 msg = "Added VALORANT (configured to launch via Riot Client)"
             elif rec.get("riot_product") == "valorant":
@@ -4008,7 +3773,7 @@ if HAS_PYSIDE6:
             if found:
                 game["icon_path"] = found
                 _TILE_ICON_CACHE.clear()
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 self.render_games()
                 self.notify(f"Auto-detected icon for {game['name']}: {os.path.basename(found)}", "#22c55e")
             else:
@@ -4051,7 +3816,7 @@ if HAS_PYSIDE6:
                         self._apply_high_gpu_for_game(rec)
                     added_names.append(rec["name"])
             if added_names:
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
                 preview = ", ".join(added_names[:3]) + ("..." if len(added_names) > 3 else "")
                 msg = f"Desktop auto-detect added {len(added_names)} game(s): {preview}"
                 self.refresh_ui(msg)
@@ -4130,7 +3895,7 @@ if HAS_PYSIDE6:
                     skipped += 1
             synced_pt = apply_steam_playtime_map(self.data.get("games", []), playtimes)
             if added > 0 or synced_pt > 0:
-                save_data(self.data, self.reg_path)
+                self._save_data_async()
             msg = f"Imported {added} Steam game(s)"
             if synced_pt:
                 msg += f" • synced playtime for {synced_pt}"
@@ -4159,6 +3924,8 @@ if HAS_PYSIDE6:
             if res.get("ok"):
                 msg = f"Backed up {gname} saves ({res.get('files', 0)} files, {fmt_bytes(res.get('bytes', 0))})"
                 self.notify(msg, "#22c55e")
+                if self._is_inspector_open():
+                    self.inspector.refresh_content()
             elif not auto:
                 self.notify(f"Save backup failed for {gname}: {res.get('error', 'unknown error')}", "#ea580c")
 
@@ -4212,7 +3979,7 @@ if HAS_PYSIDE6:
             if tw is not None:
                 tw._initials = "".join(word[0] for word in new_name.split()[:2]).upper() or "G"
                 tw.update()
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             if self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector.refresh_content()
             self.set_status(f"Renamed to {new_name}")
@@ -4221,7 +3988,7 @@ if HAS_PYSIDE6:
             for g in self.data["games"]:
                 if g["id"] == gid:
                     g["hidden"] = not g.get("hidden", False)
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     self.refresh_ui(f"{'Hidden' if g['hidden'] else 'Unhidden'} {g['name']}")
                     return
 
@@ -4240,7 +4007,7 @@ if HAS_PYSIDE6:
                     if self.data["settings"].get("force_high_gpu", True):
                         self._apply_high_gpu_for_game(g)
                     _TILE_ICON_CACHE.clear()
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     self.refresh_ui(f"Relocated {g['name']}")
                     return
 
@@ -4285,7 +4052,7 @@ if HAS_PYSIDE6:
                     evict_cached_cover_path(saved_art)
                     evict_cached_icon_path(old_p)
                     evict_cached_icon_path(saved_art)
-                    save_data(self.data, self.reg_path)
+                    self._save_data_async()
                     if not self.update_tile_in_place(gid):
                         self.refresh_ui(f"Updated {kind} for {g['name']}")
                     else:
@@ -4299,7 +4066,7 @@ if HAS_PYSIDE6:
                 if g["id"] == gid:
                     g["favorite"] = not g.get("favorite", False)
                     break
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             if not self.update_tile_in_place(gid):
                 self.render_games()
 
@@ -4317,7 +4084,7 @@ if HAS_PYSIDE6:
                     dismissed.append(dkey)
             self.data["games"] = [g for g in self.data["games"] if g["id"] != gid]
             self.selected_ids.discard(gid)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.refresh_ui("Removed game from library")
 
         def toggle_startup(self, enable: bool):
@@ -4326,7 +4093,7 @@ if HAS_PYSIDE6:
             ok = set_startup_registry(enable, start_in_tray=in_tray)
             self.data["settings"]["start_with_windows"] = enable if ok else False
             self.sw_startup.setChecked(self.data["settings"]["start_with_windows"])
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.status_lbl.setText("Start with Windows updated")
 
         def toggle_start_in_tray(self, enable: bool):
@@ -4334,13 +4101,13 @@ if HAS_PYSIDE6:
             self.data["settings"]["start_in_tray"] = bool(enable)
             if self.data["settings"].get("start_with_windows"):
                 set_startup_registry(True, start_in_tray=bool(enable))
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.status_lbl.setText(f"Start in tray {'enabled' if enable else 'disabled'}")
 
         def toggle_gpu(self, enable: bool):
             self.sfx.play("click")
             self.data["settings"]["force_high_gpu"] = bool(enable)
-            save_data(self.data, self.reg_path)
+            self._save_data_async()
             self.status_lbl.setText(f"Auto High-Performance GPU {'enabled' if enable else 'disabled'}")
 
         # ---- Settings Dialog (Glass Blur, UI Font, Accent, Custom Theme, Tile Font, Sound) ----
@@ -4404,9 +4171,15 @@ def run_gui_smoke_test() -> int:
             win.toggle_favorite(g1["id"])
             app.processEvents()
             assert g1["favorite"] is True and win.nav_fav.cnt_lbl.text() == "1"
+            win._move_selection_cursor(1)
+            app.processEvents()
+            assert win._focused_gid == g1["id"] and not win.selected_ids and not win.batch_bar.isVisible()
             win.set_view("list")
             app.processEvents()
-            assert len(win._list_row_widgets) == 3
+            assert win._virtual_list is not None and len(win._list_row_widgets) == 3
+            win._move_selection_cursor(1)
+            app.processEvents()
+            assert win._focused_gid == g2["id"] and not win.batch_bar.isVisible()
             win.selected_ids = {g1["id"], g2["id"]}
             win._sync_tile_selection_ui()
             assert win.batch_bar.isVisible()
@@ -4427,7 +4200,9 @@ def run_gui_smoke_test() -> int:
             win.open_game_inspector(g1["id"])
             app.processEvents()
             assert win._is_inspector_open() and win.inspector._gid == g1["id"]
+            assert "No save backups yet" in win.inspector._save_meta_lbl.text()
             win.inspector.close_drawer()
+            win._data_saver.flush()
             win.notify("Offscreen GUI smoke test OK")
             dlg = win._dark_dialog("Smoke Dialog", 420)
             dlg.close()

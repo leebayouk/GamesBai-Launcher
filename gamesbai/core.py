@@ -1,9 +1,6 @@
-"""Core pure-Python logic: atomic JSON storage, library scanning, Steam/Riot/Desktop engines, updater, and audio."""
+"""Core pure-Python logic and clean facade re-exporting storage, artwork, updater, and importer modules."""
 import csv
-import ctypes
 import datetime
-import hashlib
-import html
 import io
 import json
 import math
@@ -15,41 +12,24 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 import uuid
 import wave
-import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 from .constants import (
-    APP_NAME,
-    APP_REG_PATH,
-    APP_VERSION,
-    BACKDROP_MODES,
     CORE_PROTECTED_PROCESSES,
     COVERS_DIR,
     CPU_PRIORITY_FLAGS,
     DATA_DIR,
-    DB_FILE,
-    DEFAULT_BOOSTER_APPS,
-    DEFAULT_STOREFRONT_CLIENTS,
     FORGOTTEN_SECONDS,
     FRAME_INTERVAL_MS,
     GAME_ENGINE_MARKERS,
     GAME_PATH_HINTS,
-    GITHUB_REPO,
     HEROES_DIR,
     ICONS_DIR,
     IGNORE_EXE_KEYWORDS,
-    LEGACY_APP_REG_PATH,
-    LEGACY_DATA_DIR,
-    MAX_IMAGE_DOWNLOAD_MB,
     NON_GAME_DESKTOP_EXES,
     NON_GAME_DESKTOP_NAMES,
     PROTECTED_PROCESSES,
@@ -62,10 +42,8 @@ from .constants import (
     STEAM_APPID_WATCH_ALIASES,
     SYSTEM_ICON_DLLS,
     THEMES,
-    ANIMATED_COVER_MODES,
-    MOTION_PRESETS,
+    THUMB_CACHE_DIR,
     TILE_ASPECT_BASE_DIMS,
-    TILE_ASPECT_MODES,
     VALORANT_LAUNCH_ARGS,
     VALORANT_WATCH_EXE,
     winreg,
@@ -74,6 +52,7 @@ from .constants import (
 from .win32_api import (
     _unquote_win_token,
     _win32_iter_process_names,
+    _win32_snapshot_processes,
     build_clean_game_env,
     clean_win32_dll_search_dir,
     get_steam_path,
@@ -82,8 +61,72 @@ from .win32_api import (
     is_wrapper_helper_exe,
     norm_path_key,
     normalize_watch_exe,
-    open_path_in_os,
     resolve_windows_lnk_batch,
+)
+from .storage import (  # noqa: F401
+    AsyncDataSaver,
+    _is_safe_game_install_dir,
+    backup_game_save_folder,
+    default_data,
+    export_library_backup_zip,
+    get_game_save_backup_summary,
+    get_storage_file_path,
+    list_game_save_backups,
+    load_data,
+    normalize_data_schema,
+    restore_game_save_backup,
+    restore_library_backup_zip,
+    save_data,
+)
+from .artwork import (  # noqa: F401
+    compute_center_crop_rect,
+    compute_movie_scaled_size,
+    detect_image_extension,
+    download_image_bytes,
+    evict_disk_thumb_cache,
+    extract_best_ico_frame,
+    extract_dominant_hex_from_rgb_samples,
+    find_local_steam_cover,
+    is_animated_image_file,
+    prune_thumb_cache,
+    search_cover_candidates,
+    search_online_steam_appid,
+    sgdb_api_get,
+    sgdb_fetch_best_urls,
+    sgdb_find_game_id,
+    thumb_cache_path,
+    validate_image_url,
+)
+from .updater import (  # noqa: F401
+    SILENT_UPDATE_INSTALLER_FLAGS,
+    build_silent_update_installer_cmd,
+    check_github_latest_release,
+    check_github_latest_release_web,
+    compute_file_sha256,
+    download_update_installer,
+    fetch_expected_sha256,
+    format_release_notes_html,
+    is_newer_version,
+    launch_silent_update_installer,
+    parse_semver,
+    parse_sha256sums_text,
+)
+from .importers import (  # noqa: F401
+    apply_steam_playtime_map,
+    parse_epic_item_manifest,
+    parse_epic_v2_installations_jsonl,
+    parse_steam_localconfig_playtime,
+    parse_xbox_game_manifest,
+    parse_xbox_gaming_root,
+    read_steam_local_playtimes,
+    scan_all_storefront_games,
+    scan_battlenet_games,
+    scan_ea_games,
+    scan_epic_games,
+    scan_gog_games,
+    scan_riot_games,
+    scan_ubisoft_games,
+    scan_xbox_games,
 )
 
 def ensure_data_dirs():
@@ -93,6 +136,7 @@ def ensure_data_dirs():
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
     SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
     SAVE_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def resource_path(relative_name: str) -> Path:
@@ -573,6 +617,7 @@ class SoundEffectsManager:
         except Exception:
             pass
 
+
 def steam_header_url(appid) -> str:
     sid = str(appid).strip() if appid is not None else ""
     if not sid:
@@ -591,73 +636,6 @@ def pretty_name_from_exe(exe_path: str) -> str:
     stem = Path(exe_path).stem
     cleaned = re.sub(r"[_\-]+", " ", stem).strip()
     return cleaned.title() if cleaned else "Untitled Game"
-
-
-def default_data() -> dict:
-    return {
-        "games": [],
-        "play_history": {},
-        "session_log": [],
-        "settings": {
-            "theme": "purple",
-            "accent_override": "",
-            "custom_theme": {
-                "bg": "#0e0a14",
-                "card": "#191324",
-                "accent": "#ec4899",
-                "btn": "#f472b6",
-                "glow": "#db2777",
-            },
-            "glass_blur": 0,           # 0..100 glass translucency/highlight intensity
-            "win11_backdrop": "off",     # "off", "mica", "acrylic", "mica_alt" (off = lowest GPU/RAM)
-            "win11_backdrop_user_set": False,
-            "adaptive_glow": True,
-            "motion_preset": "balanced",
-            "show_startup_splash": True,
-            "controller_nav": False,     # Opt-in XInput polling (0 background wakeups when off)
-            "tile_scale": 80,            # 80..125 live tile density percentage (80 = crisp 4-col default)
-            "tile_aspect": "portrait",   # "portrait" (2:3 box art), "landscape", "square"
-            "animated_covers_mode": "always",  # "always" (visible tiles), "hover", "off"
-            "ui_font": "Segoe UI",
-            "tile_font": "Default",
-            "sound_muted": False,
-            "sfx_volume": 85,            # 0..100 master SFX volume
-            "auto_check_updates": True,
-            "skipped_update_version": "",
-            "app_booster_enabled": False,
-            "booster_relaunch": True,
-            "booster_apps": list(DEFAULT_BOOSTER_APPS),
-            "auto_close_storefronts": False,
-            "auto_close_game_launchers": False,
-            "storefront_clients": list(DEFAULT_STOREFRONT_CLIENTS),
-            "rescue_hotkey_enabled": True,   # Ctrl+Alt+Backspace kills frozen tracked games
-            "pre_launch_ram_cleaner": False, # Opt-in Windows Standby RAM flush before launching a game
-            "discord_rpc_enabled": False,    # Opt-in local Discord Rich Presence IPC broadcast
-            "discord_client_id": "",         # Discord Application ID (17-20 digits) for Rich Presence
-            "global_pre_launch_cmd": "",
-            "global_post_exit_cmd": "",
-            "start_with_windows": False,
-            "start_in_tray": False,
-            "force_high_gpu": True,
-            "power_plan_mode": "high",       # "off", "high", "ultimate"
-            "auto_game_mode": True,
-            "steamgriddb_api_key": "",
-            "sgdb_auto_art": True,
-            "hide_on_play": True,
-            "break_reminder_hours": 2,
-            "sort_index": 0,
-            "auto_scan_desktop": True,
-            "dismissed_desktop_keys": [],
-            "game_folders": [],
-            "window": {
-                "x": None,
-                "y": None,
-                "w": 1300,
-                "h": 836,
-                "maximized": False,
-            },
-        },
-    }
 
 
 def resolve_theme_palette(settings: dict) -> dict:
@@ -737,197 +715,6 @@ def make_game_record(
         "sessions": 0,
         "last_played": None,
     }
-
-
-def normalize_data_schema(raw: dict) -> dict:
-    data = default_data()
-    if isinstance(raw, dict):
-        data["games"] = list(raw.get("games", []))
-        if isinstance(raw.get("play_history"), dict):
-            data["play_history"] = dict(raw["play_history"])
-        if isinstance(raw.get("session_log"), list):
-            data["session_log"] = [x for x in raw["session_log"] if isinstance(x, dict)][-500:]
-        raw_settings = raw.get("settings", {})
-        if isinstance(raw_settings, dict):
-            win_cfg = raw_settings.get("window")
-            ct_cfg = raw_settings.get("custom_theme")
-            data["settings"].update(raw_settings)
-            if isinstance(win_cfg, dict):
-                wdef = default_data()["settings"]["window"]
-                wdef.update(win_cfg)
-                data["settings"]["window"] = wdef
-            if isinstance(ct_cfg, dict):
-                cdef = default_data()["settings"]["custom_theme"]
-                cdef.update(ct_cfg)
-                data["settings"]["custom_theme"] = cdef
-        if isinstance(raw.get("game_folders"), list) and not data["settings"].get("game_folders"):
-            data["settings"]["game_folders"] = list(raw["game_folders"])
-
-    # Guarantee Windows 11 glass backdrop defaults to "off" on 1st install & legacy migrations
-    # until the user explicitly selects a backdrop mode in Settings.
-    if (
-        not data["settings"].get("win11_backdrop_user_set", False)
-        or data["settings"].get("win11_backdrop", "off") not in BACKDROP_MODES
-    ):
-        data["settings"]["win11_backdrop"] = "off"
-    if data["settings"].get("tile_aspect", "portrait") not in TILE_ASPECT_MODES:
-        data["settings"]["tile_aspect"] = "portrait"
-    if data["settings"].get("animated_covers_mode", "always") not in ANIMATED_COVER_MODES:
-        data["settings"]["animated_covers_mode"] = "always"
-    if data["settings"].get("motion_preset", "balanced") not in MOTION_PRESETS:
-        data["settings"]["motion_preset"] = "balanced"
-    if not isinstance(data["settings"].get("storefront_clients"), list):
-        data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
-    if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
-        data["settings"]["dismissed_desktop_keys"] = []
-
-    for idx, g in enumerate(data["games"]):
-        g.setdefault("hidden", False)
-        g.setdefault("icon_path", "")
-        g.setdefault("cover_path", "")
-        g.setdefault("hero_path", "")
-        g.setdefault("sgdb_id", None)
-        g.setdefault("install_dir", "")
-        g.setdefault("launch_args", "")
-        g.setdefault("launch_uri", "")
-        g.setdefault("riot_product", "")
-        g.setdefault("watch_exe", "")
-        g.setdefault("close_wrapper_on_exit", False)
-        g.setdefault("save_dir", "")
-        g.setdefault("auto_backup_saves", False)
-        g.setdefault("pre_launch_cmd", "")
-        g.setdefault("post_exit_cmd", "")
-        g.setdefault("run_as_admin", False)
-        if g.get("cpu_priority", "above_normal") not in CPU_PRIORITY_FLAGS:
-            g["cpu_priority"] = "above_normal"
-        g.setdefault("cpu_affinity", "")
-        g.setdefault("variant_label", "")
-        if not isinstance(g.get("variants"), list):
-            g["variants"] = []
-        g.setdefault("custom_color", "")
-        g.setdefault("custom_order", idx)
-        g.setdefault("install_size_bytes", 0)
-        g.setdefault("playtime_sec", 0)
-        g.setdefault("sessions", 0)
-        g.setdefault("last_played", None)
-        g.setdefault("favorite", False)
-        if g.get("source") == "steam":
-            g["run_as_admin"] = False
-        if not g.get("artwork_url") and g.get("steam_appid"):
-            g["artwork_url"] = steam_header_url(g["steam_appid"])
-    return data
-
-
-_DATA_LOCK = threading.RLock()
-
-
-def get_storage_file_path(reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> Path:
-    """Resolve the atomic local JSON storage path (isolates custom test reg_path keys cleanly)."""
-    if fallback_file is not None:
-        return Path(fallback_file)
-    if not reg_path or reg_path == APP_REG_PATH:
-        return DB_FILE
-    safe_key = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(reg_path)).strip("_") or "custom"
-    return Path(tempfile.gettempdir()) / f"{APP_NAME}_Store" / f"{safe_key}.json"
-
-
-def _read_json_with_backup(target: Path):
-    """Read JSON from `target`, falling back to `target.with_suffix('.bak')` if the primary file is corrupt."""
-    for candidate in (target, target.with_suffix(".bak")):
-        if candidate and candidate.is_file():
-            try:
-                parsed = json.loads(candidate.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    return parsed, (candidate != target)
-            except Exception:
-                continue
-    return None, False
-
-
-def _read_registry_json(reg_path: str):
-    if winreg is None or not reg_path:
-        return None
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ) as key:
-            raw, _ = winreg.QueryValueEx(key, "AppDataJson")
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
-
-
-def load_data(reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> dict:
-    with _DATA_LOCK:
-        return _load_data_unlocked(reg_path=reg_path, fallback_file=fallback_file)
-
-
-def _load_data_unlocked(reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> dict:
-    target = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
-    loaded, recovered_from_bak = _read_json_with_backup(target)
-    migrated = recovered_from_bak
-
-    # One-time seamless migration from Windows Registry (GamesBaiLauncher -> legacy MyGameLauncher) or legacy JSON
-    if loaded is None and fallback_file is None:
-        reg_candidates = [reg_path]
-        if reg_path == APP_REG_PATH and LEGACY_APP_REG_PATH not in reg_candidates:
-            reg_candidates.append(LEGACY_APP_REG_PATH)
-        for rp in reg_candidates:
-            loaded = _read_registry_json(rp)
-            if loaded is not None:
-                migrated = True
-                break
-
-    if loaded is None and fallback_file is None and reg_path == APP_REG_PATH:
-        legacy_json = LEGACY_DATA_DIR / "library.json"
-        if legacy_json.is_file():
-            try:
-                parsed = json.loads(legacy_json.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    loaded = parsed
-                    migrated = True
-            except Exception:
-                loaded = None
-
-    normalized = normalize_data_schema(loaded or {})
-    if migrated:
-        _save_data_unlocked(normalized, reg_path=reg_path, fallback_file=fallback_file)
-    return normalized
-
-
-def save_data(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> bool:
-    with _DATA_LOCK:
-        return _save_data_unlocked(data, reg_path=reg_path, fallback_file=fallback_file)
-
-
-def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> bool:
-    """Atomically write library JSON via fsynced temp file + rolling .bak backup (zero REG_SZ bloat)."""
-    payload = json.dumps(data, ensure_ascii=False, indent=2)
-    target = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
-    tmp = None
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
-        if target.is_file():
-            try:
-                shutil.copy2(target, target.with_suffix(".bak"))
-            except OSError:
-                pass
-        os.replace(tmp, target)
-        return True
-    except Exception:
-        if tmp is not None:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        return False
 
 
 def _is_multi_game_client_exe(exe_path: str) -> bool:
@@ -1320,83 +1107,6 @@ def export_session_log_csv(session_log: list, dest_path: Path) -> int:
     return len(rows)
 
 
-def is_animated_image_file(file_path: str) -> bool:
-    """Fast header check for animated GIF, animated WebP (ANIM chunk), or APNG (acTL chunk) with zero full decode."""
-    if not file_path or not os.path.isfile(file_path):
-        return False
-    low = file_path.lower()
-    if not low.endswith((".gif", ".webp", ".png", ".apng")):
-        return False
-    try:
-        with open(file_path, "rb") as fh:
-            head = fh.read(65536)
-    except OSError:
-        return False
-    if len(head) < 16:
-        return False
-    if head.startswith((b"GIF87a", b"GIF89a")):
-        # Animated GIFs contain NETSCAPE2.0 loop extension or 2+ Graphic Control Extensions (0x21 0xF9 0x04)
-        return (b"NETSCAPE2.0" in head) or (head.count(b"\x21\xf9\x04") >= 2)
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        pos = 12
-        limit = len(head)
-        while pos + 8 <= limit:
-            ctype = head[pos : pos + 4]
-            clen = struct.unpack_from("<I", head, pos + 4)[0]
-            if ctype == b"VP8X" and pos + 9 <= limit and (head[pos + 8] & 0x02):
-                return True
-            if ctype in (b"ANIM", b"ANMF"):
-                return True
-            if clen == 0 and ctype not in (b"VP8X", b"ICCP", b"EXIF", b"XMP "):
-                break
-            pos += 8 + clen + (clen & 1)
-        return b"ANIM" in head
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        pos = 8
-        limit = len(head)
-        while pos + 8 <= limit:
-            clen = struct.unpack_from(">I", head, pos)[0]
-            ctype = head[pos + 4 : pos + 8]
-            if ctype == b"acTL":
-                return True
-            if ctype == b"IDAT":
-                return False
-            pos += 12 + clen
-    return False
-
-
-def compute_movie_scaled_size(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple:
-    """Compute aspect-preserving expand-fit decode size for QMovie.setScaledSize() to avoid full-res frame decoding."""
-    tw = max(32, int(target_w or 147))
-    th = max(32, int(target_h or 214))
-    sw = int(src_w or 0)
-    sh = int(src_h or 0)
-    if sw <= 0 or sh <= 0:
-        return tw, th
-    scale = max(tw / float(sw), th / float(sh))
-    # Never upscale beyond source resolution (wastes CPU/RAM without adding detail)
-    if scale >= 1.0:
-        return sw, sh
-    return max(tw, int(round(sw * scale))), max(th, int(round(sh * scale)))
-
-
-def compute_center_crop_rect(frame_w: int, frame_h: int, target_w: float, target_h: float) -> tuple:
-    """Return (sx, sy, sw, sh) source crop rectangle to center-crop a frame cleanly into target aspect ratio."""
-    fw = max(1.0, float(frame_w))
-    fh = max(1.0, float(frame_h))
-    tw = max(1.0, float(target_w))
-    th = max(1.0, float(target_h))
-    frame_ar = fw / fh
-    target_ar = tw / th
-    if abs(frame_ar - target_ar) < 0.005:
-        return 0.0, 0.0, fw, fh
-    if frame_ar > target_ar:
-        crop_w = fh * target_ar
-        return (fw - crop_w) * 0.5, 0.0, crop_w, fh
-    crop_h = fw / target_ar
-    return 0.0, (fh - crop_h) * 0.5, fw, crop_h
-
-
 def compute_play_stats(data: dict, today: datetime.date = None) -> dict:
     ref_day = today or datetime.date.today()
     hist = data.get("play_history", {})
@@ -1452,133 +1162,6 @@ def compute_play_stats(data: dict, today: datetime.date = None) -> dict:
         "streak": streak,
         "achievements": achievements,
     }
-
-
-def detect_image_extension(raw_bytes: bytes) -> str:
-    if not raw_bytes or len(raw_bytes) < 12:
-        return ""
-    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if raw_bytes.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
-        return ".gif"
-    if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
-        return ".webp"
-    if raw_bytes.startswith(b"BM"):
-        return ".bmp"
-    if raw_bytes.startswith(b"\x00\x00\x01\x00"):
-        return ".ico"
-    return ""
-
-
-def extract_best_ico_frame(raw_bytes: bytes) -> tuple:
-    """Extract the highest-resolution, highest-color-depth frame from a Windows .ico file.
-    Returns (frame_bytes, width, height) where frame_bytes is raw PNG bytes if PNG-encoded
-    or a clean single-entry .ico byte buffer if BMP/DIB-encoded. Prevents Qt from loading
-    frame 0 (typically 16x16) and stretching it into a blurry icon.
-    """
-    if not raw_bytes or len(raw_bytes) < 22:
-        return raw_bytes, 0, 0
-    try:
-        reserved, itype, count = struct.unpack_from("<HHH", raw_bytes, 0)
-    except struct.error:
-        return raw_bytes, 0, 0
-    if reserved != 0 or itype != 1 or count < 1:
-        return raw_bytes, 0, 0
-
-    best_score = (-1, -1, -1)
-    best_entry = None
-    max_entries = min(count, (len(raw_bytes) - 6) // 16)
-    for i in range(max_entries):
-        w_b, h_b, cc, _res, planes, bpp, sz, off = struct.unpack_from("<BBBBHHII", raw_bytes, 6 + i * 16)
-        if sz == 0 or off < 6 or off + sz > len(raw_bytes):
-            continue
-        payload = raw_bytes[off : off + sz]
-        rw = 256 if w_b == 0 else int(w_b)
-        rh = 256 if h_b == 0 else int(h_b)
-        eff_bpp = int(bpp)
-
-        is_png = payload.startswith(b"\x89PNG\r\n\x1a\n")
-        if is_png and len(payload) >= 24:
-            try:
-                pw, ph = struct.unpack_from(">II", payload, 16)
-                if 1 <= pw <= 2048 and 1 <= ph <= 2048:
-                    rw, rh = int(pw), int(ph)
-                eff_bpp = max(eff_bpp, 32)
-            except struct.error:
-                pass
-        elif not is_png and len(payload) >= 40:
-            try:
-                dib_sz, dib_w, dib_h, _dib_p, dib_bpp = struct.unpack_from("<IiiHH", payload, 0)
-                if dib_sz >= 40 and 1 <= dib_w <= 1024:
-                    rw = int(dib_w)
-                    rh = max(1, abs(int(dib_h)) // 2)
-                    if eff_bpp == 0:
-                        eff_bpp = int(dib_bpp)
-            except struct.error:
-                pass
-
-        score = (rw * rh, eff_bpp, len(payload))
-        if score > best_score:
-            best_score = score
-            best_entry = (is_png, payload, w_b, h_b, cc, planes, eff_bpp, rw, rh)
-
-    if best_entry is None:
-        return raw_bytes, 0, 0
-
-    is_png, payload, w_b, h_b, cc, planes, eff_bpp, rw, rh = best_entry
-    if is_png:
-        return payload, rw, rh
-
-    single_ico = (
-        struct.pack("<HHH", 0, 1, 1)
-        + struct.pack("<BBBBHHII", w_b, h_b, cc, 0, planes or 1, eff_bpp or 32, len(payload), 22)
-        + payload
-    )
-    return single_ico, rw, rh
-
-
-def validate_image_url(url: str) -> str:
-    cleaned = (url or "").strip()
-    if not cleaned:
-        raise ValueError("Please paste an image URL.")
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError("URL must start with http:// or https://")
-    return cleaned
-
-
-def download_image_bytes(url: str, timeout: int = 30, max_mb: int = MAX_IMAGE_DOWNLOAD_MB) -> tuple:
-    cleaned = validate_image_url(url)
-    limit_mb = max(1, int(max_mb))
-    limit_bytes = limit_mb * 1024 * 1024
-    req = urllib.request.Request(
-        cleaned,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "image/*,*/*;q=0.8",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        cl_hdr = (resp.headers.get("Content-Length") or "").strip()
-        if cl_hdr.isdigit() and int(cl_hdr) > limit_bytes:
-            raise ValueError(f"Image is larger than {limit_mb} MB.")
-        chunks = []
-        total = 0
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit_bytes:
-                raise ValueError(f"Image is larger than {limit_mb} MB.")
-            chunks.append(chunk)
-    raw = b"".join(chunks)
-    ext = detect_image_extension(raw)
-    if not ext:
-        raise ValueError("The link did not return a valid image (PNG, JPG, WebP, GIF, BMP, or ICO).")
-    return raw, ext
 
 
 def write_artwork_file_safe(
@@ -2086,46 +1669,37 @@ def run_action_command(cmd_str: str, wait: bool = False, timeout: int = 12) -> b
         return False
 
 
-def boost_close_apps(process_names: list) -> list:
-    """Close configured background apps on Windows before gaming, returning [(proc_name, exe_path)] to relaunch."""
+def boost_close_apps(process_names: list, snapshot_fn=None) -> list:
+    """Close configured background apps on Windows via native Win32 process snapshot (zero PowerShell spawn)."""
     safe_names = parse_process_list(process_names)
-    if sys.platform != "win32" or not safe_names:
+    if not safe_names:
         return []
+    if snapshot_fn is None and sys.platform != "win32":
+        return []
+    target_set = set(safe_names)
     captured = []
     seen_exes = set()
     try:
-        # Query running matching processes and their executable paths so we can restore them on exit
-        names_ps = ",".join(f"'{n.replace(chr(39), '')}'" for n in safe_names)
-        ps_cmd = (
-            f"$targets = @({names_ps}); "
-            "Get-CimInstance Win32_Process | Where-Object { $targets -contains ($_.Name.ToLower()) } "
-            "| Select-Object Name,ExecutablePath | ConvertTo-Json -Compress"
+        rows = (
+            snapshot_fn(include_names=target_set)
+            if callable(snapshot_fn)
+            else _win32_snapshot_processes(include_names=target_set)
         )
-        out = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            timeout=6,
-        ).strip()
-        if out:
-            rows = json.loads(out)
-            if isinstance(rows, dict):
-                rows = [rows]
-            for row in rows:
-                pname = (row.get("Name") or "").lower()
-                epath = (row.get("ExecutablePath") or "").strip()
-                if pname and pname not in PROTECTED_PROCESSES:
-                    key = norm_path_key(epath) if epath else pname
-                    if key not in seen_exes:
-                        seen_exes.add(key)
-                        captured.append((pname, epath))
+        for row in (rows or ()):
+            pname = os.path.basename(str(row.get("name") or "").replace("\\", "/")).lower()
+            if not pname or pname not in target_set or pname in PROTECTED_PROCESSES:
+                continue
+            epath = str(row.get("exe_path") or "").strip()
+            key = norm_path_key(epath) if epath else pname
+            if key not in seen_exes:
+                seen_exes.add(key)
+                captured.append((pname, epath))
     except Exception:
-        # PowerShell failed: fall back to direct taskkill ONLY on actually running processes
         captured = [(n, "") for n in safe_names if is_process_running_by_name(n)]
 
     closed_names = {p for p, _ in captured}
-    if not closed_names:
-        return []
+    if not closed_names or sys.platform != "win32":
+        return captured if (snapshot_fn is not None and closed_names) else []
     for pname in closed_names:
         if pname in PROTECTED_PROCESSES:
             continue
@@ -2442,84 +2016,6 @@ def switch_steam_account(account_name: str, steam_dir: Path = None, relaunch: bo
     return True, f"Switched Steam account to {label}"
 
 
-def parse_semver(tag: str) -> tuple:
-    """Parse version string like 'v5.4.1' or '5.4' into a 3-tuple of ints."""
-    nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))[:3]]
-    while len(nums) < 3:
-        nums.append(0)
-    return tuple(nums)
-
-
-def is_newer_version(latest_tag: str, current_ver: str = APP_VERSION) -> bool:
-    return parse_semver(latest_tag) > parse_semver(current_ver)
-
-
-_GH_API_ETAG_CACHE = {}
-
-
-def _select_best_release_asset(assets: list) -> tuple:
-    """Pick Setup.exe first, then any .exe, then Portable .zip from a list of (name, url) pairs."""
-    for pred in (
-        lambda n: n.lower().endswith(".exe") and "setup" in n.lower(),
-        lambda n: n.lower().endswith(".exe"),
-        lambda n: n.lower().endswith(".zip"),
-    ):
-        for aname, aurl in assets:
-            if aname and aurl.startswith(("http://", "https://")) and pred(aname):
-                return aname, aurl
-    return "", ""
-
-
-def _find_checksums_asset(assets: list) -> str:
-    """Locate a SHA256SUMS.txt / checksums.txt release asset URL if published alongside the installer."""
-    for aname, aurl in (assets or ()):
-        low = (aname or "").strip().lower()
-        if low in ("sha256sums.txt", "checksums.txt", "sha256.txt") and aurl.startswith(("http://", "https://")):
-            return aurl
-    return ""
-
-
-def compute_file_sha256(file_path: Path) -> str:
-    """Stream a file in 64 KB chunks and return its lowercase hex SHA-256 digest."""
-    h = hashlib.sha256()
-    with open(file_path, "rb") as fh:
-        while True:
-            chunk = fh.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
-
-
-def parse_sha256sums_text(text: str) -> dict:
-    """Parse standard `sha256sum` or PowerShell checksum manifest lines into {filename_lower: hex_digest}."""
-    out = {}
-    for line in (text or "").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", s)
-        if not m:
-            continue
-        digest = m.group(1).lower()
-        fname = os.path.basename(m.group(2).strip().strip('"').replace("\\", "/")).lower()
-        if fname:
-            out[fname] = digest
-    return out
-
-
-def fetch_expected_sha256(checksums_url: str, asset_name: str, timeout: int = 10) -> str:
-    """Download a SHA256SUMS.txt manifest and return the expected 64-hex digest for `asset_name` (or '')."""
-    if not (checksums_url or "").strip() or not (asset_name or "").strip():
-        return ""
-    cleaned = validate_image_url(checksums_url)
-    req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(256 * 1024).decode("utf-8", errors="ignore")
-    sums = parse_sha256sums_text(raw)
-    return sums.get(os.path.basename(asset_name).lower(), "")
-
-
 def fmt_bytes(n_bytes: int) -> str:
     n = max(0, int(n_bytes or 0))
     if n < 1024:
@@ -2636,371 +2132,6 @@ def clean_maintenance_targets(categories=("shader", "crash"), targets: list = No
         "skipped_locked": skipped_locked,
         "details": details,
     }
-
-
-def format_release_notes_html(notes: str, accent_hex: str = "#a855f7") -> str:
-    """Convert GitHub Release Markdown notes into clean, XSS-safe rich HTML showing added features."""
-    raw = (notes or "").strip()
-    if not raw:
-        return "<p style='color:#9ea0b8;'>A new release of GamesBai Launcher is available on GitHub.</p>"
-    trimmed = raw[:6000] + ("\n..." if len(raw) > 6000 else "")
-    acc = accent_hex if re.match(r"^#[0-9a-fA-F]{6}$", accent_hex or "") else "#a855f7"
-
-    def _inline_md(text: str) -> str:
-        esc = html.escape(text)
-        # Inline code `...`
-        esc = re.sub(
-            r"`([^`]+)`",
-            r"<span style='background:#1d1b31; color:#e9d5ff; padding:1px 4px; font-family:Consolas;'>\1</span>",
-            esc,
-        )
-        # Bold **...**
-        esc = re.sub(r"\*\*([^*]+)\*\*", r"<b style='color:#ffffff;'>\1</b>", esc)
-        # Markdown links [label](url) -> label (safe display)
-        esc = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"<span style='color:#93c5fd;'>\1</span>", esc)
-        return esc
-
-    blocks = []
-    for line in trimmed.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if re.match(r"^#{1,3}\s+", s):
-            hdr_txt = re.sub(r"^#{1,3}\s+", "", s)
-            blocks.append(
-                f"<div style='color:{acc}; font-size:13px; font-weight:800; margin-top:8px; margin-bottom:4px;'>"
-                f"{_inline_md(hdr_txt)}</div>"
-            )
-        elif re.match(r"^[-*•]\s+", s):
-            item_txt = re.sub(r"^[-*•]\s+", "", s)
-            blocks.append(
-                f"<div style='margin-left:6px; margin-bottom:4px; color:#e2e8f0; line-height:1.4;'>"
-                f"<span style='color:{acc}; font-weight:800;'>●</span>&nbsp;&nbsp;{_inline_md(item_txt)}</div>"
-            )
-        else:
-            blocks.append(
-                f"<div style='margin-bottom:4px; color:#cbd5e1; line-height:1.4;'>{_inline_md(s)}</div>"
-            )
-    return "".join(blocks)
-
-
-def _extract_web_release_notes(html_text: str) -> str:
-    m = re.search(r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>', html_text or "", re.S | re.I)
-    if not m:
-        return ""
-    body = m.group(1)
-    body = re.sub(r"<h[1-6][^>]*>\s*", "\n### ", body, flags=re.I)
-    body = re.sub(r"</h[1-6]>", "\n", body, flags=re.I)
-    body = re.sub(r"<li[^>]*>\s*", "\n- ", body, flags=re.I)
-    body = re.sub(r"<(br|p|/p|/li)[^>]*>", "\n", body, flags=re.I)
-    body = re.sub(r"<strong[^>]*>(.*?)</strong>", r"**\1**", body, flags=re.I | re.S)
-    body = re.sub(r"<code[^>]*>(.*?)</code>", r"`\1`", body, flags=re.I | re.S)
-    body = re.sub(r"<[^>]+>", "", body)
-    body = html.unescape(body)
-    lines_clean = [ln.strip() for ln in body.splitlines() if ln.strip()]
-    return "\n".join(lines_clean)[:4000]
-
-
-def check_github_latest_release_web(
-    repo: str = GITHUB_REPO,
-    current_ver: str = APP_VERSION,
-    web_url: str = "",
-    timeout: int = 8,
-) -> dict:
-    """Rate-limit-free fallback using GitHub web /releases/latest redirect + /releases/expanded_assets/{tag}."""
-    url = web_url.strip() if web_url else f"https://github.com/{repo}/releases/latest"
-    headers = {
-        "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{current_ver}",
-        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
-    }
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            final_url = resp.geturl()
-            page_html = resp.read(512 * 1024).decode("utf-8", errors="ignore")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return {
-                "available": False,
-                "current_version": current_ver,
-                "latest_version": current_ver,
-                "tag": f"v{current_ver}",
-                "download_url": f"https://github.com/{repo}/releases",
-                "release_url": f"https://github.com/{repo}/releases",
-                "asset_name": "",
-                "notes": "No GitHub releases published yet.",
-            }
-        raise RuntimeError(f"GitHub web release check returned HTTP {exc.code}.")
-
-    m_tag = re.search(r"/releases/tag/([^/?#]+)", final_url or "")
-    if not m_tag:
-        return {
-            "available": False,
-            "current_version": current_ver,
-            "latest_version": current_ver,
-            "tag": f"v{current_ver}",
-            "download_url": final_url or f"https://github.com/{repo}/releases",
-            "release_url": final_url or f"https://github.com/{repo}/releases",
-            "asset_name": "",
-            "notes": "No GitHub releases published yet.",
-        }
-
-    tag = urllib.parse.unquote(m_tag.group(1)).strip()
-    latest_ver = tag.lstrip("vV")
-    parsed_u = urllib.parse.urlparse(final_url)
-    origin = f"{parsed_u.scheme}://{parsed_u.netloc}" if parsed_u.scheme and parsed_u.netloc else "https://github.com"
-    release_url = final_url
-
-    # Discover release asset download links from expanded_assets fragment (no REST API rate limit)
-    assets_pairs = []
-    expanded_html = ""
-    exp_path = re.sub(r"/releases/tag/[^/?#]+.*$", f"/releases/expanded_assets/{urllib.parse.quote(tag)}", parsed_u.path)
-    if exp_path and exp_path != parsed_u.path:
-        try:
-            exp_req = urllib.request.Request(f"{origin}{exp_path}", headers=headers)
-            with urllib.request.urlopen(exp_req, timeout=timeout) as eresp:
-                expanded_html = eresp.read(256 * 1024).decode("utf-8", errors="ignore")
-        except Exception:
-            expanded_html = ""
-
-    for html_chunk in (expanded_html, page_html):
-        if not html_chunk:
-            continue
-        for href in re.findall(r'href="([^"]*/releases/download/[^"]+)"', html_chunk):
-            full_href = href if href.startswith(("http://", "https://")) else f"{origin}{href}"
-            fname = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(full_href).path))
-            if fname:
-                assets_pairs.append((fname, full_href))
-        if assets_pairs:
-            break
-
-    asset_name, download_url = _select_best_release_asset(assets_pairs)
-    checksums_url = _find_checksums_asset(assets_pairs)
-    notes = _extract_web_release_notes(page_html) or f"Release {tag} is available on GitHub."
-
-    return {
-        "available": is_newer_version(tag, current_ver),
-        "current_version": current_ver,
-        "latest_version": latest_ver,
-        "tag": tag,
-        "download_url": download_url or release_url,
-        "release_url": release_url,
-        "asset_name": asset_name,
-        "checksums_url": checksums_url,
-        "notes": notes,
-    }
-
-
-def check_github_latest_release(
-    repo: str = GITHUB_REPO,
-    current_ver: str = APP_VERSION,
-    api_url: str = "",
-    web_url: str = "",
-    timeout: int = 8,
-) -> dict:
-    """Query GitHub Releases API (with ETag caching) and seamlessly fall back to web redirect on 403/429 rate limits."""
-    url = api_url.strip() if api_url else f"https://api.github.com/repos/{repo}/releases/latest"
-    fallback_web_url = web_url.strip() if web_url else ("" if api_url.strip() else f"https://github.com/{repo}/releases/latest")
-
-    headers = {
-        "User-Agent": f"{APP_NAME}/{current_ver}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    cached_entry = _GH_API_ETAG_CACHE.get(url)
-    if cached_entry and cached_entry.get("etag"):
-        headers["If-None-Match"] = cached_entry["etag"]
-
-    req = urllib.request.Request(url, headers=headers)
-    payload = None
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            etag = (resp.headers.get("ETag") or "").strip()
-            if etag and isinstance(payload, dict):
-                _GH_API_ETAG_CACHE[url] = {"etag": etag, "payload": payload}
-    except urllib.error.HTTPError as exc:
-        if exc.code == 304 and cached_entry and isinstance(cached_entry.get("payload"), dict):
-            payload = cached_entry["payload"]
-        elif exc.code == 404:
-            return {
-                "available": False,
-                "current_version": current_ver,
-                "latest_version": current_ver,
-                "tag": f"v{current_ver}",
-                "download_url": f"https://github.com/{repo}/releases",
-                "release_url": f"https://github.com/{repo}/releases",
-                "asset_name": "",
-                "notes": "No GitHub releases published yet.",
-            }
-        elif exc.code in (403, 429):
-            if fallback_web_url:
-                return check_github_latest_release_web(
-                    repo=repo, current_ver=current_ver, web_url=fallback_web_url, timeout=timeout
-                )
-            raise RuntimeError("GitHub API rate limit reached (60/hr). Try again in a few minutes.")
-        else:
-            raise RuntimeError(f"GitHub API returned HTTP {exc.code}.")
-
-    if not isinstance(payload, dict) or not payload.get("tag_name"):
-        raise RuntimeError("Invalid response from GitHub Releases API.")
-
-    tag = str(payload.get("tag_name", "")).strip()
-    latest_ver = tag.lstrip("vV")
-    release_url = str(payload.get("html_url") or f"https://github.com/{repo}/releases/latest")
-    notes = str(payload.get("body") or "").strip()
-    assets = [
-        (str(a.get("name") or ""), str(a.get("browser_download_url") or ""))
-        for a in (payload.get("assets") or [])
-    ]
-    asset_name, download_url = _select_best_release_asset(assets)
-    checksums_url = _find_checksums_asset(assets)
-
-    return {
-        "available": is_newer_version(tag, current_ver),
-        "current_version": current_ver,
-        "latest_version": latest_ver,
-        "tag": tag,
-        "download_url": download_url or release_url,
-        "release_url": release_url,
-        "asset_name": asset_name,
-        "checksums_url": checksums_url,
-        "notes": notes,
-    }
-
-
-def download_update_installer(
-    url: str,
-    asset_name: str = "GamesBaiLauncher_Setup.exe",
-    dest_dir: Path = None,
-    timeout: int = 45,
-    on_progress=None,
-    expected_sha256: str = "",
-    checksums_url: str = "",
-) -> str:
-    """Download a GitHub release installer in 64 KB chunks with live progress callbacks, MZ check, and SHA-256 verification."""
-    cleaned = validate_image_url(url)
-    safe_name = re.sub(r"[^a-zA-Z0-9._\-]", "_", os.path.basename(asset_name or "GamesBaiLauncher_Setup.exe"))
-    out_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / f"{APP_NAME}_Updates")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / safe_name
-
-    want_sha = (expected_sha256 or "").strip().lower()
-    if not want_sha and (checksums_url or "").strip():
-        want_sha = fetch_expected_sha256(checksums_url, safe_name, timeout=min(15, int(timeout)))
-    if want_sha and not re.fullmatch(r"[0-9a-f]{64}", want_sha):
-        raise ValueError("Invalid expected SHA-256 checksum format.")
-
-    max_bytes = 250 * 1024 * 1024
-    req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-    written = 0
-    magic = bytearray()
-    hasher = hashlib.sha256()
-    total_bytes = 0
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as fh:
-            cl_hdr = (resp.headers.get("Content-Length") or "").strip()
-            total_bytes = int(cl_hdr) if cl_hdr.isdigit() else 0
-            if callable(on_progress):
-                try:
-                    on_progress(0, total_bytes)
-                except Exception:
-                    pass
-            last_emit = 0.0
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                if len(magic) < 2:
-                    magic.extend(chunk[: 2 - len(magic)])
-                hasher.update(chunk)
-                written += len(chunk)
-                if written > max_bytes:
-                    raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
-                fh.write(chunk)
-                now_t = time.monotonic()
-                if callable(on_progress) and ((now_t - last_emit) >= 0.05 or (total_bytes > 0 and written >= total_bytes)):
-                    last_emit = now_t
-                    try:
-                        on_progress(written, total_bytes)
-                    except Exception:
-                        pass
-
-        if written < 64:
-            raise ValueError("Downloaded file is unexpectedly empty.")
-        if safe_name.lower().endswith(".exe") and bytes(magic[:2]) != b"MZ":
-            raise ValueError("Downloaded file is not a valid Windows installer (.exe).")
-        if want_sha:
-            actual_sha = hasher.hexdigest().lower()
-            if actual_sha != want_sha:
-                raise ValueError(f"SHA-256 verification failed for {safe_name} (expected {want_sha[:12]}..., got {actual_sha[:12]}...).")
-        if callable(on_progress):
-            try:
-                on_progress(written, total_bytes if total_bytes >= written else written)
-            except Exception:
-                pass
-        os.replace(tmp, dest)
-        return str(dest)
-    except Exception:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-SILENT_UPDATE_INSTALLER_FLAGS = (
-    "/VERYSILENT",
-    "/SUPPRESSMSGBOXES",
-    "/NORESTART",
-    "/SP-",
-    "/CLOSEAPPLICATIONS",
-    "/FORCECLOSEAPPLICATIONS",
-)
-
-
-def build_silent_update_installer_cmd(installer_path: str) -> list:
-    """Build zero-click Inno Setup silent install command line for seamless auto-updates."""
-    cleaned = (str(installer_path or "")).strip().strip('"')
-    if not cleaned or not cleaned.lower().endswith(".exe"):
-        return []
-    return [os.path.normpath(cleaned)] + list(SILENT_UPDATE_INSTALLER_FLAGS)
-
-
-def launch_silent_update_installer(installer_path: str) -> bool:
-    """Launch downloaded Setup.exe completely silently (zero clicks) and auto-relaunch GamesBai after install."""
-    cleaned = (str(installer_path or "")).strip().strip('"')
-    if not cleaned or not os.path.isfile(cleaned):
-        return False
-    norm_p = os.path.normpath(cleaned)
-    if not norm_p.lower().endswith(".exe"):
-        return open_path_in_os(norm_p)
-
-    cmd = build_silent_update_installer_cmd(norm_p)
-    work_dir = os.path.dirname(norm_p) or None
-    if sys.platform != "win32":
-        return False
-
-    cflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-    try:
-        with clean_win32_dll_search_dir():
-            subprocess.Popen(cmd, cwd=work_dir, env=build_clean_game_env(), creationflags=cflags)
-        return True
-    except OSError as exc:
-        # WinError 740: previous All-Users install requires UAC elevation — preserve silent flags via runas
-        if getattr(exc, "winerror", None) == 740:
-            params = " ".join(cmd[1:])
-            s32 = ctypes.windll.shell32
-            s32.ShellExecuteW.argtypes = [
-                ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-                ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
-            ]
-            s32.ShellExecuteW.restype = ctypes.c_void_p
-            with clean_win32_dll_search_dir():
-                rc = s32.ShellExecuteW(None, "runas", norm_p, params, work_dir, 1)
-            return int(rc or 0) > 32
-        raise
 
 
 def resolve_graphics_target_exe(game: dict) -> str:
@@ -3883,32 +3014,6 @@ def scan_desktop_for_games(
     return detected
 
 
-def _is_safe_game_install_dir(folder_path: str) -> bool:
-    """Guard against scanning drive roots, User home, Desktop, Downloads, or OS roots for loose .exe files."""
-    if not folder_path or not os.path.isdir(folder_path):
-        return False
-    p = Path(folder_path).resolve()
-    if p.parent == p:
-        return False  # Drive root like C:\ or /
-    nk = norm_path_key(str(p)).rstrip("/")
-    home_k = norm_path_key(str(Path.home().resolve())).rstrip("/")
-    unsafe = {
-        home_k,
-        f"{home_k}/desktop",
-        f"{home_k}/downloads",
-        f"{home_k}/documents",
-        "c:/windows",
-        "c:/program files",
-        "c:/program files (x86)",
-        "c:/users",
-    }
-    if nk in unsafe:
-        return False
-    if re.fullmatch(r"[a-z]:/(program files( \(x86\))?|games|steam|steamlibrary|steamapps|steamapps/common)", nk):
-        return False
-    return True
-
-
 def get_game_install_dir(game: dict) -> str:
     """Resolve the safest directory representing a game's installation folder."""
     idir = (game.get("install_dir") or "").strip()
@@ -4022,80 +3127,6 @@ def get_steam_libraries() -> list:
     return parse_steam_libraries(get_steam_path())
 
 
-def find_local_steam_cover(appid: str, steam_dir: Path = None) -> str:
-    sdir = steam_dir if steam_dir is not None else get_steam_path()
-    if not sdir or not appid:
-        return ""
-    cache = sdir / "appcache" / "librarycache"
-    for p in (
-        cache / f"{appid}_library_600x900.jpg",
-        cache / str(appid) / "library_600x900.jpg",
-        cache / f"{appid}_library_600x900_2x.jpg",
-        cache / str(appid) / "library_600x900_2x.jpg",
-        cache / f"{appid}_header.jpg",
-        cache / str(appid) / "header.jpg",
-        cache / f"{appid}_library_hero.jpg",
-        cache / str(appid) / "library_hero.jpg",
-    ):
-        if p.exists():
-            return str(p)
-    return ""
-
-
-def search_online_steam_appid(
-    game_name: str,
-    search_base_url: str = "https://store.steampowered.com/api/storesearch/",
-    timeout: int = 8,
-):
-    """Zero-API-key online lookup using Steam's public Store Search API to find official cover art for any game."""
-    clean = re.sub(r"[™®©]", "", (game_name or "")).strip()
-    clean = re.sub(r"\s+", " ", clean)
-    if len(clean) < 2:
-        return None
-    q = urllib.parse.quote(clean)
-    sep = "&" if "?" in search_base_url else "?"
-    url = f"{search_base_url}{sep}term={q}&l=english&cc=US"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{APP_VERSION}",
-            "Accept": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="ignore"))
-    except Exception:
-        return None
-    items = payload.get("items") if isinstance(payload, dict) else None
-    if not items:
-        return None
-    target_norm = normalize_title_for_merge(clean)
-    best_id = None
-    best_score = -1
-    for item in items[:8]:
-        aid = item.get("id")
-        iname = str(item.get("name") or "").strip()
-        if not aid or not iname:
-            continue
-        inorm = normalize_title_for_merge(iname)
-        score = 0
-        if inorm == target_norm:
-            score = 100
-        elif target_norm and (inorm.startswith(target_norm) or target_norm.startswith(inorm)):
-            score = 75
-        else:
-            t_words = set(target_norm.split())
-            i_words = set(inorm.split())
-            overlap = len(t_words & i_words)
-            if overlap > 0:
-                score = int(50 * overlap / max(1, len(t_words | i_words)))
-        if score > best_score:
-            best_score = score
-            best_id = str(aid)
-    return best_id if best_score >= 30 else None
-
-
 def fetch_online_cover_for_game(
     game: dict,
     covers_dir: Path = COVERS_DIR,
@@ -4151,79 +3182,6 @@ def fetch_online_cover_for_game(
         except Exception:
             continue
     return ""
-
-
-def sgdb_api_get(endpoint: str, api_key: str, base_url: str = SGDB_API_BASE, timeout: int = 10) -> dict:
-    key = (api_key or "").strip()
-    if not key:
-        raise ValueError("SteamGridDB API key is empty.")
-    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "User-Agent": f"{APP_NAME}/{APP_VERSION}",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-    if not isinstance(payload, dict) or not payload.get("success", False):
-        errs = payload.get("errors") if isinstance(payload, dict) else None
-        raise RuntimeError(f"SteamGridDB API error: {errs or 'request failed'}")
-    return payload
-
-
-def sgdb_find_game_id(name: str, api_key: str, steam_appid=None, base_url: str = SGDB_API_BASE, timeout: int = 10):
-    """Look up a SteamGridDB game ID via Steam AppID first, then fuzzy name autocomplete."""
-    if steam_appid:
-        try:
-            res = sgdb_api_get(f"games/steam/{steam_appid}", api_key, base_url=base_url, timeout=timeout)
-            data = res.get("data")
-            if isinstance(data, dict) and data.get("id"):
-                return int(data["id"])
-        except Exception:
-            pass
-
-    clean = re.sub(r"[^\w\s\-'&:]", " ", (name or "")).strip()
-    if not clean:
-        return None
-    q = urllib.parse.quote(clean)
-    res = sgdb_api_get(f"search/autocomplete/{q}", api_key, base_url=base_url, timeout=timeout)
-    items = res.get("data") or []
-    if not items:
-        return None
-    low_target = clean.lower()
-    for item in items:
-        if str(item.get("name", "")).strip().lower() == low_target and item.get("id"):
-            return int(item["id"])
-    return int(items[0]["id"]) if items[0].get("id") else None
-
-
-def sgdb_fetch_best_urls(sgdb_id: int, api_key: str, base_url: str = SGDB_API_BASE, timeout: int = 10) -> dict:
-    """Query SteamGridDB v2 grids (covers), heroes, and icons endpoints for a game ID."""
-    out = {"cover_url": "", "hero_url": "", "icon_url": ""}
-
-    def _first_url(endpoint: str) -> str:
-        try:
-            res = sgdb_api_get(endpoint, api_key, base_url=base_url, timeout=timeout)
-            rows = res.get("data") or []
-            for row in rows:
-                u = row.get("url") or row.get("thumb") or ""
-                if u.startswith(("http://", "https://")):
-                    return u
-        except Exception:
-            pass
-        return ""
-
-    # Prefer landscape/card-friendly grids first, fall back to any static grid
-    out["cover_url"] = (
-        _first_url(f"grids/game/{sgdb_id}?dimensions=460x215,920x430,600x900&types=static")
-        or _first_url(f"grids/game/{sgdb_id}?types=static")
-    )
-    out["hero_url"] = _first_url(f"heroes/game/{sgdb_id}?types=static")
-    out["icon_url"] = _first_url(f"icons/game/{sgdb_id}")
-    return out
 
 
 def sgdb_fetch_and_save_game_art(
@@ -4348,42 +3306,33 @@ def compute_virtual_grid_layout(
     }
 
 
-def extract_dominant_hex_from_rgb_samples(samples) -> str:
-    """Pick the most vibrant, visually pleasing dominant color from an iterable of (r, g, b) tuples."""
-    buckets = {}
-    for item in samples:
-        if len(item) < 3:
-            continue
-        r, g, b = int(item[0]), int(item[1]), int(item[2])
-        mx = max(r, g, b)
-        mn = min(r, g, b)
-        val = mx / 255.0
-        sat = (mx - mn) / max(1.0, float(mx))
-        # Ignore near-black, blown-out white, or muddy grays
-        if val < 0.16 or val > 0.96 or sat < 0.18:
-            continue
-        # Quantize into 16-level RGB buckets weighted by vibrancy
-        key = (r >> 4, g >> 4, b >> 4)
-        weight = (sat ** 1.4) * (0.4 + 0.6 * math.sin(val * math.pi))
-        rec = buckets.get(key)
-        if rec is None:
-            buckets[key] = [weight, r * weight, g * weight, b * weight]
-        else:
-            rec[0] += weight
-            rec[1] += r * weight
-            rec[2] += g * weight
-            rec[3] += b * weight
-
-    if not buckets:
-        return ""
-    best = max(buckets.values(), key=lambda x: x[0])
-    tw = best[0]
-    if tw <= 0:
-        return ""
-    br = max(24, min(245, int(best[1] / tw)))
-    bg = max(24, min(245, int(best[2] / tw)))
-    bb = max(24, min(245, int(best[3] / tw)))
-    return f"#{br:02x}{bg:02x}{bb:02x}"
+def compute_virtual_list_layout(
+    item_count: int,
+    viewport_height: int,
+    scroll_y: int,
+    row_h: int = 76,
+    v_spacing: int = 10,
+    overscan_rows: int = 3,
+) -> dict:
+    """Pure geometry & windowing math for VirtualizedListView (constant memory for 500-2000+ games)."""
+    n = max(0, int(item_count))
+    rh = max(1, int(row_h))
+    vs = max(0, int(v_spacing))
+    vh = max(rh, int(viewport_height or rh))
+    sy = max(0, int(scroll_y or 0))
+    oscan = max(0, int(overscan_rows))
+    if n == 0:
+        return {"total_height": 0, "start_idx": 0, "end_idx": 0, "row_step": rh + vs}
+    row_step = rh + vs
+    total_height = n * rh + max(0, n - 1) * vs
+    start_idx = max(0, (sy // row_step) - oscan)
+    end_idx = min(n, ((sy + vh) // row_step) + oscan + 1)
+    return {
+        "total_height": total_height,
+        "start_idx": start_idx,
+        "end_idx": end_idx,
+        "row_step": row_step,
+    }
 
 
 def detect_resize_edges(px: int, py: int, w: int, h: int, margin: int = 8) -> str:
@@ -4508,1087 +3457,9 @@ def build_scrollbar_qss(accent_hex: str = "#a855f7", hover_hex: str = "#b482ff")
     """
 
 
-# =============================================================================
-# Native Zero-Login Storefront Importers (Epic Games, GOG, Riot Games, Xbox)
-# =============================================================================
-
-
-def parse_epic_item_manifest(raw_text: str):
-    """Parse a legacy Epic Games Launcher .item JSON manifest into a normalized dict (or None if non-game/DLC)."""
-    try:
-        obj = json.loads(raw_text or "{}")
-    except Exception:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    if obj.get("bIsIncompleteInstall"):
-        return None
-    app_name = str(obj.get("AppName") or "").strip()
-    main_app = str(obj.get("MainGameAppName") or "").strip()
-    if main_app and app_name and main_app != app_name:
-        return None  # Skip DLC / add-on manifest
-    display_name = str(obj.get("DisplayName") or "").strip()
-    install_loc = str(obj.get("InstallLocation") or "").strip()
-    if not display_name or not install_loc or not app_name:
-        return None
-    cats = [str(c).lower() for c in (obj.get("AppCategories") or [])]
-    if cats and not any("game" in c for c in cats):
-        if any(c in ("engines", "plugins", "editors", "public/engines") for c in cats):
-            return None
-    if app_name.upper().startswith("UE_"):
-        return None
-    launch_rel = str(obj.get("LaunchExecutable") or "").strip()
-    ns = str(obj.get("CatalogNamespace") or "").strip()
-    cid = str(obj.get("CatalogItemId") or "").strip()
-    if ns and cid:
-        uri = f"com.epicgames.launcher://apps/{ns}%3A{cid}%3A{app_name}?action=launch&silent=true"
-    else:
-        uri = f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true"
-    return {
-        "name": display_name,
-        "install_dir": os.path.normpath(install_loc),
-        "launch_executable": launch_rel,
-        "app_name": app_name,
-        "launch_uri": uri,
-    }
-
-
-def parse_epic_v2_installations_jsonl(raw_text: str) -> list:
-    """Parse Epic Games Launcher v2 (com.epicgames.eglv2) installations.jsonl lines into normalized dicts."""
-    items = []
-    for line in (raw_text or "").splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-        except Exception:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if obj.get("isIncomplete") or obj.get("bIsIncompleteInstall"):
-            continue
-        install_loc = str(
-            obj.get("installLocation") or obj.get("InstallLocation") or obj.get("installPath") or ""
-        ).strip()
-        app_name = str(obj.get("appName") or obj.get("AppName") or obj.get("artifactId") or "").strip()
-        display_name = str(obj.get("displayName") or obj.get("DisplayName") or obj.get("title") or "").strip()
-        if not install_loc or not app_name:
-            continue
-        if not display_name:
-            display_name = Path(install_loc).name
-        if app_name.upper().startswith("UE_"):
-            continue
-        ns = str(obj.get("namespace") or obj.get("CatalogNamespace") or "").strip()
-        cid = str(obj.get("catalogItemId") or obj.get("CatalogItemId") or "").strip()
-        launch_rel = str(obj.get("launchExecutable") or obj.get("LaunchExecutable") or "").strip()
-        if ns and cid:
-            uri = f"com.epicgames.launcher://apps/{ns}%3A{cid}%3A{app_name}?action=launch&silent=true"
-        else:
-            uri = f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true"
-        items.append({
-            "name": display_name,
-            "install_dir": os.path.normpath(install_loc),
-            "launch_executable": launch_rel,
-            "app_name": app_name,
-            "launch_uri": uri,
-        })
-    return items
-
-
-def _discover_epic_manifest_paths() -> tuple:
-    """Return (item_dirs, jsonl_files) discovered from Windows Registry and standard Epic paths."""
-    item_dirs = []
-    jsonl_files = []
-    seen_d = set()
-    seen_j = set()
-
-    def _add_dir(p: Path):
-        k = norm_path_key(str(p))
-        if k and k not in seen_d and p.is_dir():
-            seen_d.add(k)
-            item_dirs.append(p)
-
-    def _add_jsonl(p: Path):
-        k = norm_path_key(str(p))
-        if k and k not in seen_j and p.is_file():
-            seen_j.add(k)
-            jsonl_files.append(p)
-
-    if winreg is not None:
-        for hive, sub in (
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Epic Games\EpicGamesLauncher"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Epic Games\EpicGamesLauncher"),
-            (winreg.HKEY_CURRENT_USER, r"Software\Epic Games\EpicGamesLauncher"),
-        ):
-            try:
-                with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as key:
-                    val, _ = winreg.QueryValueEx(key, "AppDataPath")
-                if val:
-                    ap = Path(str(val).strip().strip('"'))
-                    _add_dir(ap / "Manifests")
-                    _add_jsonl(ap / "installations.jsonl")
-            except OSError:
-                pass
-
-    p_data = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-    _add_dir(p_data / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests")
-    loc_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    _add_jsonl(loc_app / "com.epicgames.eglv2" / "installations.jsonl")
-    return item_dirs, jsonl_files
-
-
-def scan_epic_games(manifests_dir: Path = None, v2_jsonl_path: Path = None) -> list:
-    """Scan installed Epic Games titles from legacy .item manifests and Epic Launcher v2 installations.jsonl."""
-    raw_entries = []
-    if manifests_dir is not None or v2_jsonl_path is not None:
-        item_dirs = [Path(manifests_dir)] if (manifests_dir and Path(manifests_dir).is_dir()) else []
-        jsonl_files = [Path(v2_jsonl_path)] if (v2_jsonl_path and Path(v2_jsonl_path).is_file()) else []
-    else:
-        item_dirs, jsonl_files = _discover_epic_manifest_paths()
-
-    for mdir in item_dirs:
-        try:
-            for item_f in sorted(mdir.glob("*.item"), key=lambda p: p.name.lower()):
-                try:
-                    parsed = parse_epic_item_manifest(item_f.read_text(encoding="utf-8", errors="ignore"))
-                    if parsed:
-                        raw_entries.append(parsed)
-                except OSError:
-                    continue
-        except OSError:
-            continue
-
-    for jf in jsonl_files:
-        try:
-            raw_entries.extend(parse_epic_v2_installations_jsonl(jf.read_text(encoding="utf-8", errors="ignore")))
-        except OSError:
-            continue
-
-    records = []
-    for ent in raw_entries:
-        idir = ent["install_dir"]
-        if not os.path.isdir(idir):
-            continue
-        exe_path = ""
-        rel = ent.get("launch_executable", "")
-        if rel:
-            cand = Path(idir) / Path(rel.replace("\\", "/"))
-            if cand.is_file():
-                exe_path = os.path.normpath(str(cand))
-        if not exe_path:
-            exe_path = find_main_exe(Path(idir))
-        rec = make_game_record(
-            name=ent["name"],
-            exe_path=exe_path,
-            source="epic",
-            install_dir=idir,
-        )
-        rec["launch_uri"] = ent["launch_uri"]
-        if exe_path:
-            rec["watch_exe"] = os.path.basename(exe_path)
-        enrich_new_game_record(rec)
-        if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
-            rec["_platform_tag"] = "Epic Games"
-            records.append(rec)
-    return records
-
-
-def _read_gog_registry_entries() -> list:
-    r"""Enumerate installed GOG games from HKLM\SOFTWARE\(WOW6432Node\)GOG.com\Games."""
-    out = []
-    if winreg is None:
-        return out
-    seen_ids = set()
-    for sub in (r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"):
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub, 0, winreg.KEY_READ) as root_k:
-                idx = 0
-                while True:
-                    try:
-                        gid_name = winreg.EnumKey(root_k, idx)
-                        idx += 1
-                    except OSError:
-                        break
-                    if gid_name in seen_ids:
-                        continue
-                    try:
-                        with winreg.OpenKey(root_k, gid_name, 0, winreg.KEY_READ) as gk:
-                            row = {"game_id": gid_name}
-                            for kname in ("gameName", "path", "exe", "launchParam", "dependsOn"):
-                                try:
-                                    val, _ = winreg.QueryValueEx(gk, kname)
-                                    row[kname] = str(val or "").strip()
-                                except OSError:
-                                    row[kname] = ""
-                            seen_ids.add(gid_name)
-                            out.append(row)
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return out
-
-
-def scan_gog_games(reg_entries: list = None) -> list:
-    """Scan installed DRM-free GOG / GOG Galaxy games from Windows Registry."""
-    entries = list(reg_entries) if reg_entries is not None else _read_gog_registry_entries()
-    records = []
-    for row in entries:
-        if (row.get("dependsOn") or "").strip():
-            continue  # Skip GOG DLC packages
-        name = (row.get("gameName") or "").strip()
-        idir = (row.get("path") or "").strip()
-        exe_p = (row.get("exe") or "").strip()
-        args = (row.get("launchParam") or "").strip()
-        if idir and not os.path.isdir(idir):
-            continue
-        if exe_p and not os.path.isfile(exe_p):
-            cand = Path(idir) / exe_p if idir else Path(exe_p)
-            exe_p = str(cand) if cand.is_file() else ""
-        if not exe_p and idir:
-            exe_p = find_main_exe(Path(idir))
-        if not exe_p or not os.path.isfile(exe_p):
-            continue
-        rec = make_game_record(
-            name=name or pretty_name_from_exe(exe_p),
-            exe_path=exe_p,
-            source="gog",
-            install_dir=idir or os.path.dirname(exe_p),
-        )
-        if args:
-            rec["launch_args"] = args
-        enrich_new_game_record(rec)
-        if not is_duplicate_game(records, rec["exe_path"]):
-            rec["_platform_tag"] = "GOG"
-            records.append(rec)
-    return records
-
-
-def scan_riot_games(programdata_dir: Path = None, riot_client_override: str = "") -> list:
-    r"""Scan installed Riot Games titles from %PROGRAMDATA%\Riot Games\Metadata\*.product_settings.yaml."""
-    pdir = Path(programdata_dir) if programdata_dir is not None else Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-    meta_dir = pdir / "Riot Games" / "Metadata"
-    if not meta_dir.is_dir():
-        return []
-    riot_exe = riot_client_override or find_riot_client_exe(programdata_dir=pdir)
-    if not riot_exe or not os.path.isfile(riot_exe):
-        return []
-
-    records = []
-    try:
-        subdirs = sorted(meta_dir.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
-        return []
-
-    for sub in subdirs:
-        if not sub.is_dir():
-            continue
-        yaml_file = sub / f"{sub.name}.product_settings.yaml"
-        if not yaml_file.is_file():
-            yamls = list(sub.glob("*.product_settings.yaml"))
-            if not yamls:
-                continue
-            yaml_file = yamls[0]
-        try:
-            txt = yaml_file.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        m_path = re.search(r'product_install_full_path:\s*"?([^"\r\n]+)"?', txt)
-        if not m_path:
-            continue  # Uninstalled / leftover metadata folder
-        install_dir = os.path.normpath(m_path.group(1).strip())
-        if not os.path.isdir(install_dir):
-            continue
-        parts = sub.name.split(".", 1)
-        prod = parts[0].strip().lower()
-        patchline = parts[1].strip().lower() if len(parts) > 1 and parts[1].strip() else "live"
-        if not prod or prod in ("riot_client", "riotclient"):
-            continue
-        nice_name, watch_exe = RIOT_PRODUCT_WATCH_MAP.get(prod, (prod.replace("_", " ").title(), ""))
-        args = f"--launch-product={prod} --launch-patchline={patchline}"
-        rec = make_game_record(
-            name=nice_name,
-            exe_path=riot_exe,
-            source="riot",
-            install_dir=install_dir,
-        )
-        rec["launch_args"] = args
-        rec["riot_product"] = prod
-        if watch_exe:
-            rec["watch_exe"] = watch_exe
-        enrich_new_game_record(rec, riot_client_override=riot_exe, programdata_dir=pdir)
-        if not is_duplicate_game(records, rec["exe_path"], launch_args=rec["launch_args"], riot_product=prod):
-            rec["_platform_tag"] = "Riot Games"
-            records.append(rec)
-    return records
-
-
-def parse_xbox_gaming_root(raw_bytes: bytes, drive_root: str) -> str:
-    """Parse a Windows .GamingRoot marker file (RGBX header + UTF-16LE folder path) into an install root path."""
-    if not raw_bytes or len(raw_bytes) < 10:
-        return ""
-    body = raw_bytes[8:] if raw_bytes.startswith(b"RGBX") else raw_bytes
-    try:
-        decoded = body.decode("utf-16-le", errors="ignore")
-    except Exception:
-        return ""
-    cleaned = decoded.replace("\x00", "").strip().strip("\\/")
-    if not cleaned:
-        return ""
-    return os.path.normpath(os.path.join(drive_root, cleaned))
-
-
-def parse_xbox_game_manifest(xml_text: str) -> dict:
-    """Extract display name, executable relative path, identity name, and app id from MicrosoftGame.config or AppxManifest.xml."""
-    out = {"name": "", "executable": "", "identity_name": "", "app_id": ""}
-    if not xml_text:
-        return out
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return out
-
-    def _local(tag: str) -> str:
-        return tag.split("}", 1)[-1] if "}" in tag else tag
-
-    for elem in root.iter():
-        ltag = _local(elem.tag)
-        if ltag == "Identity":
-            if not out["identity_name"]:
-                out["identity_name"] = (elem.attrib.get("Name") or "").strip()
-        elif ltag == "ShellVisuals":
-            dn = (elem.attrib.get("DefaultDisplayName") or "").strip()
-            if dn and not dn.lower().startswith("ms-resource:"):
-                out["name"] = dn
-        elif ltag == "DisplayName" and not out["name"]:
-            dn = (elem.text or "").strip()
-            if dn and not dn.lower().startswith("ms-resource:"):
-                out["name"] = dn
-        elif ltag == "Executable" and not out["executable"]:
-            ex = (elem.attrib.get("Name") or "").strip()
-            if ex:
-                out["executable"] = ex
-            aid = (elem.attrib.get("Id") or "").strip()
-            if aid and not out["app_id"]:
-                out["app_id"] = aid
-        elif ltag == "Application":
-            aid = (elem.attrib.get("Id") or "").strip()
-            if aid and not out["app_id"]:
-                out["app_id"] = aid
-            ex = (elem.attrib.get("Executable") or "").strip()
-            if ex and not out["executable"]:
-                out["executable"] = ex
-    return out
-
-
-def _get_windows_appx_family_map() -> dict:
-    """Query {IdentityName_lower: PackageFamilyName} once via PowerShell on Windows for Xbox shell:AppsFolder URIs."""
-    if sys.platform != "win32":
-        return {}
-    try:
-        out = subprocess.check_output(
-            [
-                "powershell", "-NoProfile", "-Command",
-                "Get-AppxPackage | Select-Object Name,PackageFamilyName | ConvertTo-Json -Compress",
-            ],
-            text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            timeout=6,
-        ).strip()
-        if not out:
-            return {}
-        rows = json.loads(out)
-        if isinstance(rows, dict):
-            rows = [rows]
-        return {
-            str(r.get("Name") or "").strip().lower(): str(r.get("PackageFamilyName") or "").strip()
-            for r in rows
-            if r.get("Name") and r.get("PackageFamilyName")
-        }
-    except Exception:
-        return {}
-
-
-def _discover_xbox_roots() -> list:
-    roots = []
-    seen = set()
-    if sys.platform != "win32":
-        return roots
-    for drv_letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
-        drv = f"{drv_letter}:\\"
-        if not os.path.isdir(drv):
-            continue
-        gr = Path(drv) / ".GamingRoot"
-        if gr.is_file():
-            try:
-                parsed_root = parse_xbox_gaming_root(gr.read_bytes(), drv)
-                if parsed_root and os.path.isdir(parsed_root):
-                    k = norm_path_key(parsed_root)
-                    if k not in seen:
-                        seen.add(k)
-                        roots.append(Path(parsed_root))
-            except OSError:
-                pass
-        default_xb = Path(drv) / "XboxGames"
-        if default_xb.is_dir():
-            k = norm_path_key(str(default_xb))
-            if k not in seen:
-                seen.add(k)
-                roots.append(default_xb)
-    return roots
-
-
-def scan_xbox_games(xbox_roots: list = None, appx_family_map: dict = None) -> list:
-    """Scan installed Xbox / Microsoft Store PC games from .GamingRoot / XboxGames folders."""
-    roots = [Path(r) for r in xbox_roots] if xbox_roots is not None else _discover_xbox_roots()
-    if not roots:
-        return []
-    pfn_map = (
-        {k.lower(): v for k, v in appx_family_map.items()}
-        if appx_family_map is not None
-        else _get_windows_appx_family_map()
-    )
-    records = []
-    for root in roots:
-        if not root.is_dir():
-            continue
-        try:
-            game_dirs = sorted(root.iterdir(), key=lambda p: p.name.lower())
-        except OSError:
-            continue
-        for gdir in game_dirs:
-            if not gdir.is_dir():
-                continue
-            content_dir = gdir / "Content" if (gdir / "Content").is_dir() else gdir
-            meta = {"name": "", "executable": "", "identity_name": "", "app_id": ""}
-            for mf_name in ("MicrosoftGame.config", "AppxManifest.xml"):
-                mf = content_dir / mf_name
-                if mf.is_file():
-                    try:
-                        parsed = parse_xbox_game_manifest(mf.read_text(encoding="utf-8", errors="ignore"))
-                        for k, v in parsed.items():
-                            if v and not meta[k]:
-                                meta[k] = v
-                    except OSError:
-                        pass
-            if not meta["executable"] and not meta["identity_name"]:
-                continue
-            exe_path = ""
-            if meta["executable"]:
-                cand = content_dir / Path(meta["executable"].replace("\\", "/"))
-                if cand.is_file():
-                    exe_path = os.path.normpath(str(cand))
-            if not exe_path:
-                exe_path = find_main_exe(content_dir)
-
-            pfn = pfn_map.get(meta["identity_name"].lower(), "") if meta["identity_name"] else ""
-            launch_uri = f"shell:AppsFolder\\{pfn}!{meta['app_id'] or 'App'}" if pfn else ""
-            if not launch_uri and not exe_path:
-                continue
-
-            rec = make_game_record(
-                name=meta["name"] or gdir.name,
-                exe_path=exe_path,
-                source="xbox",
-                install_dir=str(content_dir),
-            )
-            if launch_uri:
-                rec["launch_uri"] = launch_uri
-            if exe_path:
-                rec["watch_exe"] = os.path.basename(exe_path)
-            enrich_new_game_record(rec)
-            if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
-                rec["_platform_tag"] = "Xbox"
-                records.append(rec)
-    return records
-
-
-def _read_ubisoft_registry_entries() -> list:
-    r"""Enumerate installed Ubisoft Connect games from HKLM\SOFTWARE\(WOW6432Node\)Ubisoft\Launcher\Installs."""
-    out = []
-    if winreg is None:
-        return out
-    seen_ids = set()
-    for sub in (r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs", r"SOFTWARE\Ubisoft\Launcher\Installs"):
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub, 0, winreg.KEY_READ) as root_k:
-                idx = 0
-                while True:
-                    try:
-                        uid = winreg.EnumKey(root_k, idx)
-                        idx += 1
-                    except OSError:
-                        break
-                    if uid in seen_ids:
-                        continue
-                    try:
-                        with winreg.OpenKey(root_k, uid, 0, winreg.KEY_READ) as gk:
-                            idir, _ = winreg.QueryValueEx(gk, "InstallDir")
-                        idir_s = str(idir or "").strip().strip('"')
-                        if idir_s:
-                            seen_ids.add(uid)
-                            out.append({"install_id": uid, "install_dir": idir_s, "name": ""})
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return out
-
-
-def scan_ubisoft_games(reg_entries: list = None) -> list:
-    """Scan installed Ubisoft Connect PC games from local Windows Registry entries (zero login)."""
-    entries = list(reg_entries) if reg_entries is not None else _read_ubisoft_registry_entries()
-    records = []
-    for row in entries:
-        uid = str(row.get("install_id") or "").strip()
-        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
-        if not idir or not os.path.isdir(idir):
-            continue
-        exe_p = find_main_exe(Path(idir))
-        name = (row.get("name") or "").strip() or Path(idir).name
-        if not name:
-            continue
-        rec = make_game_record(name=name, exe_path=exe_p, source="ubisoft", install_dir=idir)
-        if uid.isdigit():
-            rec["launch_uri"] = f"uplay://launch/{uid}/0"
-        if exe_p:
-            rec["watch_exe"] = os.path.basename(exe_p)
-        enrich_new_game_record(rec)
-        if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
-            rec["_platform_tag"] = "Ubisoft"
-            records.append(rec)
-    return records
-
-
-def _read_ea_registry_entries() -> list:
-    r"""Enumerate installed EA App / Origin games from HKLM\SOFTWARE\(WOW6432Node\)EA Games & Uninstall keys."""
-    out = []
-    if winreg is None:
-        return out
-    seen_dirs = set()
-    for sub in (r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games", r"SOFTWARE\WOW6432Node\Origin Games", r"SOFTWARE\Origin Games"):
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub, 0, winreg.KEY_READ) as root_k:
-                idx = 0
-                while True:
-                    try:
-                        gkey = winreg.EnumKey(root_k, idx)
-                        idx += 1
-                    except OSError:
-                        break
-                    try:
-                        with winreg.OpenKey(root_k, gkey, 0, winreg.KEY_READ) as gk:
-                            idir = ""
-                            dname = gkey
-                            for vname in ("Install Dir", "InstallLocation", "InstallDir"):
-                                try:
-                                    v, _ = winreg.QueryValueEx(gk, vname)
-                                    if v:
-                                        idir = str(v).strip().strip('"')
-                                        break
-                                except OSError:
-                                    pass
-                            try:
-                                dn, _ = winreg.QueryValueEx(gk, "DisplayName")
-                                if dn:
-                                    dname = str(dn).strip()
-                            except OSError:
-                                pass
-                            if idir:
-                                dk = norm_path_key(idir)
-                                if dk and dk not in seen_dirs:
-                                    seen_dirs.add(dk)
-                                    out.append({"name": dname, "install_dir": idir})
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return out
-
-
-def scan_ea_games(reg_entries: list = None) -> list:
-    """Scan installed EA App / Origin games from local Windows Registry entries (zero login)."""
-    entries = list(reg_entries) if reg_entries is not None else _read_ea_registry_entries()
-    records = []
-    for row in entries:
-        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
-        if not idir or not os.path.isdir(idir):
-            continue
-        exe_p = find_main_exe(Path(idir))
-        if not exe_p or not os.path.isfile(exe_p):
-            continue
-        name = (row.get("name") or "").strip() or Path(idir).name
-        if "ea app" in name.lower() or name.lower() == "origin":
-            continue
-        rec = make_game_record(name=name, exe_path=exe_p, source="ea", install_dir=idir)
-        rec["watch_exe"] = os.path.basename(exe_p)
-        enrich_new_game_record(rec)
-        if not is_duplicate_game(records, rec["exe_path"]):
-            rec["_platform_tag"] = "EA App"
-            records.append(rec)
-    return records
-
-
-def _read_battlenet_uninstall_entries() -> list:
-    """Enumerate installed Battle.net / Blizzard games from Windows Uninstall Registry entries."""
-    out = []
-    if winreg is None:
-        return out
-    seen_dirs = set()
-    for hive, sub in (
-        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
-    ):
-        try:
-            with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as root_k:
-                idx = 0
-                while True:
-                    try:
-                        kname = winreg.EnumKey(root_k, idx)
-                        idx += 1
-                    except OSError:
-                        break
-                    try:
-                        with winreg.OpenKey(root_k, kname, 0, winreg.KEY_READ) as gk:
-                            pub = ""
-                            dname = ""
-                            iloc = ""
-                            unins = ""
-                            for rn, attr in (("Publisher", "pub"), ("DisplayName", "dname"), ("InstallLocation", "iloc"), ("UninstallString", "unins")):
-                                try:
-                                    v, _ = winreg.QueryValueEx(gk, rn)
-                                    val_s = str(v or "").strip()
-                                    if attr == "pub": pub = val_s
-                                    elif attr == "dname": dname = val_s
-                                    elif attr == "iloc": iloc = val_s.strip('"')
-                                    elif attr == "unins": unins = val_s
-                                except OSError:
-                                    pass
-                            is_bnet = ("blizzard" in pub.lower()) or ("battle.net" in unins.lower() and "--uid=" in unins.lower())
-                            if not is_bnet or not iloc or not dname or dname.lower() == "battle.net":
-                                continue
-                            uid_m = re.search(r"--uid=([a-zA-Z0-9_]+)", unins)
-                            dk = norm_path_key(iloc)
-                            if dk and dk not in seen_dirs:
-                                seen_dirs.add(dk)
-                                out.append({
-                                    "name": dname,
-                                    "install_dir": iloc,
-                                    "product_code": uid_m.group(1) if uid_m else "",
-                                })
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return out
-
-
-def scan_battlenet_games(uninstall_entries: list = None) -> list:
-    """Scan installed Battle.net / Blizzard PC games from local Registry entries (zero login)."""
-    entries = list(uninstall_entries) if uninstall_entries is not None else _read_battlenet_uninstall_entries()
-    records = []
-    for row in entries:
-        idir = os.path.normpath(str(row.get("install_dir") or "").strip().strip('"'))
-        if not idir or not os.path.isdir(idir):
-            continue
-        exe_p = find_main_exe(Path(idir))
-        if not exe_p or not os.path.isfile(exe_p):
-            continue
-        name = (row.get("name") or "").strip() or Path(idir).name
-        if name.lower() == "battle.net":
-            continue
-        rec = make_game_record(name=name, exe_path=exe_p, source="battlenet", install_dir=idir)
-        pcode = str(row.get("product_code") or "").strip()
-        if pcode:
-            rec["launch_uri"] = f"battlenet://{pcode}"
-        rec["watch_exe"] = os.path.basename(exe_p)
-        enrich_new_game_record(rec)
-        if not is_duplicate_game(records, rec["exe_path"], launch_uri=rec["launch_uri"]):
-            rec["_platform_tag"] = "Battle.net"
-            records.append(rec)
-    return records
-
-
-def scan_all_storefront_games(
-    stores=("epic", "gog", "riot", "xbox", "ubisoft", "ea", "battlenet"),
-    epic_manifests_dir: Path = None,
-    epic_v2_jsonl: Path = None,
-    gog_reg_entries: list = None,
-    riot_programdata_dir: Path = None,
-    riot_client_override: str = "",
-    xbox_roots: list = None,
-    xbox_appx_map: dict = None,
-    ubisoft_reg_entries: list = None,
-    ea_reg_entries: list = None,
-    battlenet_entries: list = None,
-) -> list:
-    """Run all selected native zero-login storefront scanners and return a deduplicated list of game records."""
-    wanted = {s.lower() for s in (stores or ())}
-    combined = []
-
-    def _extend_unique(items: list):
-        for rec in items:
-            if not is_duplicate_game(
-                combined,
-                rec.get("exe_path", ""),
-                rec.get("steam_appid"),
-                launch_args=rec.get("launch_args", ""),
-                launch_uri=rec.get("launch_uri", ""),
-                riot_product=rec.get("riot_product", ""),
-            ):
-                combined.append(rec)
-
-    if "epic" in wanted:
-        _extend_unique(scan_epic_games(manifests_dir=epic_manifests_dir, v2_jsonl_path=epic_v2_jsonl))
-    if "gog" in wanted:
-        _extend_unique(scan_gog_games(reg_entries=gog_reg_entries))
-    if "riot" in wanted:
-        _extend_unique(scan_riot_games(programdata_dir=riot_programdata_dir, riot_client_override=riot_client_override))
-    if "xbox" in wanted:
-        _extend_unique(scan_xbox_games(xbox_roots=xbox_roots, appx_family_map=xbox_appx_map))
-    if "ubisoft" in wanted:
-        _extend_unique(scan_ubisoft_games(reg_entries=ubisoft_reg_entries))
-    if "ea" in wanted:
-        _extend_unique(scan_ea_games(reg_entries=ea_reg_entries))
-    if "battlenet" in wanted:
-        _extend_unique(scan_battlenet_games(uninstall_entries=battlenet_entries))
-    return combined
-
-
-# =============================================================================
-# Steam Historical Playtime Importer (localconfig.vdf)
-# =============================================================================
-
-
-def parse_steam_localconfig_playtime(vdf_text: str) -> dict:
-    """Parse Steam userdata/<id>/config/localconfig.vdf to extract {appid: {'playtime_sec', 'last_played'}}."""
-    if not vdf_text:
-        return {}
-    tokens = re.findall(r'"([^"]*)"|(\{)|(\})', vdf_text)
-    stack = []
-    pending_key = None
-    out = {}
-    apps_depth = None
-    cur_appid = ""
-    cur_pt_sec = 0
-    cur_last = 0
-
-    for qstr, lbrace, rbrace in tokens:
-        if lbrace:
-            blk_name = (pending_key or "").strip()
-            stack.append(blk_name)
-            depth = len(stack)
-            if apps_depth is None and blk_name.lower() == "apps":
-                # Guard: localconfig.vdf nests Software -> Valve -> Steam -> apps
-                if any(s.lower() == "steam" for s in stack[:-1]):
-                    apps_depth = depth
-            elif apps_depth is not None and depth == apps_depth + 1 and blk_name.isdigit():
-                cur_appid = blk_name
-                cur_pt_sec = 0
-                cur_last = 0
-            pending_key = None
-        elif rbrace:
-            depth = len(stack)
-            if apps_depth is not None and depth == apps_depth + 1 and cur_appid:
-                if cur_pt_sec > 0 or cur_last > 0:
-                    prev = out.get(cur_appid)
-                    if prev is None:
-                        out[cur_appid] = {"playtime_sec": cur_pt_sec, "last_played": cur_last}
-                    else:
-                        prev["playtime_sec"] = max(prev["playtime_sec"], cur_pt_sec)
-                        prev["last_played"] = max(prev["last_played"], cur_last)
-                cur_appid = ""
-                cur_pt_sec = 0
-                cur_last = 0
-            elif apps_depth is not None and depth == apps_depth:
-                apps_depth = None
-            if stack:
-                stack.pop()
-            pending_key = None
-        else:
-            if apps_depth is not None and len(stack) == apps_depth + 1 and cur_appid:
-                if pending_key is None:
-                    pending_key = qstr
-                else:
-                    kl = pending_key.lower()
-                    val_s = qstr.strip()
-                    if kl == "playtime" and val_s.isdigit():
-                        cur_pt_sec = max(cur_pt_sec, int(val_s) * 60)
-                    elif kl == "lastplayed" and val_s.isdigit():
-                        cur_last = max(cur_last, int(val_s))
-                    pending_key = None
-            else:
-                pending_key = qstr
-    return out
-
-
-def read_steam_local_playtimes(steam_dir: Path = None) -> dict:
-    """Read and merge Steam historical playtime from all local userdata/*/config/localconfig.vdf files."""
-    sdir = steam_dir if steam_dir is not None else get_steam_path()
-    if not sdir:
-        return {}
-    udir = Path(sdir) / "userdata"
-    if not udir.is_dir():
-        return {}
-    merged = {}
-    try:
-        for cfg in udir.glob("*/config/localconfig.vdf"):
-            try:
-                parsed = parse_steam_localconfig_playtime(cfg.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
-                continue
-            for appid, info in parsed.items():
-                prev = merged.get(appid)
-                if prev is None:
-                    merged[appid] = dict(info)
-                else:
-                    prev["playtime_sec"] = max(prev["playtime_sec"], info["playtime_sec"])
-                    prev["last_played"] = max(prev["last_played"], info["last_played"])
-    except OSError:
-        pass
-    return merged
-
-
-def apply_steam_playtime_map(games: list, playtime_map: dict) -> int:
-    """Apply Steam historical playtime & last_played to matching Steam games without lowering local values."""
-    if not games or not playtime_map:
-        return 0
-    updated = 0
-    for g in games:
-        sid = str(g.get("steam_appid") or "").strip()
-        if not sid or sid not in playtime_map:
-            continue
-        info = playtime_map[sid]
-        changed = False
-        st_sec = int(info.get("playtime_sec") or 0)
-        if st_sec > int(g.get("playtime_sec") or 0):
-            g["playtime_sec"] = st_sec
-            changed = True
-        st_lp = int(info.get("last_played") or 0)
-        if st_lp > int(g.get("last_played") or 0):
-            g["last_played"] = st_lp
-            changed = True
-        if changed:
-            updated += 1
-    return updated
-
-
-# =============================================================================
-# 1-Click Library Backup & Restore (.zip) + Per-Game Save Folder Backups
-# =============================================================================
-
-
-_PORTABLE_TOKEN = "__GAMESBAI_DATA__/"
-
-
-def _to_portable_asset_path(raw_path: str, data_dir: Path) -> str:
-    s = (raw_path or "").strip()
-    if not s:
-        return ""
-    try:
-        rel = Path(s).resolve().relative_to(Path(data_dir).resolve())
-        return _PORTABLE_TOKEN + rel.as_posix()
-    except Exception:
-        return s
-
-
-def _from_portable_asset_path(raw_path: str, data_dir: Path) -> str:
-    s = (raw_path or "").strip()
-    if s.startswith(_PORTABLE_TOKEN):
-        rel = s[len(_PORTABLE_TOKEN):].lstrip("/\\")
-        return os.path.normpath(str(Path(data_dir) / Path(rel)))
-    return s
-
-
-def export_library_backup_zip(data: dict, dest_zip: Path, data_dir: Path = DATA_DIR) -> dict:
-    """Export library.json, custom covers, heroes, icons, and custom .wav sounds into a portable .zip archive."""
-    dest = Path(dest_zip)
-    ddir = Path(data_dir)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    snap = json.loads(json.dumps(data))
-    for g in snap.get("games", []):
-        for key in ("cover_path", "hero_path", "icon_path"):
-            if g.get(key):
-                g[key] = _to_portable_asset_path(g[key], ddir)
-
-    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-    file_count = 0
-    try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            zf.writestr("library.json", json.dumps(snap, ensure_ascii=False, indent=2))
-            file_count += 1
-            for sub_name in ("covers", "heroes", "icons", "sounds"):
-                sub_dir = ddir / sub_name
-                if not sub_dir.is_dir():
-                    continue
-                for root, _dirs, files in os.walk(sub_dir):
-                    for fn in files:
-                        if sub_name == "sounds" and (fn.startswith("sfx_") or fn.startswith(".cache_")):
-                            continue
-                        fp = Path(root) / fn
-                        try:
-                            if fp.is_symlink() or not fp.is_file():
-                                continue
-                            arc = fp.relative_to(ddir).as_posix()
-                            zf.write(fp, arcname=arc)
-                            file_count += 1
-                        except OSError:
-                            continue
-        os.replace(tmp, dest)
-        return {"zip_path": str(dest), "files": file_count, "bytes": int(dest.stat().st_size)}
-    except Exception:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-def restore_library_backup_zip(
-    src_zip: Path,
-    reg_path: str = APP_REG_PATH,
-    data_dir: Path = DATA_DIR,
-    fallback_file: Path = None,
-) -> dict:
-    """Restore library.json and custom assets from a GamesBai backup .zip (with zip-slip path-traversal protection)."""
-    zpath = Path(src_zip)
-    ddir = Path(data_dir).resolve()
-    if not zpath.is_file():
-        raise FileNotFoundError("Backup archive does not exist.")
-
-    allowed_prefixes = ("covers/", "heroes/", "icons/", "sounds/")
-    restored_assets = 0
-    raw_lib = None
-
-    with zipfile.ZipFile(zpath, "r") as zf:
-        for info in zf.infolist():
-            name = info.filename.replace("\\", "/")
-            if name.startswith("/") or ".." in Path(name).parts or re.match(r"^[a-zA-Z]:", name):
-                raise ValueError(f"Unsafe path in backup archive: {name}")
-            if info.is_dir():
-                continue
-            if name == "library.json":
-                raw_lib = json.loads(zf.read(info).decode("utf-8"))
-                continue
-            if any(name.startswith(pref) for pref in allowed_prefixes):
-                target = (ddir / Path(name)).resolve()
-                if ddir not in target.parents:
-                    raise ValueError(f"Unsafe target outside data directory: {name}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(info))
-                restored_assets += 1
-
-    if not isinstance(raw_lib, dict) or "games" not in raw_lib:
-        raise ValueError("Backup archive does not contain a valid library.json.")
-
-    for g in raw_lib.get("games", []):
-        for key in ("cover_path", "hero_path", "icon_path"):
-            if g.get(key):
-                g[key] = _from_portable_asset_path(g[key], ddir)
-
-    normalized = normalize_data_schema(raw_lib)
-    save_data(normalized, reg_path=reg_path, fallback_file=fallback_file)
-    return {
-        "data": normalized,
-        "games_count": len(normalized.get("games", [])),
-        "restored_assets": restored_assets,
-    }
-
-
-def _safe_game_slug(name: str, gid: str = "") -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "_", (name or "game").strip()).strip("_").lower()[:40]
-    short_id = re.sub(r"[^a-zA-Z0-9]", "", (gid or ""))[:6].lower()
-    if slug and short_id:
-        return f"{slug}_{short_id}"
-    return slug or short_id or "game"
-
-
-def backup_game_save_folder(
-    game: dict,
-    backups_root: Path = SAVE_BACKUPS_DIR,
-    keep_latest: int = 5,
-    max_bytes: int = 250 * 1024 * 1024,
-) -> dict:
-    """Create a timestamped .zip backup of a game's configured save folder with rolling retention."""
-    save_dir = (game.get("save_dir") or "").strip() if isinstance(game, dict) else ""
-    if not save_dir or not os.path.isdir(save_dir):
-        return {"ok": False, "error": "Save folder does not exist.", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
-    if not _is_safe_game_install_dir(save_dir):
-        return {"ok": False, "error": "Selected save folder is too broad (drive/user root).", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
-
-    sroot = Path(save_dir)
-    slug = _safe_game_slug(game.get("name", "game"), game.get("id", ""))
-    out_dir = Path(backups_root) / slug
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
-    dest = out_dir / f"{slug}_{ts_str}.zip"
-    tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-
-    files_added = 0
-    total_raw = 0
-    try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            for root, _dirs, files in os.walk(sroot):
-                for fn in files:
-                    fp = Path(root) / fn
-                    try:
-                        if fp.is_symlink() or not fp.is_file():
-                            continue
-                        sz = fp.stat().st_size
-                        if total_raw + sz > max_bytes:
-                            raise ValueError("Save folder exceeds 250 MB backup limit.")
-                        arc = fp.relative_to(sroot).as_posix()
-                        zf.write(fp, arcname=arc)
-                        total_raw += sz
-                        files_added += 1
-                    except OSError:
-                        continue
-        if files_added == 0:
-            tmp.unlink(missing_ok=True)
-            return {"ok": False, "error": "Save folder is empty.", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
-        os.replace(tmp, dest)
-    except Exception as exc:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return {"ok": False, "error": str(exc), "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
-
-    pruned = 0
-    keep_n = max(1, int(keep_latest))
-    existing = sorted(out_dir.glob("*.zip"), key=lambda p: p.name, reverse=True)
-    for old_zip in existing[keep_n:]:
-        try:
-            old_zip.unlink()
-            pruned += 1
-        except OSError:
-            pass
-
-    return {
-        "ok": True,
-        "error": "",
-        "zip_path": str(dest),
-        "files": files_added,
-        "bytes": int(dest.stat().st_size),
-        "pruned": pruned,
-    }
-
-
-def list_game_save_backups(game: dict, backups_root: Path = SAVE_BACKUPS_DIR) -> list:
-    """Return existing save-backup .zip paths for `game`, newest first."""
-    if not isinstance(game, dict):
-        return []
-    slug = _safe_game_slug(game.get("name", "game"), game.get("id", ""))
-    out_dir = Path(backups_root) / slug
-    if not out_dir.is_dir():
-        return []
-    return [str(p) for p in sorted(out_dir.glob("*.zip"), key=lambda p: p.name, reverse=True)]
-
-
 def find_missing_games(games: list, steam_libs: list = None) -> list:
     """Return all games whose executable or install folder is currently missing on disk."""
     if not games:
         return []
     return [g for g in games if is_game_missing(g, steam_libs=steam_libs)]
+

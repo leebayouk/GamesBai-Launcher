@@ -1,5 +1,7 @@
 """Reusable PySide6 Qt6 widgets, animation frame clock, and pixmap/icon caches."""
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import datetime
 import math
 import os
 import sys
@@ -14,6 +16,7 @@ from .constants import (
     SMOOTH_INTERVAL_MS,
     SVG_ICONS,
     THEMES,
+    THUMB_CACHE_DIR,
     ANIMATED_COVER_MODES,
     TILE_ASPECT_MODES,
     WM_HOTKEY,
@@ -33,6 +36,8 @@ from .core import (
     compute_movie_scaled_size,
     compute_tile_dimensions,
     compute_virtual_grid_layout,
+    compute_virtual_list_layout,
+    evict_disk_thumb_cache,
     ease_out_back,
     ease_out_cubic,
     exp_damp,
@@ -41,15 +46,17 @@ from .core import (
     fmt_bytes,
     fmt_last_played,
     fmt_playtime,
+    get_game_save_backup_summary,
     get_motion_profile,
     is_animated_image_file,
     is_game_missing,
     make_variant_label,
     resolve_graphics_target_exe,
     resource_path,
-    save_data,
+    prune_thumb_cache,
     should_supersede_toast,
     spring_step,
+    thumb_cache_path,
 )
 
 _PYSIDE6_IMPORT_ERR = ""
@@ -60,6 +67,7 @@ try:
         QEvent,
         QFileInfo,
         QMimeData,
+        QObject,
         QPoint,
         QPointF,
         QRect,
@@ -379,6 +387,7 @@ if HAS_PYSIDE6:
             _COVER_ART_CACHE.pop(k, None)
         for k in [k for k in _COVER_DOM_COLOR_CACHE if k[0] == path or norm_path_key(k[0]) == nk]:
             _COVER_DOM_COLOR_CACHE.pop(k, None)
+        evict_disk_thumb_cache(path)
 
     def evict_cached_icon_path(path: str):
         if not path:
@@ -387,8 +396,157 @@ if HAS_PYSIDE6:
         for k in [k for k in _TILE_ICON_CACHE if k[1] == path or norm_path_key(k[1]) == nk]:
             _TILE_ICON_CACHE.pop(k, None)
 
+    _THUMB_WRITE_COUNTER = [0]
+
+    def _decode_cover_qimage(cover_path: str, mt: int, tw: int, th: int, is_missing: bool = False):
+        """Thread-safe cover QImage decoder with persistent disk thumbnail cache & QImageReader decode scaling."""
+        if not cover_path or not os.path.isfile(cover_path):
+            return None
+        disk_p = thumb_cache_path(cover_path, mt, tw, th, is_missing=is_missing, cache_dir=THUMB_CACHE_DIR)
+        if disk_p.is_file():
+            cached_im = QImage(str(disk_p))
+            if not cached_im.isNull():
+                return cached_im.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+
+        img = None
+        if not cover_path.lower().endswith(".ico"):
+            try:
+                reader = QImageReader(cover_path)
+                reader.setAutoTransform(True)
+                src_sz = reader.size()
+                if src_sz.isValid() and src_sz.width() > 0 and src_sz.height() > 0:
+                    sw, sh = compute_movie_scaled_size(src_sz.width(), src_sz.height(), tw, th)
+                    if sw < src_sz.width() or sh < src_sz.height():
+                        reader.setScaledSize(QSize(sw, sh))
+                    cand_im = reader.read()
+                    if not cand_im.isNull():
+                        img = cand_im
+            except Exception:
+                img = None
+        else:
+            try:
+                raw = Path(cover_path).read_bytes()
+                frame_bytes, _, _ = extract_best_ico_frame(raw)
+                cand_im = QImage()
+                if cand_im.loadFromData(QByteArray(frame_bytes)) and not cand_im.isNull():
+                    img = cand_im
+            except Exception:
+                img = None
+        if img is None or img.isNull():
+            cand_im = QImage(cover_path)
+            if cand_im.isNull():
+                return None
+            img = cand_im
+        if is_missing:
+            img = img.convertToFormat(QImage.Format.Format_Grayscale8)
+        if img.width() != tw or img.height() != th:
+            if not (img.width() >= tw and img.height() >= th and (img.width() == tw or img.height() == th)):
+                img = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            cx0 = max(0, (img.width() - tw) // 2)
+            cy0 = max(0, (img.height() - th) // 2)
+            img = img.copy(cx0, cy0, min(tw, img.width()), min(th, img.height()))
+        img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        try:
+            THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp_p = disk_p.with_suffix(f".tmp.{os.getpid()}.png")
+            if img.save(str(tmp_p), "PNG"):
+                os.replace(tmp_p, disk_p)
+                _THUMB_WRITE_COUNTER[0] += 1
+                if (_THUMB_WRITE_COUNTER[0] % 40) == 0:
+                    prune_thumb_cache(THUMB_CACHE_DIR)
+            else:
+                tmp_p.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return img
+
+    class _AsyncThumbBridge(QObject):
+        """Background QImage decoder that uploads decoded covers to QPixmap on the Qt UI thread."""
+        cover_decoded = Signal(tuple, object)
+
+        def __init__(self):
+            super().__init__()
+            self._pool = None
+            self._pending = {}  # ckey -> [callbacks]
+            self.cover_decoded.connect(self._on_cover_decoded)
+
+        def _ensure_pool(self):
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gb_thumb")
+            return self._pool
+
+        def request_cover(self, cover_path: str, tw: int, th: int, is_missing: bool, callback):
+            if not cover_path or not os.path.isfile(cover_path):
+                return None
+            mt = _safe_mtime_ns(cover_path)
+            if mt <= 0:
+                return None
+            tw_i, th_i = max(48, int(tw)), max(48, int(th))
+            ckey = (cover_path, mt, tw_i, th_i, bool(is_missing))
+            if ckey in _COVER_ART_CACHE:
+                val = _COVER_ART_CACHE.pop(ckey)
+                _COVER_ART_CACHE[ckey] = val
+                return val
+            cbs = self._pending.get(ckey)
+            if cbs is not None:
+                cbs.append(callback)
+                return None
+            self._pending[ckey] = [callback]
+            def _worker():
+                im = _decode_cover_qimage(cover_path, mt, tw_i, th_i, is_missing=is_missing)
+                try:
+                    self.cover_decoded.emit(ckey, im)
+                except RuntimeError:
+                    pass
+            try:
+                self._ensure_pool().submit(_worker)
+            except RuntimeError:
+                self._pending.pop(ckey, None)
+            return None
+
+        def _on_cover_decoded(self, ckey: tuple, img):
+            cbs = self._pending.pop(ckey, ())
+            pm = None
+            if img is not None and hasattr(img, "isNull") and not img.isNull():
+                pm = QPixmap.fromImage(img)
+                if pm.isNull():
+                    pm = None
+            if pm is not None:
+                if len(_COVER_ART_CACHE) >= 96:
+                    _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
+                _COVER_ART_CACHE[ckey] = pm
+            for cb in cbs:
+                try:
+                    cb(ckey, pm)
+                except RuntimeError:
+                    pass
+
+        def shutdown(self):
+            self._pending.clear()
+            if self._pool is not None:
+                try:
+                    self._pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+                self._pool = None
+
+    _ASYNC_THUMB_BRIDGE = None
+
+    def _get_async_thumb_bridge():
+        global _ASYNC_THUMB_BRIDGE
+        if _ASYNC_THUMB_BRIDGE is None:
+            _ASYNC_THUMB_BRIDGE = _AsyncThumbBridge()
+        return _ASYNC_THUMB_BRIDGE
+
+    def request_async_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool, callback):
+        return _get_async_thumb_bridge().request_cover(cover_path, target_w, target_h, is_missing, callback)
+
+    def shutdown_async_thumb_pool():
+        if _ASYNC_THUMB_BRIDGE is not None:
+            _ASYNC_THUMB_BRIDGE.shutdown()
+
     def get_cached_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool = False):
-        """Load, center-crop-scale, and LRU-cache full-bleed cover art pixmaps for game tiles."""
+        """Load, center-crop-scale, and LRU-cache full-bleed cover art pixmaps with persistent disk thumbnail cache."""
         if not cover_path or not os.path.isfile(cover_path):
             return None
         mt = _safe_mtime_ns(cover_path)
@@ -401,41 +559,21 @@ if HAS_PYSIDE6:
             val = _COVER_ART_CACHE.pop(ckey)
             _COVER_ART_CACHE[ckey] = val
             return val
-        scaled = None
-        if not cover_path.lower().endswith(".ico"):
-            try:
-                reader = QImageReader(cover_path)
-                reader.setAutoTransform(True)
-                src_sz = reader.size()
-                if src_sz.isValid() and src_sz.width() > 0 and src_sz.height() > 0:
-                    sw, sh = compute_movie_scaled_size(src_sz.width(), src_sz.height(), tw, th)
-                    if sw < src_sz.width() or sh < src_sz.height():
-                        reader.setScaledSize(QSize(sw, sh))
-                    img = reader.read()
-                    if not img.isNull():
-                        if is_missing:
-                            img = img.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
-                                QImage.Format.Format_ARGB32_Premultiplied
-                            )
-                        pm_fast = QPixmap.fromImage(img)
-                        if not pm_fast.isNull():
-                            scaled = (
-                                pm_fast
-                                if (pm_fast.width() >= tw and pm_fast.height() >= th and (pm_fast.width() == tw or pm_fast.height() == th))
-                                else pm_fast.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                            )
-            except Exception:
-                scaled = None
-        if scaled is None:
+        img = _decode_cover_qimage(cover_path, mt, tw, th, is_missing=is_missing)
+        if img is None or img.isNull():
             pm = load_best_pixmap(cover_path)
             if pm is None or pm.isNull():
                 return None
             if is_missing:
                 pm = to_grayscale(pm)
             scaled = pm.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-        cx0 = max(0, (scaled.width() - tw) // 2)
-        cy0 = max(0, (scaled.height() - th) // 2)
-        cropped = scaled.copy(cx0, cy0, min(tw, scaled.width()), min(th, scaled.height()))
+            cx0 = max(0, (scaled.width() - tw) // 2)
+            cy0 = max(0, (scaled.height() - th) // 2)
+            cropped = scaled.copy(cx0, cy0, min(tw, scaled.width()), min(th, scaled.height()))
+        else:
+            cropped = QPixmap.fromImage(img)
+            if cropped.isNull():
+                return None
         if len(_COVER_ART_CACHE) >= 96:
             _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
         _COVER_ART_CACHE[ckey] = cropped
@@ -1159,6 +1297,131 @@ if HAS_PYSIDE6:
                     pass
             self.clear_tiles()
 
+    class VirtualizedListView(QWidget):
+        """Viewport-virtualized List View that only materializes visible + overscan GameListRow widgets."""
+        def __init__(self, scroll_area, row_h: int = 76, v_spacing: int = 10, overscan_rows: int = 3, parent=None):
+            super().__init__(parent)
+            self._scroll_area = scroll_area
+            self._row_h = max(48, int(row_h))
+            self._v_spacing = max(0, int(v_spacing))
+            self._overscan_rows = max(1, int(overscan_rows))
+            self._games = []
+            self._gid_to_idx = {}
+            self._row_factory = None
+            self._on_materialize = None
+            self._on_release = None
+            self._active_rows = {}  # gid -> GameListRow
+            self.setStyleSheet("background: transparent;")
+            if self._scroll_area is not None:
+                self._scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+
+        def set_items(self, games: list, row_factory, on_materialize=None, on_release=None):
+            self.clear_rows()
+            self._games = list(games or ())
+            self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
+            self._row_factory = row_factory
+            self._on_materialize = on_materialize
+            self._on_release = on_release
+            self.sync_viewport()
+
+        def get_gid_y_range(self, gid: str):
+            idx = self._gid_to_idx.get(gid)
+            if idx is None:
+                return None
+            y = idx * (self._row_h + self._v_spacing)
+            return y, y + self._row_h
+
+        def _on_scroll_changed(self, _val: int):
+            if self._games and self.isVisible():
+                self.sync_viewport()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if self._games:
+                self.sync_viewport()
+
+        def _viewport_metrics(self) -> tuple:
+            vw = self.width()
+            vh = 720
+            sy = 0
+            if self._scroll_area is not None:
+                vp = self._scroll_area.viewport()
+                if vp is not None:
+                    if vw <= 0:
+                        vw = max(320, vp.width() - 48)
+                    vh = max(self._row_h, vp.height())
+                bar_y = self._scroll_area.verticalScrollBar().value()
+                content_w = self._scroll_area.widget()
+                top_off = self.mapTo(content_w, QPoint(0, 0)).y() if content_w is not None else 0
+                sy = max(0, bar_y - top_off)
+            if vw <= 0:
+                vw = 820
+            return vw, vh, sy
+
+        def sync_viewport(self):
+            n = len(self._games)
+            vw, vh, sy = self._viewport_metrics()
+            lay = compute_virtual_list_layout(
+                item_count=n,
+                viewport_height=vh,
+                scroll_y=sy,
+                row_h=self._row_h,
+                v_spacing=self._v_spacing,
+                overscan_rows=self._overscan_rows,
+            )
+            tot_h = max(0, int(lay["total_height"]))
+            if self.minimumHeight() != tot_h or self.maximumHeight() != tot_h:
+                self.setFixedHeight(tot_h)
+            if n == 0 or self._row_factory is None:
+                self.clear_rows()
+                return
+            start_idx = lay["start_idx"]
+            end_idx = lay["end_idx"]
+            row_step = lay["row_step"]
+            want_gids = {self._games[i]["id"] for i in range(start_idx, end_idx)}
+
+            for old_gid in list(self._active_rows.keys()):
+                if old_gid not in want_gids:
+                    row_w = self._active_rows[old_gid]
+                    if getattr(getattr(row_w, "title_w", None), "_editing", False):
+                        continue
+                    self._active_rows.pop(old_gid, None)
+                    if callable(self._on_release):
+                        self._on_release(old_gid)
+                    row_w.hide()
+                    row_w.deleteLater()
+
+            for i in range(start_idx, end_idx):
+                g = self._games[i]
+                gid = g["id"]
+                row_w = self._active_rows.get(gid)
+                if row_w is None:
+                    row_w = self._row_factory(g)
+                    row_w.setParent(self)
+                    self._active_rows[gid] = row_w
+                    if callable(self._on_materialize):
+                        self._on_materialize(gid, row_w)
+                    row_w.show()
+                ty = i * row_step
+                if row_w.x() != 0 or row_w.y() != ty or row_w.width() != vw or row_w.height() != self._row_h:
+                    row_w.setGeometry(0, ty, vw, self._row_h)
+
+        def clear_rows(self):
+            for gid, row_w in list(self._active_rows.items()):
+                if callable(self._on_release):
+                    self._on_release(gid)
+                row_w.hide()
+                row_w.deleteLater()
+            self._active_rows.clear()
+
+        def stop_timers(self):
+            if self._scroll_area is not None:
+                try:
+                    self._scroll_area.verticalScrollBar().valueChanged.disconnect(self._on_scroll_changed)
+                except Exception:
+                    pass
+            self.clear_rows()
+
     class ModernSlider(QSlider):
         """Dark-themed QSlider that ignores stray mouse wheel scrolls inside scrollable dialogs."""
         def wheelEvent(self, event):
@@ -1548,6 +1811,7 @@ if HAS_PYSIDE6:
             self.is_running = is_running
             self.is_missing = is_missing
             self.is_selected = is_selected
+            self.is_focused = False
             self.allow_reorder = allow_reorder
             self.glass_blur = int(glass_blur)
             self.tile_font = tile_font
@@ -1590,7 +1854,7 @@ if HAS_PYSIDE6:
 
             _cov0 = game.get("cover_path", "")
             self._cover_sig = (_cov0, tw, th, bool(is_missing), _safe_mtime_ns(_cov0))
-            self.cover_pm = get_cached_cover_pixmap(_cov0, tw, th, is_missing=self._cover_sig[3])
+            self.cover_pm = request_async_cover_pixmap(_cov0, tw, th, self._cover_sig[3], self._on_async_cover_loaded) if _cov0 else None
             self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(self._cover_sig[0]))
             self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
             self.icon_large = None
@@ -1607,6 +1871,11 @@ if HAS_PYSIDE6:
                 FullCoverTile._SHARED_FONT_PILL = QFont("Segoe UI", 8, QFont.Weight.Bold)
             self._font_initials = FullCoverTile._SHARED_FONT_INITIALS
             self._font_pill = FullCoverTile._SHARED_FONT_PILL
+            self._star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
+            self._cached_pills = []
+            self._accent_qcolor = QColor(self.theme["accent"])
+            self._btn_qcolor = QColor(self.theme["btn"])
+            self._rebuild_paint_cache()
 
             self._build_overlay_controls()
 
@@ -1825,11 +2094,63 @@ if HAS_PYSIDE6:
             self.update()
             return keep
 
+        def _on_async_cover_loaded(self, ckey: tuple, pm):
+            if not getattr(self, "_is_alive", False) or pm is None:
+                return
+            cov_p, mt, tw, th, is_m = ckey
+            if self._cover_sig != (cov_p, tw, th, is_m, mt):
+                return
+            self.cover_pm = pm
+            self._cover_fade_t = 0.0
+            _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
+            self.update()
+
+        def _rebuild_paint_cache(self):
+            """Precompute static pill metadata & QColor objects outside paintEvent()."""
+            custom_col = (self.game.get("custom_color") or "").strip()
+            self._accent_qcolor = QColor(custom_col or self.theme["accent"])
+            self._btn_qcolor = QColor(self.theme["btn"])
+            pills = []
+            if self.is_missing:
+                pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed"), False))
+            elif self.is_running:
+                pills.append(("● PLAYING", QColor(22, 101, 52, 230), QColor("#bbf7d0"), True))
+            elif self.is_selected:
+                pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff"), False))
+            else:
+                _src = (self.game.get("source") or "").lower()
+                _src_map = {
+                    "steam": ("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")),
+                    "epic": ("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")),
+                    "gog": ("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")),
+                    "riot": ("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")),
+                    "xbox": ("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")),
+                    "ubisoft": ("Ubisoft", QColor(14, 116, 144, 220), QColor("#cffafe")),
+                    "ea": ("EA", QColor(220, 38, 38, 220), QColor("#fee2e2")),
+                    "battlenet": ("Battle.net", QColor(29, 78, 216, 220), QColor("#dbeafe")),
+                }
+                if _src in _src_map:
+                    lbl, bg_c, fg_c = _src_map[_src]
+                    pills.append((lbl, bg_c, fg_c, False))
+            v_cnt = len(self.game.get("variants") or [])
+            if v_cnt > 0:
+                v_lbl = f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions"
+                pills.append((v_lbl, QColor(15, 118, 110, 225), QColor("#ccfbf1"), False))
+            self._cached_pills = pills
+
         def set_selected(self, selected: bool):
             val = bool(selected)
             if self.is_selected == val:
                 return
             self.is_selected = val
+            self._rebuild_paint_cache()
+            self.update()
+
+        def set_focused(self, focused: bool):
+            val = bool(focused)
+            if self.is_focused == val:
+                return
+            self.is_focused = val
             self.update()
 
         def refresh_state(self, game: dict, is_running: bool, is_missing: bool, is_selected: bool):
@@ -1851,8 +2172,12 @@ if HAS_PYSIDE6:
             if new_cov_sig != self._cover_sig:
                 self._stop_cover_movie()
                 self._cover_sig = new_cov_sig
-                self.cover_pm = get_cached_cover_pixmap(
-                    new_cov_sig[0], new_cov_sig[1], new_cov_sig[2], is_missing=new_cov_sig[3]
+                self.cover_pm = (
+                    request_async_cover_pixmap(
+                        new_cov_sig[0], new_cov_sig[1], new_cov_sig[2], new_cov_sig[3], self._on_async_cover_loaded
+                    )
+                    if new_cov_sig[0]
+                    else None
                 )
                 self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(new_cov_sig[0]))
                 if self.cover_pm is not None and not self.cover_pm.isNull() and (not prev_had_cov or new_cov_sig[0]):
@@ -1893,6 +2218,7 @@ if HAS_PYSIDE6:
                 )
                 self.meta_lbl.setVisible(bool(meta_txt))
             self._card_grad_key = None
+            self._rebuild_paint_cache()
             self.update()
 
         def _apply_responsive_chrome(self, tw: int):
@@ -1923,7 +2249,14 @@ if HAS_PYSIDE6:
             new_cov_sig = (cov_p, tw, th, self.is_missing, _safe_mtime_ns(cov_p))
             if new_cov_sig != self._cover_sig:
                 self._cover_sig = new_cov_sig
-                self.cover_pm = get_cached_cover_pixmap(cov_p, tw, th, is_missing=self.is_missing)
+                pm_hit = (
+                    request_async_cover_pixmap(cov_p, tw, th, self.is_missing, self._on_async_cover_loaded)
+                    if cov_p
+                    else None
+                )
+                if pm_hit is not None or not cov_p:
+                    self.cover_pm = pm_hit
+            self._rebuild_paint_cache()
             if self._movie is not None:
                 self._apply_movie_scaled_size()
             self.update()
@@ -2084,13 +2417,12 @@ if HAS_PYSIDE6:
             ht = ease_out_cubic(self._hover_t)
             lift_max = max(0.0, min(2.4, float(_ACTIVE_MOTION_PROFILE["lift_px"])))
             inset_x = 3.0 - 1.4 * ht
-            top_y = (1.6 + lift_max) * (1.0 - ht) + 1.6 * ht
-            if lift_max <= 0.01:
-                top_y = 2.6 - 1.0 * ht
-            bot_pad = 2.6 - 1.0 * ht if lift_max <= 0.01 else (2.6 + (lift_max * 0.5 - 1.0) * ht)
-            bot_pad = max(1.6, bot_pad)
-            rect = QRectF(inset_x, top_y, w - inset_x * 2.0, h - top_y - bot_pad)
-            ckey = (w, h, round(inset_x, 2), round(top_y, 2), round(bot_pad, 2))
+            base_top = 1.6 + lift_max if lift_max > 0.01 else 2.6
+            base_bot = 2.6
+            if lift_max > 0.01 and ht > 0.005:
+                p.translate(0.0, -lift_max * ht)
+            rect = QRectF(inset_x, base_top, w - inset_x * 2.0, h - base_top - base_bot)
+            ckey = (w, h, round(inset_x, 1), round(base_top, 1))
             if self._clip_cache_key != ckey or self._clip_cache_path is None:
                 clip = QPainterPath()
                 clip.addRoundedRect(rect, 14, 14)
@@ -2197,65 +2529,39 @@ if HAS_PYSIDE6:
                 self._dark_grad_brush = QBrush(dark_grad)
             p.fillRect(rect, self._dark_grad_brush)
 
-            # 5) Top-left status pill & subtle favorite star indicator
+            # 5) Top-left status pill & subtle favorite star indicator (pre-cached)
             x_cur, y_cur = int(rect.x()) + 10, int(rect.y()) + 10
             is_fav = bool(self.game.get("favorite"))
             max_pill_x = int(rect.right()) - (28 if is_fav else 10)
-            pills = []
-            if self.is_missing:
-                pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed")))
-            elif self.is_running:
-                pulse_a = int(205 + 45 * (0.5 + 0.5 * math.sin(self._play_pulse_phase)))
-                pills.append(("● PLAYING", QColor(22, 101, 52, pulse_a), QColor("#bbf7d0")))
-            elif self.is_selected:
-                pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff")))
-            else:
-                _src = (self.game.get("source") or "").lower()
-                if _src == "steam":
-                    pills.append(("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")))
-                elif _src == "epic":
-                    pills.append(("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")))
-                elif _src == "gog":
-                    pills.append(("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")))
-                elif _src == "riot":
-                    pills.append(("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")))
-                elif _src == "xbox":
-                    pills.append(("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")))
-                elif _src == "ubisoft":
-                    pills.append(("Ubisoft", QColor(14, 116, 144, 220), QColor("#cffafe")))
-                elif _src == "ea":
-                    pills.append(("EA", QColor(220, 38, 38, 220), QColor("#fee2e2")))
-                elif _src == "battlenet":
-                    pills.append(("Battle.net", QColor(29, 78, 216, 220), QColor("#dbeafe")))
-            v_cnt = len(self.game.get("variants") or [])
-            if v_cnt > 0:
-                pills.append((f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions", QColor(15, 118, 110, 225), QColor("#ccfbf1")))
             p.setFont(self._font_pill)
             fm_p = p.fontMetrics()
-            for p_txt, p_bg, p_fg in pills:
+            for p_txt, p_bg, p_fg, is_pulse in self._cached_pills:
                 pw_need = fm_p.horizontalAdvance(p_txt) + 14
                 if x_cur + pw_need > max_pill_x:
                     break
+                if is_pulse:
+                    p_bg.setAlpha(int(205 + 45 * (0.5 + 0.5 * math.sin(self._play_pulse_phase))))
                 x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
             if is_fav:
-                star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
                 sx, sy = int(rect.right()) - 23, int(rect.y()) + 12
                 if self._fav_pop_t < 1.0:
                     fsc = max(0.2, ease_out_back(self._fav_pop_t, overshoot=2.2))
                     p.save()
                     p.translate(sx + 7.0, sy + 7.0)
                     p.scale(fsc, fsc)
-                    p.drawPixmap(-7, -7, star_pm)
+                    p.drawPixmap(-7, -7, self._star_pm)
                     p.restore()
                 else:
-                    p.drawPixmap(sx, sy, star_pm)
+                    p.drawPixmap(sx, sy, self._star_pm)
 
-            # 6) Smoothly interpolated hover/selected accent border + crisp top highlight
+            # 6) Smoothly interpolated hover/selected/focused border + crisp top highlight
             p.setClipping(False)
             if self.is_selected:
-                p.setPen(QPen(QColor(self.theme["btn"]), 2.2))
+                p.setPen(QPen(self._btn_qcolor, 2.2))
+            elif self.is_focused:
+                p.setPen(QPen(QColor("#38bdf8"), 2.1))
             elif ht > 0.02:
-                ac = QColor(accent_hex)
+                ac = self._accent_qcolor
                 c_b = QColor(
                     int(255 + (ac.red() - 255) * ht),
                     int(255 + (ac.green() - 255) * ht),
@@ -2330,6 +2636,7 @@ if HAS_PYSIDE6:
             self._theme_btn = theme_btn
             self._theme_accent = theme_accent
             self._selected = None
+            self._focused = False
             self._press_pos = None
             self._ripple_t = 1.0
             self._ripple_pos = QPointF(0.0, 0.0)
@@ -2374,20 +2681,33 @@ if HAS_PYSIDE6:
                 p.setBrush(rc)
                 p.drawEllipse(self._ripple_pos, r_max * prog, r_max * prog)
 
+        def _refresh_row_border(self):
+            if self._selected:
+                border_rule = f"2px solid {self._theme_btn}"
+            elif self._focused:
+                border_rule = "2px solid #38bdf8"
+            elif self._missing:
+                border_rule = "1px solid #4a3525"
+            else:
+                border_rule = "1px solid rgba(255,255,255,28)"
+            self.setStyleSheet(
+                f"QFrame#GameRow {{ background: {self._bg_hex}; border: {border_rule}; border-radius: 12px; }}"
+                f"QFrame#GameRow:hover {{ border-color: {'#ea580c' if self._missing else self._theme_accent}; }}"
+            )
+
         def set_selected(self, selected: bool):
             val = bool(selected)
             if self._selected == val:
                 return
             self._selected = val
-            border_rule = (
-                f"2px solid {self._theme_btn}"
-                if val
-                else ("1px solid #4a3525" if self._missing else "1px solid rgba(255,255,255,28)")
-            )
-            self.setStyleSheet(
-                f"QFrame#GameRow {{ background: {self._bg_hex}; border: {border_rule}; border-radius: 12px; }}"
-                f"QFrame#GameRow:hover {{ border-color: {'#ea580c' if self._missing else self._theme_accent}; }}"
-            )
+            self._refresh_row_border()
+
+        def set_focused(self, focused: bool):
+            val = bool(focused)
+            if self._focused == val:
+                return
+            self._focused = val
+            self._refresh_row_border()
 
         def _is_interactive_child(self, pos: QPoint) -> bool:
             w = self.childAt(pos)
@@ -2986,9 +3306,21 @@ if HAS_PYSIDE6:
             b_bak_now.setCursor(Qt.CursorShape.PointingHandCursor)
             b_bak_now.setStyleSheet(browse_ss)
             b_bak_now.clicked.connect(self._backup_saves_now)
+            b_rest_bak = QPushButton("Restore...")
+            b_rest_bak.setFixedHeight(28)
+            b_rest_bak.setToolTip("Restore a previous timestamped save backup (auto-snapshots current saves first)")
+            b_rest_bak.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_rest_bak.setStyleSheet(browse_ss)
+            b_rest_bak.clicked.connect(self._restore_saves_dialog)
             save_btn_row.addWidget(b_open_save, 1)
             save_btn_row.addWidget(b_bak_now, 1)
+            save_btn_row.addWidget(b_rest_bak, 1)
             lay.addLayout(save_btn_row)
+
+            self._save_meta_lbl = QLabel("No save backups yet")
+            self._save_meta_lbl.setWordWrap(True)
+            self._save_meta_lbl.setStyleSheet("color: #8b8ca6; font-size: 10.5px; background: transparent;")
+            lay.addWidget(self._save_meta_lbl)
 
             r_sbak = QHBoxLayout()
             self._l_sbak = QLabel("Auto-backup saves on game exit")
@@ -3088,6 +3420,7 @@ if HAS_PYSIDE6:
             grid.setSpacing(6)
             btn_ss = "QPushButton { background: #1c1b2e; color: #e5e7eb; border: 1px solid #2e2c48; border-radius: 8px; padding: 7px 8px; font-size: 11.5px; font-weight: 600; } QPushButton:hover { background: #292642; }"
             actions = [
+                ("Pick Cover...", lambda: (self._win.show_cover_picker_dialog(self._gid), self.refresh_content())),
                 ("Change Cover", lambda: (self._win.change_local_artwork(self._gid, "cover"), self.refresh_content())),
                 ("Change Icon", lambda: (self._win.change_local_artwork(self._gid, "icon"), self.refresh_content())),
                 ("Auto-Detect Icon", lambda: (self._win.auto_detect_icon_for_game(self._gid), self.refresh_content())),
@@ -3104,7 +3437,7 @@ if HAS_PYSIDE6:
                         "QPushButton:hover { background: #3b1925; color: #ffffff; }"
                     )
                     b.clicked.connect(fn)
-                    grid.addWidget(b, 2, 1)
+                    grid.addWidget(b, idx // 2, idx % 2, 1, 2)
                 else:
                     b.setStyleSheet(btn_ss)
                     b.clicked.connect(fn)
@@ -3221,6 +3554,20 @@ if HAS_PYSIDE6:
             self._save_dir_edit.blockSignals(False)
             self._sw_sbak.accent = t["accent"]
             self._sw_sbak.setChecked(bool(g.get("auto_backup_saves", False)))
+            bsum = get_game_save_backup_summary(g)
+            if bsum["count"] > 0:
+                latest_s = (
+                    datetime.datetime.fromtimestamp(bsum["latest_ts"]).strftime("%b %d, %H:%M")
+                    if bsum["latest_ts"] > 0
+                    else "Available"
+                )
+                self._save_meta_lbl.setText(
+                    f"{bsum['count']} backup{'s' if bsum['count'] != 1 else ''}  •  {fmt_bytes(bsum['total_bytes'])}  •  Latest: {latest_s}"
+                )
+                self._save_meta_lbl.setStyleSheet("color: #86efac; font-size: 10.5px; font-weight: 600; background: transparent;")
+            else:
+                self._save_meta_lbl.setText("No save backups yet")
+                self._save_meta_lbl.setStyleSheet("color: #8b8ca6; font-size: 10.5px; background: transparent;")
 
             variants = g.get("variants") or []
             if variants:
@@ -3334,11 +3681,17 @@ if HAS_PYSIDE6:
             if self._gid:
                 self._win.backup_save_for_game(self._gid, auto=False)
 
+        def _restore_saves_dialog(self):
+            self._save_args()
+            if self._gid:
+                self._win.show_save_restore_dialog(self._gid)
+                self.refresh_content()
+
         def _on_auto_save_bak_toggled(self, val: bool):
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
             if g:
                 g["auto_backup_saves"] = bool(val)
-                save_data(self._win.data, self._win.reg_path)
+                self._win._save_data_async()
                 self._win.notify(f"Auto-backup saves {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_variant_selected(self, idx: int):
@@ -3406,7 +3759,7 @@ if HAS_PYSIDE6:
                         g["save_dir"] = save_dir_txt
                         g["cpu_priority"] = prio_val
                         g["cpu_affinity"] = aff_val
-                        save_data(self._win.data, self._win.reg_path)
+                        self._win._save_data_async()
                         self._win.notify("Saved launch & CPU settings")
                     break
 
@@ -3441,7 +3794,7 @@ if HAS_PYSIDE6:
             g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
             if g:
                 g["close_wrapper_on_exit"] = bool(val)
-                save_data(self._win.data, self._win.reg_path)
+                self._win._save_data_async()
                 self._win.notify(f"Close launcher on exit {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _open_folder(self):

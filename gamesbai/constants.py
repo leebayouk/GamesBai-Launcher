@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.4.3"
+APP_VERSION = "7.5.0"
 
 TARGET_FPS = 100
 
@@ -162,6 +162,8 @@ ICONS_DIR = DATA_DIR / "icons"
 SOUNDS_DIR = DATA_DIR / "sounds"
 
 SAVE_BACKUPS_DIR = DATA_DIR / "save_backups"
+
+THUMB_CACHE_DIR = DATA_DIR / "cache"
 
 DB_FILE = DATA_DIR / "library.json"
 
