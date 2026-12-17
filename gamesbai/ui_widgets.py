@@ -1960,19 +1960,26 @@ if HAS_PYSIDE6:
                 mv.setCacheMode(QMovie.CacheMode.CacheNone)
                 self._apply_movie_scaled_size(mv)
                 mv.frameChanged.connect(self._on_movie_frame)
+                mv.error.connect(self._on_movie_error)
                 mv.start()
                 self._movie = mv
             except Exception:
                 self._movie = None
 
+        def _on_movie_error(self, _err=None):
+            self._is_anim_cover = False
+            self._stop_cover_movie()
+            self.update()
+
         def _stop_cover_movie(self):
             mv = self._movie
             self._movie = None
             if mv is not None:
-                try:
-                    mv.frameChanged.disconnect(self._on_movie_frame)
-                except Exception:
-                    pass
+                for _sig, _fn in ((mv.frameChanged, self._on_movie_frame), (mv.error, self._on_movie_error)):
+                    try:
+                        _sig.disconnect(_fn)
+                    except Exception:
+                        pass
                 try:
                     mv.stop()
                     mv.deleteLater()

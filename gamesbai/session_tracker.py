@@ -17,11 +17,14 @@ from .win32_api import (
     apply_process_cpu_tuning,
     build_clean_game_env,
     clean_win32_dll_search_dir,
+    find_running_process_from_names,
     is_process_running_by_name,
     launch_elevated_and_wait,
     terminate_wrapper_pid_gracefully,
 )
 from .core import find_spawned_child_game
+
+_DEFAULT_IS_PROC_RUNNING = is_process_running_by_name
 
 
 class SessionTrackerMixin:
@@ -72,12 +75,24 @@ class SessionTrackerMixin:
         for _ in range(steps):
             if self._is_session_stopped(gid):
                 return True, 0
-            if is_process_running_by_name(watch_exe):
-                detected = True
-                break
+            use_batch_snap = (sys.platform == "win32" and is_process_running_by_name is _DEFAULT_IS_PROC_RUNNING)
             proc_exited = (wrapper_proc is not None and wrapper_proc.poll() is not None)
+            if use_batch_snap and proc_exited and wrapper_alive_exes:
+                hit_name = find_running_process_from_names((watch_exe,) + tuple(wrapper_alive_exes))
+                if hit_name.lower() == os.path.basename(watch_exe).lower():
+                    detected = True
+                    break
+                any_wrapper_alive = bool(hit_name)
+            else:
+                if is_process_running_by_name(watch_exe):
+                    detected = True
+                    break
+                any_wrapper_alive = (
+                    any(is_process_running_by_name(wex) for wex in wrapper_alive_exes)
+                    if proc_exited
+                    else False
+                )
             if proc_exited:
-                any_wrapper_alive = any(is_process_running_by_name(wex) for wex in wrapper_alive_exes)
                 if any_wrapper_alive:
                     grace_left = None
                 else:
@@ -361,15 +376,18 @@ class SessionTrackerMixin:
                 if not self._quitting and gid in self.running_sessions:
                     self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                 return
-            for cand in cands:
-                if is_process_running_by_name(cand):
-                    active_exe = cand
-                    break
+            if sys.platform == "win32" and len(cands) > 1 and is_process_running_by_name is _DEFAULT_IS_PROC_RUNNING:
+                active_exe = find_running_process_from_names(cands)
+            else:
+                for cand in cands:
+                    if is_process_running_by_name(cand):
+                        active_exe = cand
+                        break
             if active_exe:
                 break
             time.sleep(1)
         if not active_exe:
-            if gid in self.running_sessions:
+            if not self._quitting and gid in self.running_sessions:
                 self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
             return
         pids = _win32_find_pids_by_name(active_exe) if sys.platform == "win32" else []
@@ -387,6 +405,6 @@ class SessionTrackerMixin:
             if self._is_session_stopped(gid):
                 break
             time.sleep(0.35)
-        if gid in self.running_sessions:
+        if not self._quitting and gid in self.running_sessions:
             self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
 

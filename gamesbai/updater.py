@@ -370,6 +370,8 @@ def download_update_installer(
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as fh:
             cl_hdr = (resp.headers.get("Content-Length") or "").strip()
             total_bytes = int(cl_hdr) if cl_hdr.isdigit() else 0
+            if total_bytes > max_bytes:
+                raise ValueError("Downloaded installer exceeds 250 MB safety limit.")
             if callable(on_progress):
                 try:
                     on_progress(0, total_bytes)

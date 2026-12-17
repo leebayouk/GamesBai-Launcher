@@ -157,6 +157,7 @@ if HAS_PYSIDE6:
         QFileDialog,
         QFont,
         QFrame,
+        QImageReader,
         QHBoxLayout,
         QKeySequence,
         QLabel,
@@ -258,7 +259,8 @@ if HAS_PYSIDE6:
 
             self.current_filter = "all"
             self.store_filter = "all"
-            self.current_view = "grid"
+            saved_view = self.data["settings"].get("view_mode", "grid")
+            self.current_view = saved_view if saved_view in ("grid", "list") else "grid"
             self.running_sessions = {}
             self.selected_ids = set()
             self._last_selected_gid = None
@@ -612,6 +614,11 @@ if HAS_PYSIDE6:
 
         def keyPressEvent(self, event):
             k = event.key()
+            if not isinstance(QApplication.focusWidget(), QLineEdit) and k == Qt.Key.Key_Slash:
+                self.search_input.setFocus()
+                self.search_input.selectAll()
+                event.accept()
+                return
             if not isinstance(QApplication.focusWidget(), QLineEdit) and self._visible_order_ids:
                 if k == Qt.Key.Key_Right:
                     self._move_selection_cursor(1)
@@ -1990,6 +1997,8 @@ if HAS_PYSIDE6:
                 self._focused_gid = ""
                 self._focused_idx = -1
                 self._sync_tile_selection_ui()
+            elif self.search_input.text().strip():
+                self.search_input.clear()
 
         def set_status(self, msg: str, auto_clear_ms: int = 4500):
             if hasattr(self, "status_lbl"):
@@ -2160,9 +2169,13 @@ if HAS_PYSIDE6:
                 self._virtual_grid.trigger_reveal()
 
         def set_view(self, v: str):
+            if v not in ("grid", "list"):
+                return
             if self.current_view != v:
                 self.sfx.play("click")
                 self.current_view = v
+                self.data["settings"]["view_mode"] = v
+                self._save_data_async()
                 if hasattr(self, "scroll"):
                     self.scroll.stop_glide()
                     self.scroll.verticalScrollBar().setValue(0)
@@ -3263,6 +3276,11 @@ if HAS_PYSIDE6:
             a_web.triggered.connect(lambda: self.download_artwork_dialog(gid))
             art_menu.addAction(a_web)
 
+            if game.get("cover_path"):
+                a_rst_cov = QAction("Reset cover", self)
+                a_rst_cov.triggered.connect(lambda: self.reset_cover_for_game(gid))
+                art_menu.addAction(a_rst_cov)
+
             if game.get("exe_path") and os.path.isfile(game["exe_path"]):
                 menu.addSeparator()
                 a_loc = QAction("Open file location", self)
@@ -3693,8 +3711,14 @@ if HAS_PYSIDE6:
             self.now_playing_bar.show()
             if hasattr(self, "np_dot") and self.isVisible():
                 self._np_pulse_phase = (self._np_pulse_phase + 1.0) % 2.0
-                dot_c = "#4ade80" if self._np_pulse_phase < 1.0 else "#22c55e"
-                self.np_dot.setStyleSheet(f"color: {dot_c}; font-size: 14px; background: transparent; border: none;")
+                dot_idx = 0 if self._np_pulse_phase < 1.0 else 1
+                if getattr(self, "_np_dot_state", -1) != dot_idx:
+                    self._np_dot_state = dot_idx
+                    self.np_dot.setStyleSheet(
+                        "color: #4ade80; font-size: 14px; background: transparent; border: none;"
+                        if dot_idx == 0
+                        else "color: #22c55e; font-size: 14px; background: transparent; border: none;"
+                    )
 
         def _tick_second(self):
             if not self.running_sessions:
@@ -4108,6 +4132,23 @@ if HAS_PYSIDE6:
                     QTimer.singleShot(0, self._sync_power_state)
                     return
 
+        def reset_cover_for_game(self, gid: str):
+            """Clear a game's custom/cached cover art, stop any cover movie, and refresh the tile in place."""
+            for g in self.data["games"]:
+                if g["id"] == gid:
+                    old_p = g.get("cover_path", "")
+                    if not old_p:
+                        return
+                    self._release_tile_cover_handle(gid)
+                    g["cover_path"] = ""
+                    evict_cached_cover_path(old_p)
+                    self._save_data_async()
+                    if not self.update_tile_in_place(gid):
+                        self.refresh_ui(f"Reset cover for {g['name']}")
+                    else:
+                        self.set_status(f"Reset cover for {g['name']}")
+                    return
+
         def toggle_favorite(self, gid: str):
             self.sfx.play("click")
             for g in self.data["games"]:
@@ -4289,6 +4330,7 @@ def main():
     ensure_data_dirs()
     app = QApplication(sys.argv)
     QPixmapCache.setCacheLimit(4096)  # Cap Qt internal raster cache to 4 MB (custom LRU caches cover tiles/icons)
+    QImageReader.setAllocationLimit(256)  # Safe headroom for high-res & animated covers
     app.setWindowIcon(app_brand_icon())
     app.setQuitOnLastWindowClosed(False)
 

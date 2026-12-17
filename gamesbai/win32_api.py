@@ -1435,6 +1435,36 @@ def _exact_process_match(target_exe: str, running_names) -> bool:
     return any(os.path.basename(str(n)).lower() == target for n in (running_names or ()))
 
 
+def find_running_process_from_names(exe_names, running_names=None) -> str:
+    """Return the first executable name from `exe_names` currently running using a single Win32 snapshot."""
+    ordered = []
+    seen = set()
+    for raw in (exe_names or ()):
+        clean = os.path.basename(str(raw or "").strip().strip('"'))
+        low = clean.lower()
+        if clean and low not in seen:
+            seen.add(low)
+            ordered.append((clean, low))
+    if not ordered:
+        return ""
+    if running_names is None:
+        if sys.platform != "win32":
+            return ""
+        snap_names = _win32_iter_process_names()
+        if snap_names is None:
+            for orig_name, _low in ordered:
+                if is_process_running_by_name(orig_name):
+                    return orig_name
+            return ""
+    else:
+        snap_names = running_names
+    running_low = {os.path.basename(str(n)).lower() for n in snap_names if n}
+    for orig_name, low in ordered:
+        if low in running_low:
+            return orig_name
+    return ""
+
+
 def is_process_running_by_name(exe_name: str) -> bool:
     if sys.platform != "win32" or not exe_name:
         return False

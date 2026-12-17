@@ -1,4 +1,4 @@
-"""Automated 141-group self-test suite for GamesBai Launcher."""
+"""Automated 143-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -57,6 +57,7 @@ from .win32_api import (
     discord_ipc_pipe_path,
     encode_discord_ipc_frame,
     extract_windows_exe_icon_rgba,
+    find_running_process_from_names,
     format_cpu_affinity_summary,
     get_windows_hags_status,
     get_windows_memory_status,
@@ -194,7 +195,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.5.2 GamesBai Launcher test suite (141 groups)...")
+    print("Running v7.5.3 GamesBai Launcher test suite (143 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1560,7 +1561,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.5.2"
+        assert APP_VERSION == "7.5.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2667,11 +2668,63 @@ def run_self_tests() -> int:
             _bat_txt = _bat_file.read_text(encoding="utf-8")
             assert 'set "SMOKE_RC=%ERRORLEVEL%"' in _bat_txt and 'if not "%SMOKE_RC%"=="0" goto :error' in _bat_txt
 
+        # 142. Single-Snapshot Multi-Process Lookup, Early Oversized Installer Rejection & Persistent view_mode Schema
+        assert find_running_process_from_names(
+            ["VALORANT-Win64-Shipping.exe", "RiotClientUx.exe"],
+            running_names=["explorer.exe", "RiotClientUx.exe", "chrome.exe"],
+        ) == "RiotClientUx.exe"
+        assert find_running_process_from_names(
+            ["VALORANT-Win64-Shipping.exe", "RiotClientUx.exe"],
+            running_names=["VALORANT-Win64-Shipping.exe", "RiotClientUx.exe"],
+        ) == "VALORANT-Win64-Shipping.exe"
+        assert find_running_process_from_names(
+            ["MissingGame.exe"],
+            running_names=["explorer.exe"],
+        ) == ""
+
+        # Early Content-Length rejection for oversized update installer (>250 MB)
+        class _MockOversizedUpd(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(300 * 1024 * 1024))
+                self.end_headers()
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockOversizedUpd) as srv_ov:
+            port_ov = srv_ov.server_address[1]
+            threading.Thread(target=srv_ov.serve_forever, daemon=True).start()
+            try:
+                got_ov_err = False
+                try:
+                    download_update_installer(
+                        f"http://127.0.0.1:{port_ov}/GamesBaiLauncher_Setup.exe",
+                        asset_name="GamesBaiLauncher_Setup.exe",
+                        dest_dir=tmp_dir / "upd_oversized",
+                    )
+                except ValueError as ov_exc:
+                    got_ov_err = "250 mb" in str(ov_exc).lower()
+                assert got_ov_err is True
+            finally:
+                srv_ov.shutdown()
+
+        # Persistent view_mode ("grid" / "list") default & schema validation
+        assert default_data()["settings"]["view_mode"] == "grid"
+        assert normalize_data_schema({"settings": {"view_mode": "list"}})["settings"]["view_mode"] == "list"
+        assert normalize_data_schema({"settings": {"view_mode": "invalid"}})["settings"]["view_mode"] == "grid"
+
+        # 143. Qt6 Allocation Headroom, QMovie Error Recovery, Reset Cover, '/' Search Shortcut & Quitting Watcher Guards
+        _st_txt = (_pkg_dir / "session_tracker.py").read_text(encoding="utf-8")
+        assert "QImageReader.setAllocationLimit(256)" in _mw_txt
+        assert "def _on_movie_error(self, _err=None):" in _ui_txt and "mv.error.connect(self._on_movie_error)" in _ui_txt
+        assert "def reset_cover_for_game(self, gid: str):" in _mw_txt and 'QAction("Reset cover", self)' in _mw_txt
+        assert "Qt.Key.Key_Slash" in _mw_txt and "elif self.search_input.text().strip():" in _mw_txt
+        assert 'self.data["settings"]["view_mode"] = v' in _mw_txt
+        assert _st_txt.count("if not self._quitting and gid in self.running_sessions:") >= 4
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 141 v7.5.2 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 143 v7.5.3 AUTOMATED TEST GROUPS PASSED!")
     return 0

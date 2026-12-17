@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.5.2-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.5.3-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-141%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-143%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v752) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v753) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,11 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.5.2
+## 🆕 What's New in v7.5.3
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| ⚡ **Single-Snapshot Watcher, Persistent View Mode, Reset Cover & Qt6 Hardening (v7.5.3)** | Replaced repeated per-candidate Win32 process snapshots during Steam/Riot/VALORANT launches with single-snapshot `find_running_process_from_names()`, added `not self._quitting` guards to session watcher emits, added early `Content-Length` rejection (>250 MB) in the auto-updater, raised Qt6 `QImageReader.setAllocationLimit(256)` for high-res/animated covers, added graceful `QMovie` error fallback to static covers, persisted Grid/List `view_mode` across restarts, added **Reset cover** to the Artwork menu, added `/` quick-search & `Esc` search-clear shortcuts, and eliminated per-second stylesheet rebuilds on the Now Playing dot (**143 automated test groups**). |
 | 🧹 **Full Codebase Optimization, UI Glitch Fixes & Build Hardening (v7.5.2)** | Upgraded List View `RoundedThumb` to async cover decoding with cached clip/gradient brushes, eliminated unnecessary sync `.exe` icon extraction when a tile cover is pending async decode, made disk thumbnail cache writes thread-safe per worker thread, flushed `AsyncDataSaver` before disk reloads and library backup/restore, guarded Cover Picker against stale out-of-order searches and fixed static WebP animated mislabeling, cleared keyboard focus rings on `Esc` and mouse click, centralized Win32 `kernel32_sys` ctypes prototypes, expanded env-var save folder paths (`%APPDATA%`), converted `filter_and_sort_games()` to a single pass, and fixed `build_setup.bat` GUI smoke-test exit-code handling (**141 automated test groups**). |
 | 🎯 **VALORANT / Riot Client Tracking Fix & Launcher Gaming Optimization (v7.5.1)** | Fixed VALORANT stopping playtime tracking right after Riot Client opens by keeping the watcher alive across Riot Client's IPC early-exit handoff (`RiotClientServices.exe` / `RiotClientUx.exe` / `VALORANT.exe`, 180s launch window + 45s post-wrapper grace), added **Launcher Gaming Eco-Mode** (automatically drops GamesBai Launcher to `BELOW_NORMAL` + Windows EcoQoS efficiency mode, trims working-set RAM, and keeps the display awake via `SetThreadExecutionState` while playing, restoring full speed on exit), and added a **1-Click Optimize for Gaming** preset in Settings (**139 automated test groups**). |
 | 🚀 **Async Persistence, Disk Thumbnail Cache, Visual Cover Picker, Save Restore & Virtualized List View (v7.5.0)** | Offloaded `save_data()` to debounced background `AsyncDataSaver` (with synchronous exit flush), replaced App Booster's PowerShell query with native Win32 process snapshots, added persistent disk thumbnail cache + async `QImage` cover decoding, added `VirtualizedListView` for 1,000+ game libraries, pre-cached `FullCoverTile` pills/colors + `p.translate()` hover lift, added **Visual Cover Picker** (SteamGridDB static/animated + Steam Store), **1-click Save Backup Restore** with auto safety snapshots + live backup metadata in Game Inspector, separated keyboard/controller focus ring (`_focused_gid`) from multi-select, and split `core.py` into `storage.py`, `artwork.py`, `updater.py`, and `importers.py` (**137 automated test groups**). |
@@ -149,7 +150,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **141 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **143 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -159,7 +160,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.5.2 && git push origin v7.5.2`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **141 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.5.3 && git push origin v7.5.3`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **143 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

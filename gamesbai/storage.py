@@ -90,6 +90,7 @@ def default_data() -> dict:
             "hide_on_play": True,
             "break_reminder_hours": 2,
             "sort_index": 0,
+            "view_mode": "grid",
             "auto_scan_desktop": True,
             "dismissed_desktop_keys": [],
             "game_folders": [],
@@ -141,6 +142,8 @@ def normalize_data_schema(raw: dict) -> dict:
         data["settings"]["animated_covers_mode"] = "always"
     if data["settings"].get("motion_preset", "balanced") not in MOTION_PRESETS:
         data["settings"]["motion_preset"] = "balanced"
+    if data["settings"].get("view_mode", "grid") not in ("grid", "list"):
+        data["settings"]["view_mode"] = "grid"
     if not isinstance(data["settings"].get("storefront_clients"), list):
         data["settings"]["storefront_clients"] = list(DEFAULT_STOREFRONT_CLIENTS)
     if not isinstance(data["settings"].get("dismissed_desktop_keys"), list):
