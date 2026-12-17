@@ -36,32 +36,68 @@ class SessionTrackerMixin:
             return True
         return bool(self.running_sessions[gid].get("rescued"))
 
-    def _wait_for_watch_exe(self, gid: str, watch_exe: str, cpu_priority: str, cpu_affinity: str, wrapper_proc=None) -> tuple:
-        """Monitor a Watch-Process Override executable spawned by a wrapper/updater launcher."""
+    def _build_wrapper_alive_exes(self, exe_path: str, watch_exe: str) -> tuple:
+        """Return launcher/bootstrapper process names that may remain alive after wrapper_proc IPC-exits."""
+        out = []
+        base = os.path.basename((exe_path or "").replace("\\", "/")).strip()
+        if base:
+            out.append(base)
+        low_base = base.lower()
+        low_watch = (watch_exe or "").strip().lower()
+        if low_base == "riotclientservices.exe" or "valorant" in low_watch or "leagueclient" in low_watch:
+            for extra in ("RiotClientServices.exe", "RiotClientUx.exe", "VALORANT.exe"):
+                if extra.lower() not in {x.lower() for x in out}:
+                    out.append(extra)
+        return tuple(out)
+
+    def _wait_for_watch_exe(
+        self,
+        gid: str,
+        watch_exe: str,
+        cpu_priority: str,
+        cpu_affinity: str,
+        wrapper_proc=None,
+        wrapper_alive_exes: tuple = (),
+        max_wait_sec: int = 180,
+        post_exit_grace_sec: int = 45,
+        poll_interval: float = 1.0,
+        exit_poll_interval: float = 0.35,
+    ) -> tuple:
+        """Monitor a Watch-Process Override executable spawned by a wrapper/updater launcher (e.g. Riot Client -> VALORANT).
+        Handles IPC-forwarding wrappers that exit immediately while the real client (RiotClientUx / VALORANT.exe) boots.
+        """
         detected = False
-        for _ in range(90):
+        grace_left = None
+        steps = max(1, int(max_wait_sec))
+        for _ in range(steps):
             if self._is_session_stopped(gid):
                 return True, 0
             if is_process_running_by_name(watch_exe):
                 detected = True
                 break
-            if wrapper_proc is not None and wrapper_proc.poll() is not None:
-                for _w in range(15):
-                    if self._is_session_stopped(gid):
-                        return True, 0
-                    if is_process_running_by_name(watch_exe):
-                        detected = True
+            proc_exited = (wrapper_proc is not None and wrapper_proc.poll() is not None)
+            if proc_exited:
+                any_wrapper_alive = any(is_process_running_by_name(wex) for wex in wrapper_alive_exes)
+                if any_wrapper_alive:
+                    grace_left = None
+                else:
+                    if grace_left is None:
+                        grace_left = max(1, int(post_exit_grace_sec))
+                    else:
+                        grace_left -= 1
+                    if grace_left <= 0:
                         break
-                    time.sleep(1)
-                break
-            time.sleep(1)
+            time.sleep(poll_interval)
         if not detected:
             return False, 0
 
         pids = _win32_find_pids_by_name(watch_exe) if sys.platform == "win32" else []
         sess = self.running_sessions.get(gid)
-        if sess is not None and pids:
-            sess["pid"] = pids[0]
+        if sess is not None:
+            sess["process_seen"] = True
+            sess["watch_exe"] = watch_exe
+            if pids:
+                sess["pid"] = pids[0]
         if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
             for p_id in pids:
                 apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
@@ -69,7 +105,7 @@ class SessionTrackerMixin:
         while is_process_running_by_name(watch_exe):
             if self._is_session_stopped(gid):
                 break
-            time.sleep(0.35)
+            time.sleep(exit_poll_interval)
         return True, max(0, int(time.time() - t0))
 
 
@@ -219,7 +255,10 @@ class SessionTrackerMixin:
                         self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                     return
                 if use_watch and not self._is_session_stopped(gid):
-                    found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity)
+                    w_alive = self._build_wrapper_alive_exes(exe_path, watch_exe)
+                    found, w_el = self._wait_for_watch_exe(
+                        gid, watch_exe, cpu_priority, cpu_affinity, wrapper_alive_exes=w_alive
+                    )
                     if found:
                         if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):
                             terminate_wrapper_pid_gracefully(launched_pid[0], exe_path)
@@ -263,7 +302,10 @@ class SessionTrackerMixin:
                         process_handle=getattr(proc, "_handle", None),
                     )
                 if use_watch:
-                    found, w_el = self._wait_for_watch_exe(gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc)
+                    w_alive = self._build_wrapper_alive_exes(norm_exe, watch_exe)
+                    found, w_el = self._wait_for_watch_exe(
+                        gid, watch_exe, cpu_priority, cpu_affinity, wrapper_proc=proc, wrapper_alive_exes=w_alive
+                    )
                     if found:
                         if close_wrapper_on_exit and not self._is_session_stopped(gid):
                             terminate_wrapper_pid_gracefully(proc.pid, norm_exe)

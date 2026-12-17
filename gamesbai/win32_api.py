@@ -269,6 +269,14 @@ def _get_win32_api(group: str):
         return val
 
 
+class _WIN32_PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+    _fields_ = [
+        ("Version", ctypes.c_uint32),
+        ("ControlMask", ctypes.c_uint32),
+        ("StateMask", ctypes.c_uint32),
+    ]
+
+
 def trim_windows_working_set() -> bool:
     """Ask Windows to trim unused working-set RAM when GamesBai Launcher is minimized to tray."""
     if sys.platform != "win32":
@@ -277,6 +285,51 @@ def trim_windows_working_set() -> bool:
         k32 = _get_win32_api("kernel32_sys")
         handle = k32.GetCurrentProcess()
         return bool(k32.SetProcessWorkingSetSize(ctypes.c_void_p(handle), ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
+    except Exception:
+        return False
+
+
+def set_launcher_gaming_eco_mode(enable: bool) -> bool:
+    """Throttle GamesBai Launcher itself (BELOW_NORMAL + Windows EcoQoS + RAM trim) while a game is running,
+    and restore NORMAL priority + full responsiveness the moment the game exits.
+    """
+    if sys.platform != "win32":
+        return False
+    ok = False
+    try:
+        k32 = _get_win32_api("kernel32_sys")
+        hproc = k32.GetCurrentProcess()
+        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetPriorityClass.restype = ctypes.c_int
+        BELOW_NORMAL = 0x00004000
+        NORMAL = 0x00000020
+        ok = bool(k32.SetPriorityClass(ctypes.c_void_p(hproc), BELOW_NORMAL if enable else NORMAL))
+        # Windows 10/11 EcoQoS (ProcessPowerThrottling = 4, EXECUTION_SPEED = 0x1)
+        if hasattr(k32, "SetProcessInformation"):
+            k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetProcessInformation.restype = ctypes.c_int
+            st = _WIN32_PROCESS_POWER_THROTTLING_STATE(1, 0x1, 0x1 if enable else 0x0)
+            k32.SetProcessInformation(ctypes.c_void_p(hproc), 4, ctypes.byref(st), ctypes.sizeof(st))
+    except Exception:
+        pass
+    if enable:
+        trim_windows_working_set()
+    return ok
+
+
+def set_display_keep_awake(enable: bool) -> bool:
+    """Prevent display dimming/sleep while a game is actively running (especially for controller sessions)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        k32 = _get_win32_api("kernel32_sys")
+        k32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
+        k32.SetThreadExecutionState.restype = ctypes.c_uint32
+        ES_CONTINUOUS = 0x80000000
+        ES_SYSTEM_REQUIRED = 0x00000001
+        ES_DISPLAY_REQUIRED = 0x00000002
+        flags = (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) if enable else ES_CONTINUOUS
+        return bool(k32.SetThreadExecutionState(flags))
     except Exception:
         return False
 

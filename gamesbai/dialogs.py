@@ -1605,6 +1605,24 @@ if HAS_PYSIDE6:
             # ---- Windows Performance & Game Mode ----
             _s_div("Performance & Automation")
 
+            opt_row = QHBoxLayout()
+            opt_row.setSpacing(8)
+            opt_row.addWidget(QLabel("Launcher Gaming Eco-Mode (EcoQoS + Keep Display Awake):"))
+            opt_row.addStretch()
+            b_opt_gaming = QPushButton("Optimize for Gaming")
+            b_opt_gaming.setFixedHeight(28)
+            b_opt_gaming.setToolTip("Applies the safe zero-FPS-loss gaming preset (High-Perf Power Plan, Game Mode, EcoQoS, Standby RAM Cleaner, Hover Covers, No Glass)")
+            b_opt_gaming.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_opt_gaming.setStyleSheet(
+                f"QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 8px; padding: 0 11px; font-size: 11.5px; font-weight: 700; }}"
+            )
+            sw_gaming_eco = ToggleSwitch(bool(s.get("gaming_eco_mode", True)))
+            sw_gaming_eco.accent = t["accent"]
+            opt_row.addWidget(b_opt_gaming)
+            opt_row.addWidget(sw_gaming_eco)
+            lay.addLayout(opt_row)
+            _s_hint("Drops GamesBai Launcher to Below Normal + Windows EcoQoS while you play so it uses near-zero CPU/RAM, and prevents display sleep.")
+
             pp_row = QHBoxLayout()
             pp_row.setSpacing(10)
             pp_row.addWidget(QLabel("Power plan while playing:"))
@@ -1696,6 +1714,18 @@ if HAS_PYSIDE6:
             ram_row.addWidget(b_clean_ram)
             ram_row.addWidget(sw_ram_clean)
             lay.addLayout(ram_row)
+
+            def _apply_gaming_preset():
+                cb_power.setCurrentIndex(1)       # High Performance
+                sw_gamemode.setChecked(True)      # Windows Game Mode ON
+                sw_gaming_eco.setChecked(True)    # Launcher EcoQoS + Keep Display Awake ON
+                sw_ram_clean.setChecked(True)     # Pre-Launch Standby RAM Cleaner ON
+                cb_backdrop.setCurrentIndex(0)    # Win11 Glass Backdrop Off (lowest GPU/RAM)
+                cb_anim_cov.setCurrentIndex(1)    # Animated Covers: Play on hover only
+                sw_startup_splash.setChecked(False)
+                self.notify("Gaming preset selected — click Apply & Save to activate", "#22c55e")
+
+            b_opt_gaming.clicked.connect(_apply_gaming_preset)
             _s_hint("Flushes cached Windows Standby RAM before launching a game to reduce stuttering on 8–16 GB RAM PCs.")
 
             cln_row = QHBoxLayout()
@@ -1970,6 +2000,7 @@ if HAS_PYSIDE6:
                 s["show_startup_splash"] = bool(sw_startup_splash._checked)
                 s["adaptive_glow"] = bool(sw_adaptive_glow._checked)
                 s["controller_nav"] = bool(sw_controller._checked)
+                s["gaming_eco_mode"] = bool(sw_gaming_eco._checked)
                 s["power_plan_mode"] = pp_keys[cb_power.currentIndex()]
                 s["auto_game_mode"] = bool(sw_gamemode._checked)
                 s["sfx_volume"] = int(sld_vol.value())

@@ -1,4 +1,4 @@
-"""Automated 137-group self-test suite for GamesBai Launcher."""
+"""Automated 139-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -71,6 +71,8 @@ from .win32_api import (
     parse_powercfg_list,
     purge_windows_standby_ram,
     serialize_gpu_pref_tokens,
+    set_display_keep_awake,
+    set_launcher_gaming_eco_mode,
     validate_discord_client_id,
 )
 from .core import (
@@ -192,7 +194,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.5.0 GamesBai Launcher test suite (137 groups)...")
+    print("Running v7.5.1 GamesBai Launcher test suite (139 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1558,7 +1560,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.5.0"
+        assert APP_VERSION == "7.5.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2530,11 +2532,65 @@ def run_self_tests() -> int:
         assert _mh137.running_sessions["g137"]["pid"] > 0
         assert len(_mh137.finished_events) == 1 and _mh137.finished_events[0][0] == "g137" and _mh137.finished_events[0][3] is False
 
+        # 138. VALORANT / Riot Client IPC Early-Exit Handoff Tracking in _wait_for_watch_exe
+        _mh138 = _MockTrackerHost()
+        _mh138.running_sessions["g_val"] = {"rescued": False, "process_seen": False, "pid": 0, "watch_exe": VALORANT_WATCH_EXE}
+        _w_alive = _mh138._build_wrapper_alive_exes(r"C:\Riot Games\Riot Client\RiotClientServices.exe", VALORANT_WATCH_EXE)
+        assert "RiotClientServices.exe" in _w_alive and "RiotClientUx.exe" in _w_alive and "VALORANT.exe" in _w_alive
+
+        class _ExitedWrapperProc:
+            def poll(self):
+                return 0  # Simulates RiotClientServices.exe forwarding IPC and exiting immediately
+
+        _step_val = [0]
+        def _fake_val_proc(name):
+            low = name.lower()
+            _step_val[0] += 1
+            # First 6 polls: RiotClientUx.exe is alive while VALORANT-Win64-Shipping.exe has NOT started yet
+            if _step_val[0] <= 12:
+                return low == "riotclientux.exe"
+            # Next 3 polls: VALORANT-Win64-Shipping.exe is running
+            if _step_val[0] <= 15:
+                return low == VALORANT_WATCH_EXE.lower()
+            # Afterwards: VALORANT closed
+            return False
+
+        _orig_proc_fn2 = _st_mod.is_process_running_by_name
+        try:
+            _st_mod.is_process_running_by_name = _fake_val_proc
+            _found_v, _el_v = _mh138._wait_for_watch_exe(
+                "g_val",
+                VALORANT_WATCH_EXE,
+                "above_normal",
+                "",
+                wrapper_proc=_ExitedWrapperProc(),
+                wrapper_alive_exes=_w_alive,
+                max_wait_sec=30,
+                post_exit_grace_sec=3,
+                poll_interval=0.001,
+                exit_poll_interval=0.001,
+            )
+        finally:
+            _st_mod.is_process_running_by_name = _orig_proc_fn2
+        assert _found_v is True, "VALORANT tracking dropped during Riot Client handoff!"
+        assert _mh138.running_sessions["g_val"]["process_seen"] is True
+        assert _mh138.running_sessions["g_val"]["watch_exe"] == VALORANT_WATCH_EXE
+
+        # 139. Launcher Gaming Eco-Mode (EcoQoS + Below Normal + Display Keep-Awake) & 1-Click Gaming Preset
+        assert default_data()["settings"]["gaming_eco_mode"] is True
+        if sys.platform != "win32":
+            assert set_launcher_gaming_eco_mode(True) is False
+            assert set_launcher_gaming_eco_mode(False) is False
+            assert set_display_keep_awake(True) is False
+            assert set_display_keep_awake(False) is False
+        assert "def _enter_gaming_mode(self):" in _mw_txt and "def _leave_gaming_mode(self):" in _mw_txt
+        assert "Optimize for Gaming" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 137 v7.5.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 139 v7.5.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

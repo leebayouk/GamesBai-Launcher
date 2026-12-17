@@ -74,6 +74,7 @@ def default_data() -> dict:
             "auto_close_game_launchers": False,
             "storefront_clients": list(DEFAULT_STOREFRONT_CLIENTS),
             "rescue_hotkey_enabled": True,   # Ctrl+Alt+Backspace kills frozen tracked games
+            "gaming_eco_mode": True,         # Auto-throttle launcher (EcoQoS + Below Normal) & keep display awake while playing
             "pre_launch_ram_cleaner": False, # Opt-in Windows Standby RAM flush before launching a game
             "discord_rpc_enabled": False,    # Opt-in local Discord Rich Presence IPC broadcast
             "discord_client_id": "",         # Discord Application ID (17-20 digits) for Rich Presence

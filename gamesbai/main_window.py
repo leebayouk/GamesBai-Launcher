@@ -54,7 +54,9 @@ from .win32_api import (
     resolve_windows_lnk,
     resolve_windows_lnk_info,
     set_active_power_plan,
+    set_display_keep_awake,
     set_gpu_preference,
+    set_launcher_gaming_eco_mode,
     set_startup_registry,
     set_windows_game_mode,
     trim_windows_working_set,
@@ -882,6 +884,7 @@ if HAS_PYSIDE6:
                 self.inspector._save_args()
             if hasattr(self, "discord_rpc"):
                 self.discord_rpc.clear_and_disconnect()
+            self._leave_gaming_mode()
             self._restore_power_profile()
             self._restore_boosted_apps(async_mode=False)
             self._save_window_state(immediate=True)
@@ -3278,6 +3281,7 @@ if HAS_PYSIDE6:
 
             is_first_session = not self.running_sessions
             if is_first_session:
+                self._enter_gaming_mode()
                 self._activate_gaming_power_profile_async()
                 self._activate_app_booster()
                 if self.data["settings"].get("pre_launch_ram_cleaner", False):
@@ -3332,6 +3336,7 @@ if HAS_PYSIDE6:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
+                        self._leave_gaming_mode()
                         self._restore_power_profile_async()
                         self._restore_boosted_apps(async_mode=True)
                     self._sync_discord_rpc_async()
@@ -3369,6 +3374,7 @@ if HAS_PYSIDE6:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
+                        self._leave_gaming_mode()
                         self._restore_power_profile_async()
                         self._restore_boosted_apps(async_mode=True)
                     self._sync_discord_rpc_async()
@@ -3438,6 +3444,7 @@ if HAS_PYSIDE6:
                 self.backup_save_for_game(gid, auto=True)
             if not self.running_sessions:
                 self._play_timer.stop()
+                self._leave_gaming_mode()
                 self._restore_power_profile_async()
                 self._restore_boosted_apps(async_mode=True)
                 if sess and sess.get("process_seen") and not sess.get("manual_stop"):
@@ -3457,6 +3464,20 @@ if HAS_PYSIDE6:
             self.set_status(msg)
             if not self.update_tile_in_place(gid):
                 self.render_games()
+
+        def _enter_gaming_mode(self):
+            """Optimize launcher process footprint (EcoQoS + Below Normal + keep display awake + RAM trim) while gaming."""
+            if not self.data["settings"].get("gaming_eco_mode", True):
+                return
+            set_launcher_gaming_eco_mode(True)
+            set_display_keep_awake(True)
+            if not self.data["settings"].get("hide_on_play", True):
+                trim_windows_working_set()
+
+        def _leave_gaming_mode(self):
+            """Restore normal launcher responsiveness and normal display sleep policy after gaming."""
+            set_launcher_gaming_eco_mode(False)
+            set_display_keep_awake(False)
 
         def _activate_gaming_power_profile_async(self):
             """Switch Windows power plan & ensure Game Mode off the UI thread when the first game launches."""

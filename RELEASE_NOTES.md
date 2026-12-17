@@ -1,15 +1,10 @@
-### What's New in v7.5.0
+### What's New in v7.5.1
 
-* **Performance & Smoothness Upgrades**
-  - **Debounced Background Persistence (`AsyncDataSaver`):** Coalesces rapid library and settings writes onto a background thread with immutable JSON snapshots and a guaranteed synchronous flush on exit.
-  - **Zero-PowerShell Native App Booster:** Replaced `powershell.exe` `Get-CimInstance` process queries in `boost_close_apps()` with native Win32 `CreateToolhelp32Snapshot` + targeted `QueryFullProcessImageNameW` lookups.
-  - **Persistent Disk Thumbnail Cache & Async Cover Decoding:** Caches cropped tile thumbnails under `%APPDATA%\GamesBaiLauncher\cache` with automatic LRU pruning and decodes cache-miss covers off the UI thread via `_AsyncThumbBridge`.
-  - **Virtualized List View (`VirtualizedListView`):** Viewport windowing for List View keeps memory flat and switching views instant even on 1,000+ game libraries.
-  - **Cheaper `FullCoverTile` Hover Rendering:** Pre-caches pill metadata, `QColor` instances, and star pixmaps outside `paintEvent()`, and uses `p.translate()` with quantized clip-path caching for hover lift.
-* **New Features & UI/UX Polish**
-  - **Visual Cover Picker:** Browse and apply 6–9 cover candidates (SteamGridDB static + animated grids and zero-API-key Steam Store artwork) from the tile right-click **Artwork -> Pick cover visually...** menu or **Game Inspector**.
-  - **1-Click Save Backup Restore & Live Backup Metadata:** Restore any timestamped save `.zip` directly from **Game Inspector -> Restore...** with zip-slip validation, an automatic pre-restore safety snapshot of current saves, and live backup count/size/timestamp metadata.
-  - **Separate Keyboard & Controller Focus Ring:** Arrow keys (with 2D grid row stepping) and Xbox controller navigation now move a dedicated focus ring (`_focused_gid`) without popping up the multi-select batch bar.
-* **Modular Architecture & 137-Group Test Suite**
-  - Extracted `gamesbai/storage.py`, `gamesbai/artwork.py`, `gamesbai/updater.py`, `gamesbai/importers.py`, and `gamesbai/session_tracker.py` out of `core.py` / `main_window.py` with clean re-exports for backward compatibility.
-  - Preserved all 129 existing test groups untouched and added behavioral groups `#130–#137` plus expanded real PySide6 offscreen `--gui-smoke-test` coverage.
+* **VALORANT / Riot Client Tracking Fix**
+  - Fixed VALORANT dropping `● PLAYING` status right after Riot Client opened. Previously, when `RiotClientServices.exe` handed off the launch to an already-running Riot Client instance and exited immediately, the watcher gave up after 15 seconds.
+  - `_wait_for_watch_exe()` now monitors `RiotClientServices.exe`, `RiotClientUx.exe`, and `VALORANT.exe` for up to 180 seconds while Riot Client boots, updates, or awaits Play, with a 45-second handoff grace period after wrapper exit, and cleanly marks `process_seen` once `VALORANT-Win64-Shipping.exe` starts.
+* **Launcher Gaming Optimizations**
+  - **Launcher Gaming Eco-Mode (`gaming_eco_mode`, on by default):** Automatically drops GamesBai Launcher's own process priority to `BELOW_NORMAL`, enables Windows 10/11 **EcoQoS** (`SetProcessInformation` / `ProcessPowerThrottling`), trims working-set RAM, and prevents display dimming/sleep (`SetThreadExecutionState`) while any game is running. Restores full launcher priority and normal display sleep the moment the last game exits.
+  - **1-Click "Optimize for Gaming" Preset in Settings:** Configures the safe zero-FPS-loss gaming stack (High Performance power plan, Windows Game Mode ON, Launcher Gaming Eco-Mode ON, Pre-Launch Standby RAM Cleaner ON, Win11 Glass Backdrop Off, Animated Covers on hover only, Startup Splash Off) without touching Windows mouse settings.
+* **Tests & Reliability**
+  - Expanded the automated test suite to **139 groups** (`#138` behavioral Riot Client -> VALORANT IPC handoff test, `#139` Launcher Gaming Eco-Mode & Display Keep-Awake checks).
