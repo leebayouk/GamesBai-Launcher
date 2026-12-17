@@ -14,13 +14,14 @@ if not exist "icon.ico" (
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 139 test groups)...
-python launcher.py --self-test
+echo [2/5] Running automated self-tests (all 141 test groups)...
+python -W error::SyntaxWarning -W error::DeprecationWarning launcher.py --self-test
 if errorlevel 1 goto :error
 set QT_QPA_PLATFORM=offscreen
 python launcher.py --gui-smoke-test
+set "SMOKE_RC=%ERRORLEVEL%"
 set QT_QPA_PLATFORM=
-if errorlevel 1 goto :error
+if not "%SMOKE_RC%"=="0" goto :error
 
 echo.
 echo [3/5] Compiling slim, fast-startup launcher with PyInstaller (--optimize 2)...
@@ -73,7 +74,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
-echo SUCCESS! Optimized v7.5.1 standalone installer created at:
+echo SUCCESS! Optimized v7.5.2 standalone installer created at:
 echo   %CD%\Output\GamesBaiLauncher_Setup.exe
 echo ========================================================
 pause

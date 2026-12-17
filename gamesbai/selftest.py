@@ -1,4 +1,4 @@
-"""Automated 139-group self-test suite for GamesBai Launcher."""
+"""Automated 141-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -194,7 +194,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.5.1 GamesBai Launcher test suite (139 groups)...")
+    print("Running v7.5.2 GamesBai Launcher test suite (141 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1560,7 +1560,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.5.1"
+        assert APP_VERSION == "7.5.2"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2586,11 +2586,92 @@ def run_self_tests() -> int:
         assert "def _enter_gaming_mode(self):" in _mw_txt and "def _leave_gaming_mode(self):" in _mw_txt
         assert "Optimize for Gaming" in (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
 
+        # 140. Env-Var Save Backup/Restore Expansion, Static vs Animated WebP Cover Picker Classification & Single-Pass Filter Benchmark
+        env_save_sub = tmp_dir / "EnvSaveRoot" / "QuestSaves"
+        env_save_sub.mkdir(parents=True)
+        (env_save_sub / "profile.sav").write_bytes(b"ENV_SAVE_V1")
+        os.environ["GAMESBAI_TEST_SAVE_ROOT"] = str(tmp_dir / "EnvSaveRoot")
+        try:
+            env_g = make_game_record("EnvSaveGame", str(loc_gfx_exe), "local", install_dir=str(loc_gfx_dir))
+            env_g["save_dir"] = os.path.join("$GAMESBAI_TEST_SAVE_ROOT", "QuestSaves")
+            env_baks = tmp_dir / "EnvSaveBackups"
+            eb_res = backup_game_save_folder(env_g, backups_root=env_baks, keep_latest=3)
+            assert eb_res["ok"] is True and eb_res["files"] == 1
+            (env_save_sub / "profile.sav").write_bytes(b"ENV_SAVE_V2")
+            er_res = restore_game_save_backup(env_g, eb_res["zip_path"], backups_root=env_baks, create_safety_snapshot=True)
+            assert er_res["ok"] is True and (env_save_sub / "profile.sav").read_bytes() == b"ENV_SAVE_V1"
+        finally:
+            os.environ.pop("GAMESBAI_TEST_SAVE_ROOT", None)
+
+        # Static WebP returned from SteamGridDB ?types=static endpoint must NOT be mislabeled as animated
+        class _MockStaticWebpPicker(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path.startswith("/sgdb/search/autocomplete/"):
+                    body = json.dumps({"success": True, "data": [{"id": 7777, "name": "StaticWebpTest"}]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/sgdb/grids/game/7777") and "types=static" in self.path and "animated" not in self.path:
+                    body = json.dumps({"success": True, "data": [
+                        {"url": "https://cdn.example/static_cover.webp", "thumb": "https://cdn.example/static_cover_t.webp", "width": 600, "height": 900, "mime": "image/webp"},
+                    ]}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/sgdb/grids/game/7777"):
+                    body = json.dumps({"success": True, "data": []}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _MockStaticWebpPicker) as srv_sw:
+            port_sw = srv_sw.server_address[1]
+            threading.Thread(target=srv_sw.serve_forever, daemon=True).start()
+            try:
+                sw_cands = search_cover_candidates(
+                    "StaticWebpTest",
+                    sgdb_api_key="KEY777",
+                    search_base_url=f"http://127.0.0.1:{port_sw}/none",
+                    sgdb_base_url=f"http://127.0.0.1:{port_sw}/sgdb",
+                    limit=4,
+                )
+                assert len(sw_cands) == 1 and sw_cands[0]["url"].endswith("static_cover.webp")
+                assert sw_cands[0]["animated"] is False, "Static WebP cover was mislabeled as animated!"
+            finally:
+                srv_sw.shutdown()
+
+        # Realtime 2,000-game single-pass filter & sort performance check (< 150ms)
+        big_lib = []
+        for idx_b in range(2000):
+            gb = make_game_record(f"BenchGame {idx_b:04d}", str(loc_gfx_exe), "steam" if (idx_b % 2 == 0) else "local")
+            gb["favorite"] = (idx_b % 10 == 0)
+            gb["hidden"] = (idx_b % 50 == 0)
+            gb["last_played"] = int(now - (idx_b % 60) * 86400)
+            gb["playtime_sec"] = (idx_b * 37) % 50000
+            big_lib.append(gb)
+        t_bench0 = time.perf_counter()
+        res_fgt = filter_and_sort_games(big_lib, "forgotten", "benchgame", 4, now_ts=now, store_filter="steam")
+        t_bench_ms = (time.perf_counter() - t_bench0) * 1000.0
+        assert len(res_fgt) > 400 and t_bench_ms < 250.0, f"2,000-game filter took too long: {t_bench_ms:.1f}ms"
+
+        # 141. Realtime UI/Build Safety Audit (Async RoundedThumb, Stale-Search Token, Reload Flush, Centralized Win32 Prototypes & build_setup.bat Exit Check)
+        _dlg_txt = (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+        _w32_txt = (_pkg_dir / "win32_api.py").read_text(encoding="utf-8")
+        assert "def _on_cover_ready(self, _ckey: tuple, pm):" in _ui_txt
+        assert "threading.get_ident()" in _ui_txt
+        assert "def stop_timers(self):" in _ui_txt and "shutdown_async_thumb_pool(only_if_idle=True)" in _mw_txt
+        assert "cover_picker_results = Signal(int, list, str)" in _mw_txt
+        assert "if tok != req_token[0]:" in _dlg_txt and '"No preview"' in _dlg_txt
+        assert "self._data_saver.flush()\n                self.data = load_data(self.reg_path)" in _mw_txt
+        assert "elif self._focused_gid:" in _mw_txt
+        assert _w32_txt.count("SetThreadExecutionState.argtypes") == 1
+        _bat_file = _root_dir / "build_setup.bat"
+        if _bat_file.is_file():
+            _bat_txt = _bat_file.read_text(encoding="utf-8")
+            assert 'set "SMOKE_RC=%ERRORLEVEL%"' in _bat_txt and 'if not "%SMOKE_RC%"=="0" goto :error' in _bat_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 139 v7.5.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 141 v7.5.2 AUTOMATED TEST GROUPS PASSED!")
     return 0

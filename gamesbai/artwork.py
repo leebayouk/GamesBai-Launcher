@@ -556,14 +556,13 @@ def search_cover_candidates(
                             u = row.get("url") or ""
                             tu = row.get("thumb") or u
                             mime = str(row.get("mime") or "").lower()
+                            low_u = u.lower()
                             anim_flag = bool(
                                 is_anim_ep
-                                or "webp" in mime
-                                or u.lower().endswith((".webp", ".gif", ".apng"))
-                                and (row.get("epilepsy") is not None or "animated" in ep)
+                                or row.get("animated")
+                                or low_u.endswith((".gif", ".apng"))
+                                or ("animated" in ep and ("webp" in mime or low_u.endswith(".webp")))
                             )
-                            if is_anim_ep:
-                                anim_flag = True
                             w = int(row.get("width") or 0)
                             h = int(row.get("height") or 0)
                             dim_lbl = f"{w}x{h}" if (w and h) else "Grid"

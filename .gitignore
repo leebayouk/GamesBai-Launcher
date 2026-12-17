@@ -12,6 +12,7 @@ dist/
 Output/
 *.spec
 *.zip
+SHA256SUMS.txt
 
 # IDE & OS
 .vscode/

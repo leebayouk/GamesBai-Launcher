@@ -223,6 +223,13 @@ def _get_win32_api(group: str):
             k32.SetProcessWorkingSetSize.restype = ctypes.c_int
             k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_WIN32_MEMORYSTATUSEX)]
             k32.GlobalMemoryStatusEx.restype = ctypes.c_int
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetPriorityClass.restype = ctypes.c_int
+            if hasattr(k32, "SetProcessInformation"):
+                k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+                k32.SetProcessInformation.restype = ctypes.c_int
+            k32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
+            k32.SetThreadExecutionState.restype = ctypes.c_uint32
             k32.CloseHandle.argtypes = [ctypes.c_void_p]
             k32.CloseHandle.restype = ctypes.c_int
             val = k32
@@ -299,15 +306,11 @@ def set_launcher_gaming_eco_mode(enable: bool) -> bool:
     try:
         k32 = _get_win32_api("kernel32_sys")
         hproc = k32.GetCurrentProcess()
-        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        k32.SetPriorityClass.restype = ctypes.c_int
         BELOW_NORMAL = 0x00004000
         NORMAL = 0x00000020
         ok = bool(k32.SetPriorityClass(ctypes.c_void_p(hproc), BELOW_NORMAL if enable else NORMAL))
         # Windows 10/11 EcoQoS (ProcessPowerThrottling = 4, EXECUTION_SPEED = 0x1)
         if hasattr(k32, "SetProcessInformation"):
-            k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-            k32.SetProcessInformation.restype = ctypes.c_int
             st = _WIN32_PROCESS_POWER_THROTTLING_STATE(1, 0x1, 0x1 if enable else 0x0)
             k32.SetProcessInformation(ctypes.c_void_p(hproc), 4, ctypes.byref(st), ctypes.sizeof(st))
     except Exception:
@@ -323,8 +326,6 @@ def set_display_keep_awake(enable: bool) -> bool:
         return False
     try:
         k32 = _get_win32_api("kernel32_sys")
-        k32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
-        k32.SetThreadExecutionState.restype = ctypes.c_uint32
         ES_CONTINUOUS = 0x80000000
         ES_SYSTEM_REQUIRED = 0x00000001
         ES_DISPLAY_REQUIRED = 0x00000002

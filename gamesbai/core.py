@@ -1352,16 +1352,19 @@ def filter_and_sort_games(
     now_ts: float = None,
     store_filter: str = "all",
 ) -> list:
-    pool = [g for g in games if g.get("hidden")] if current_filter == "hidden" else [g for g in games if not g.get("hidden")]
+    want_hidden = (current_filter == "hidden")
     q = (query or "").strip().lower()
     sf = (store_filter or "all").strip().lower()
+    eff_now = time.time() if (now_ts is None and current_filter == "forgotten") else now_ts
     result = []
-    for g in pool:
+    for g in games:
+        if bool(g.get("hidden")) != want_hidden:
+            continue
         if current_filter == "favorites" and not g.get("favorite"):
             continue
         if current_filter == "recent" and not g.get("last_played"):
             continue
-        if current_filter == "forgotten" and not is_game_forgotten(g, now_ts=now_ts):
+        if current_filter == "forgotten" and not is_game_forgotten(g, now_ts=eff_now):
             continue
         if sf and sf != "all":
             g_src = (g.get("source") or "local").strip().lower()
@@ -1711,7 +1714,7 @@ def boost_close_apps(process_names: list, snapshot_fn=None) -> list:
                 creationflags=subprocess.CREATE_NO_WINDOW,
                 timeout=4,
             )
-            if rc != 0 and pname in closed_names:
+            if rc != 0:
                 subprocess.call(
                     ["taskkill", "/F", "/IM", pname, "/T"],
                     stdout=subprocess.DEVNULL,

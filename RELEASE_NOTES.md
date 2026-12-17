@@ -1,10 +1,15 @@
-### What's New in v7.5.1
+### What's New in v7.5.2
 
-* **VALORANT / Riot Client Tracking Fix**
-  - Fixed VALORANT dropping `● PLAYING` status right after Riot Client opened. Previously, when `RiotClientServices.exe` handed off the launch to an already-running Riot Client instance and exited immediately, the watcher gave up after 15 seconds.
-  - `_wait_for_watch_exe()` now monitors `RiotClientServices.exe`, `RiotClientUx.exe`, and `VALORANT.exe` for up to 180 seconds while Riot Client boots, updates, or awaits Play, with a 45-second handoff grace period after wrapper exit, and cleanly marks `process_seen` once `VALORANT-Win64-Shipping.exe` starts.
-* **Launcher Gaming Optimizations**
-  - **Launcher Gaming Eco-Mode (`gaming_eco_mode`, on by default):** Automatically drops GamesBai Launcher's own process priority to `BELOW_NORMAL`, enables Windows 10/11 **EcoQoS** (`SetProcessInformation` / `ProcessPowerThrottling`), trims working-set RAM, and prevents display dimming/sleep (`SetThreadExecutionState`) while any game is running. Restores full launcher priority and normal display sleep the moment the last game exits.
-  - **1-Click "Optimize for Gaming" Preset in Settings:** Configures the safe zero-FPS-loss gaming stack (High Performance power plan, Windows Game Mode ON, Launcher Gaming Eco-Mode ON, Pre-Launch Standby RAM Cleaner ON, Win11 Glass Backdrop Off, Animated Covers on hover only, Startup Splash Off) without touching Windows mouse settings.
-* **Tests & Reliability**
-  - Expanded the automated test suite to **139 groups** (`#138` behavioral Riot Client -> VALORANT IPC handoff test, `#139` Launcher Gaming Eco-Mode & Display Keep-Awake checks).
+* **Performance & Rendering Optimizations**
+  - **Async List View Thumbnails (`RoundedThumb`):** Decodes List View cover thumbnails asynchronously off the UI thread with cached rounded clip paths and gradient brushes, and stops pending callbacks cleanly when `VirtualizedListView` recycles off-screen rows.
+  - **Faster Grid Materialization:** Skips synchronous `.exe` icon extraction in `FullCoverTile` when a cover image is queued for async decode, falling back to the executable icon only if cover decoding fails.
+  - **Single-Pass Library Filtering:** Optimized `filter_and_sort_games()` to filter in a single pass with hoisted timestamps and reduced per-call allocations.
+  - **Tray Pool Cleanup:** Automatically shuts down the idle async thumbnail thread pool when minimizing to the system tray.
+* **Bug & Glitch Fixes**
+  - **Thread-Safe Thumbnail Cache Writes:** Keyed temporary thumbnail cache files by thread ID (`os.getpid()` + `threading.get_ident()`) with guaranteed cleanup on write failure.
+  - **Data Persistence Race Prevention:** Flushes `AsyncDataSaver` before `reload_disk` refreshes and before Library Backup export/restore so recent edits are never lost or overwritten.
+  - **Visual Cover Picker Polish:** Added request-token gating to discard stale out-of-order searches, fixed static `.webp` SteamGridDB covers being mislabeled as animated, and updated failed thumbnail previews to display `"No preview"` instead of staying stuck on `"Loading..."`.
+  - **Keyboard Focus & Artwork Polish:** Pressing `Esc` or clicking a tile with the mouse now cleanly clears the keyboard focus ring; background art/RAM/update callbacks guard against shutdown; SteamGridDB updates stop active cover movies and evict replaced cache entries.
+  - **Save Folder Env Vars & Win32 Safety:** Expanded environment variables (e.g. `%APPDATA%`) inside save backup and restore paths, and centralized `SetPriorityClass`, `SetProcessInformation`, and `SetThreadExecutionState` ctypes prototypes under `_WIN32_API_LOCK`.
+* **Build & Release Hardening**
+  - Fixed `build_setup.bat` so clearing `QT_QPA_PLATFORM` no longer masks a failing `--gui-smoke-test` exit code, matched CI strict warning flags, ignored `SHA256SUMS.txt` in `.gitignore`, and expanded the test suite to **141 automated test groups** without removing or weakening any existing test.

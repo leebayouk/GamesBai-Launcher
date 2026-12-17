@@ -228,7 +228,7 @@ if HAS_PYSIDE6:
         steam_import_done = Signal(list, dict, str)
         store_scan_done = Signal(list)
         save_backup_done = Signal(str, dict, bool)
-        cover_picker_results = Signal(list, str)
+        cover_picker_results = Signal(int, list, str)
         cover_thumb_ready = Signal(str, bytes)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
@@ -474,6 +474,7 @@ if HAS_PYSIDE6:
                 except Exception:
                     pass
                 self._art_pool = None
+            shutdown_async_thumb_pool(only_if_idle=True)
             gc.collect()
             trim_windows_working_set()
 
@@ -1983,7 +1984,12 @@ if HAS_PYSIDE6:
             if self._is_inspector_open():
                 self.inspector.close_drawer()
                 return
-            self.clear_selection()
+            if self.selected_ids:
+                self.clear_selection()
+            elif self._focused_gid:
+                self._focused_gid = ""
+                self._focused_idx = -1
+                self._sync_tile_selection_ui()
 
         def set_status(self, msg: str, auto_clear_ms: int = 4500):
             if hasattr(self, "status_lbl"):
@@ -2201,6 +2207,7 @@ if HAS_PYSIDE6:
         def refresh_ui(self, status_msg: str = "", reload_disk: bool = False):
             self._invalidate_missing_cache()
             if reload_disk:
+                self._data_saver.flush()
                 self.data = load_data(self.reg_path)
             valid_ids = {g["id"] for g in self.data.get("games", [])}
             self.selected_ids &= valid_ids
@@ -2270,6 +2277,10 @@ if HAS_PYSIDE6:
             if self.selected_ids:
                 self.clear_selection()
                 return
+            if self._focused_gid:
+                self._focused_gid = ""
+                self._focused_idx = -1
+                self._sync_tile_selection_ui()
             self._last_selected_gid = gid
             self.launch_game(gid)
 
@@ -2375,6 +2386,8 @@ if HAS_PYSIDE6:
 
         def _on_update_check_done(self, info: dict, err: str, manual: bool):
             self._checking_updates = False
+            if self._quitting:
+                return
             if err:
                 if manual:
                     self.notify(f"Update check failed: {err}", "#ea580c")
@@ -2545,6 +2558,8 @@ if HAS_PYSIDE6:
 
         def _on_sgdb_art_ready(self, gid: str, res: dict, err: str):
             self._fetching_covers.discard(gid)
+            if self._quitting:
+                return
             if err:
                 self.notify(f"SteamGridDB: {err}", "#ea580c")
                 return
@@ -2552,17 +2567,26 @@ if HAS_PYSIDE6:
                 return
             changed = False
             gname = ""
+            old_paths = []
             for g in self.data.get("games", []):
                 if g["id"] == gid:
                     gname = g["name"]
                     if res.get("sgdb_id"):
                         g["sgdb_id"] = res["sgdb_id"]
+                    if res.get("cover_path"):
+                        self._release_tile_cover_handle(gid)
                     for k in ("cover_path", "hero_path", "icon_path"):
                         if res.get(k):
+                            old_v = g.get(k, "")
+                            if old_v and old_v != res[k]:
+                                old_paths.append(old_v)
                             g[k] = res[k]
                             changed = True
                     break
             if changed:
+                for p_ev in old_paths:
+                    evict_cached_cover_path(p_ev)
+                    evict_cached_icon_path(p_ev)
                 for k in ("cover_path", "icon_path"):
                     if res.get(k):
                         evict_cached_cover_path(res[k])
@@ -2582,13 +2606,14 @@ if HAS_PYSIDE6:
 
         def _on_cover_ready(self, gid: str, path: str):
             self._fetching_covers.discard(gid)
-            if not path:
+            if self._quitting or not path:
                 return
             evict_cached_cover_path(path)
             for g in self.data.get("games", []):
                 if g["id"] == gid:
                     old_p = g.get("cover_path", "")
                     if old_p and old_p != path:
+                        self._release_tile_cover_handle(gid)
                         evict_cached_cover_path(old_p)
                     g["cover_path"] = path
                     self._art_dirty_save = True
@@ -2602,8 +2627,10 @@ if HAS_PYSIDE6:
                 tile._stop_cover_movie()
 
         def _on_web_art_result(self, gid: str, kind: str, saved_path: str, error_msg: str):
+            if self._quitting:
+                return
             if error_msg:
-                self.status_lbl.setText(error_msg)
+                self.notify(error_msg, "#ea580c")
                 return
             key = "icon_path" if kind == "icon" else "cover_path"
             for g in self.data["games"]:
@@ -2622,8 +2649,6 @@ if HAS_PYSIDE6:
                     else:
                         self.set_status(f"Downloaded {kind} for {g['name']}")
                     QTimer.singleShot(0, self._sync_power_state)
-                    if self._is_inspector_open() and self.inspector._gid == gid:
-                        self.inspector.refresh_content()
                     return
 
         # ---- Rendering Hero + Full-Cover Tiles ----
@@ -3590,7 +3615,7 @@ if HAS_PYSIDE6:
             threading.Thread(target=_worker, daemon=True).start()
 
         def _on_ram_clean_done(self, res: dict):
-            if not res:
+            if self._quitting or not res:
                 return
             manual = bool(res.get("manual"))
             status = res.get("status", "")
@@ -3959,6 +3984,7 @@ if HAS_PYSIDE6:
             if not dest:
                 return
             try:
+                self._data_saver.flush()
                 res = export_library_backup_zip(self.data, Path(dest))
                 self.notify(
                     f"Backup exported: {res['files']} files ({fmt_bytes(res['bytes'])})", "#22c55e"
@@ -3973,6 +3999,7 @@ if HAS_PYSIDE6:
             if not src:
                 return
             try:
+                self._data_saver.flush()
                 res = restore_library_backup_zip(Path(src), reg_path=self.reg_path)
                 self.data = res["data"]
                 self._invalidate_missing_cache()
@@ -4195,6 +4222,10 @@ def run_gui_smoke_test() -> int:
             win._move_selection_cursor(1)
             app.processEvents()
             assert win._focused_gid == g1["id"] and not win.selected_ids and not win.batch_bar.isVisible()
+            win._on_escape_pressed()
+            assert win._focused_gid == "" and win._focused_idx == -1
+            win._move_selection_cursor(1)
+            app.processEvents()
             win.set_view("list")
             app.processEvents()
             assert win._virtual_list is not None and len(win._list_row_widgets) == 3

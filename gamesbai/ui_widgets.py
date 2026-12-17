@@ -5,6 +5,7 @@ import datetime
 import math
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -446,9 +447,10 @@ if HAS_PYSIDE6:
             cy0 = max(0, (img.height() - th) // 2)
             img = img.copy(cx0, cy0, min(tw, img.width()), min(th, img.height()))
         img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        tmp_p = None
         try:
             THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            tmp_p = disk_p.with_suffix(f".tmp.{os.getpid()}.png")
+            tmp_p = disk_p.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}.png")
             if img.save(str(tmp_p), "PNG"):
                 os.replace(tmp_p, disk_p)
                 _THUMB_WRITE_COUNTER[0] += 1
@@ -457,7 +459,11 @@ if HAS_PYSIDE6:
             else:
                 tmp_p.unlink(missing_ok=True)
         except Exception:
-            pass
+            if tmp_p is not None:
+                try:
+                    tmp_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return img
 
     class _AsyncThumbBridge(QObject):
@@ -541,8 +547,10 @@ if HAS_PYSIDE6:
     def request_async_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool, callback):
         return _get_async_thumb_bridge().request_cover(cover_path, target_w, target_h, is_missing, callback)
 
-    def shutdown_async_thumb_pool():
+    def shutdown_async_thumb_pool(only_if_idle: bool = False):
         if _ASYNC_THUMB_BRIDGE is not None:
+            if only_if_idle and _ASYNC_THUMB_BRIDGE._pending:
+                return
             _ASYNC_THUMB_BRIDGE.shutdown()
 
     def get_cached_cover_pixmap(cover_path: str, target_w: int, target_h: int, is_missing: bool = False):
@@ -1388,6 +1396,11 @@ if HAS_PYSIDE6:
                     self._active_rows.pop(old_gid, None)
                     if callable(self._on_release):
                         self._on_release(old_gid)
+                    if hasattr(row_w, "stop_timers"):
+                        try:
+                            row_w.stop_timers()
+                        except Exception:
+                            pass
                     row_w.hide()
                     row_w.deleteLater()
 
@@ -1410,6 +1423,11 @@ if HAS_PYSIDE6:
             for gid, row_w in list(self._active_rows.items()):
                 if callable(self._on_release):
                     self._on_release(gid)
+                if hasattr(row_w, "stop_timers"):
+                    try:
+                        row_w.stop_timers()
+                    except Exception:
+                        pass
                 row_w.hide()
                 row_w.deleteLater()
             self._active_rows.clear()
@@ -1853,12 +1871,14 @@ if HAS_PYSIDE6:
             self._card_grad_brush = None
 
             _cov0 = game.get("cover_path", "")
-            self._cover_sig = (_cov0, tw, th, bool(is_missing), _safe_mtime_ns(_cov0))
-            self.cover_pm = request_async_cover_pixmap(_cov0, tw, th, self._cover_sig[3], self._on_async_cover_loaded) if _cov0 else None
-            self._is_anim_cover = bool(not self.is_missing and is_animated_image_file(self._cover_sig[0]))
+            _cov0_mt = _safe_mtime_ns(_cov0)
+            self._cover_sig = (_cov0, tw, th, bool(is_missing), _cov0_mt)
+            self.cover_pm = request_async_cover_pixmap(_cov0, tw, th, self._cover_sig[3], self._on_async_cover_loaded) if _cov0_mt > 0 else None
+            self._is_anim_cover = bool(not self.is_missing and _cov0_mt > 0 and is_animated_image_file(_cov0))
             self._icon_sig = (game.get("icon_path", ""), game.get("exe_path", ""), bool(is_missing))
             self.icon_large = None
-            if self.cover_pm is None:
+            # Only extract .exe icon synchronously when no cover file is pending async decode
+            if self.cover_pm is None and _cov0_mt <= 0:
                 self.icon_large, _ = get_cached_tile_icon(
                     self._icon_sig[0],
                     self._icon_sig[1],
@@ -2095,10 +2115,17 @@ if HAS_PYSIDE6:
             return keep
 
         def _on_async_cover_loaded(self, ckey: tuple, pm):
-            if not getattr(self, "_is_alive", False) or pm is None:
+            if not getattr(self, "_is_alive", False):
                 return
             cov_p, mt, tw, th, is_m = ckey
             if self._cover_sig != (cov_p, tw, th, is_m, mt):
+                return
+            if pm is None:
+                if self.icon_large is None:
+                    self.icon_large, _ = get_cached_tile_icon(
+                        self._icon_sig[0], self._icon_sig[1], has_cover=False, is_missing=self._icon_sig[2]
+                    )
+                    self.update()
                 return
             self.cover_pm = pm
             self._cover_fade_t = 0.0
@@ -2188,7 +2215,7 @@ if HAS_PYSIDE6:
             if need_anim:
                 _SMOOTH_CLOCK.add(self._anim_key, self._step_hover)
             new_ic_sig = (game.get("icon_path", ""), game.get("exe_path", ""), self.is_missing)
-            if self.cover_pm is None and (new_ic_sig != self._icon_sig or self.icon_large is None):
+            if self.cover_pm is None and self._cover_sig[4] <= 0 and (new_ic_sig != self._icon_sig or self.icon_large is None):
                 self._icon_sig = new_ic_sig
                 self.icon_large, _ = get_cached_tile_icon(
                     new_ic_sig[0], new_ic_sig[1], has_cover=False, is_missing=new_ic_sig[2]
@@ -2654,6 +2681,12 @@ if HAS_PYSIDE6:
             self.tile_hovered.emit("")
             super().leaveEvent(event)
 
+        def stop_timers(self):
+            _SMOOTH_CLOCK.remove(self._anim_key)
+            self._ripple_t = 1.0
+            for ch in self.findChildren(RoundedThumb):
+                ch.stop_timers()
+
         def hideEvent(self, event):
             _SMOOTH_CLOCK.remove(self._anim_key)
             self._ripple_t = 1.0
@@ -2776,29 +2809,19 @@ if HAS_PYSIDE6:
             event.ignore()
 
     class RoundedThumb(QWidget):
-        """Compact rounded cover/icon thumbnail for List View rows."""
+        """Compact rounded cover/icon thumbnail for List View rows (async cover decode + cached painter objects)."""
         def __init__(self, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, cover_path: str = "", parent=None):
             super().__init__(parent)
             self.setFixedSize(112, 54)
             self.title = title
             self.accent = accent
             self.is_missing = is_missing
-            self.cov_pm = get_cached_cover_pixmap(cover_path, 112, 54, is_missing=is_missing) if cover_path else None
-            self.ic_pm = None
-            if self.cov_pm is None:
-                self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
-            if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
-                RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
-
-        def paintEvent(self, event):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            w, h = self.width(), self.height()
-            clip = QPainterPath()
-            clip.addRoundedRect(QRectF(0, 0, w, h), 9, 9)
-            p.setClipPath(clip)
-            grad = QLinearGradient(0, 0, w, h)
+            self._is_alive = True
+            self._icon_args = (icon_path, exe_path, bool(is_missing))
+            self._initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
+            self._clip_path = QPainterPath()
+            self._clip_path.addRoundedRect(QRectF(0, 0, 112, 54), 9, 9)
+            grad = QLinearGradient(0, 0, 112, 54)
             if self.is_missing:
                 grad.setColorAt(0.0, QColor("#2a2a30"))
                 grad.setColorAt(1.0, QColor("#18181d"))
@@ -2807,7 +2830,39 @@ if HAS_PYSIDE6:
                 c1.setAlpha(90)
                 grad.setColorAt(0.0, c1)
                 grad.setColorAt(1.0, QColor("#141322"))
-            p.fillRect(0, 0, w, h, QBrush(grad))
+            self._bg_brush = QBrush(grad)
+            mt = _safe_mtime_ns(cover_path) if cover_path else 0
+            self.cov_pm = request_async_cover_pixmap(cover_path, 112, 54, bool(is_missing), self._on_cover_ready) if mt > 0 else None
+            self.ic_pm = None
+            if self.cov_pm is None and mt <= 0:
+                self.ic_pm, _ = get_cached_tile_icon(icon_path, exe_path, has_cover=False, is_missing=is_missing)
+            if not hasattr(RoundedThumb, "_SHARED_FONT_INIT"):
+                RoundedThumb._SHARED_FONT_INIT = QFont("Segoe UI", 13, QFont.Weight.Bold)
+
+        def stop_timers(self):
+            self._is_alive = False
+
+        def _on_cover_ready(self, _ckey: tuple, pm):
+            if not getattr(self, "_is_alive", False):
+                return
+            if pm is not None and not pm.isNull():
+                self.cov_pm = pm
+            elif self.ic_pm is None:
+                self.ic_pm, _ = get_cached_tile_icon(
+                    self._icon_args[0], self._icon_args[1], has_cover=False, is_missing=self._icon_args[2]
+                )
+            try:
+                self.update()
+            except RuntimeError:
+                pass
+
+        def paintEvent(self, event):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            w, h = self.width(), self.height()
+            p.setClipPath(self._clip_path)
+            p.fillRect(0, 0, w, h, self._bg_brush)
             if self.cov_pm is not None and not self.cov_pm.isNull():
                 p.drawPixmap(QRectF(0.0, 0.0, float(w), float(h)), self.cov_pm, QRectF(0.0, 0.0, float(self.cov_pm.width()), float(self.cov_pm.height())))
             elif self.ic_pm is not None:
@@ -2816,10 +2871,9 @@ if HAS_PYSIDE6:
                 dw, dh = iw * sc_r, ih * sc_r
                 p.drawPixmap(QRectF((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), self.ic_pm, QRectF(0.0, 0.0, iw, ih))
             else:
-                initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
                 p.setFont(RoundedThumb._SHARED_FONT_INIT)
                 p.setPen(QColor(255, 255, 255, 130))
-                p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, initials)
+                p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, self._initials)
 
     class NavRow(RippleButton):
         def __init__(self, icon_name: str, label: str, show_count=False, use_rail=False, parent=None):

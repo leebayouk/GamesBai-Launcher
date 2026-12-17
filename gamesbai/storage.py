@@ -532,7 +532,7 @@ def backup_game_save_folder(
     max_bytes: int = 250 * 1024 * 1024,
 ) -> dict:
     """Create a timestamped .zip backup of a game's configured save folder with rolling retention."""
-    save_dir = (game.get("save_dir") or "").strip() if isinstance(game, dict) else ""
+    save_dir = os.path.expandvars((game.get("save_dir") or "").strip()) if isinstance(game, dict) else ""
     if not save_dir or not os.path.isdir(save_dir):
         return {"ok": False, "error": "Save folder does not exist.", "zip_path": "", "files": 0, "bytes": 0, "pruned": 0}
     if not _is_safe_game_install_dir(save_dir):
@@ -644,7 +644,7 @@ def restore_game_save_backup(
     """Restore a timestamped save-folder .zip backup safely.
     Validates zip-slip traversal and auto-snapshots the current save folder before extracting.
     """
-    save_dir = (game.get("save_dir") or "").strip() if isinstance(game, dict) else ""
+    save_dir = os.path.expandvars((game.get("save_dir") or "").strip()) if isinstance(game, dict) else ""
     zpath = Path(backup_zip_path) if backup_zip_path else Path("")
     if not save_dir:
         return {"ok": False, "error": "Game has no save folder configured.", "restored_files": 0, "safety_backup": ""}

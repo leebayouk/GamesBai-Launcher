@@ -1054,7 +1054,7 @@ if HAS_PYSIDE6:
                 url = cand.get("url", "")
                 if not url:
                     return
-                status_lbl.setText(f"Downloading cover ({cand.get('source', 'Web')})...")
+                self.set_status(f"Downloading cover for {game['name']}...")
                 game["artwork_url"] = url
                 self._save_data_async()
 
@@ -1071,20 +1071,24 @@ if HAS_PYSIDE6:
 
             def _on_thumb_ready(tkey: str, raw_bytes: bytes):
                 lbl = thumb_labels.get(tkey)
-                if lbl is None or not raw_bytes:
+                if lbl is None:
                     return
                 try:
                     pm = QPixmap()
-                    if pm.loadFromData(raw_bytes) and not pm.isNull():
+                    if raw_bytes and pm.loadFromData(raw_bytes) and not pm.isNull():
                         sc_pm = pm.scaled(180, 232, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                         cx0 = max(0, (sc_pm.width() - 180) // 2)
                         cy0 = max(0, (sc_pm.height() - 232) // 2)
                         lbl.setPixmap(sc_pm.copy(cx0, cy0, min(180, sc_pm.width()), min(232, sc_pm.height())))
                         lbl.setText("")
+                    else:
+                        lbl.setText("No preview")
                 except RuntimeError:
                     pass
 
-            def _on_results_ready(cands: list, err: str):
+            def _on_results_ready(tok: int, cands: list, err: str):
+                if tok != req_token[0]:
+                    return
                 try:
                     b_go.setEnabled(True)
                     _clear_grid()
@@ -1138,7 +1142,10 @@ if HAS_PYSIDE6:
                                     raw_b, _ = download_image_bytes(u, timeout=10, max_mb=15)
                                     self.cover_thumb_ready.emit(tk, raw_b)
                                 except Exception:
-                                    pass
+                                    try:
+                                        self.cover_thumb_ready.emit(tk, b"")
+                                    except RuntimeError:
+                                        pass
                             threading.Thread(target=_load_thumb, daemon=True).start()
                 except RuntimeError:
                     pass
@@ -1152,12 +1159,14 @@ if HAS_PYSIDE6:
                 sg_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
                 appid = game.get("steam_appid") if q_str.lower() == game["name"].lower() else None
 
+                my_tok = req_token[0]
+
                 def _search_worker():
                     try:
                         cands = search_cover_candidates(q_str, sgdb_api_key=sg_key, steam_appid=appid, limit=9, timeout=8)
-                        self.cover_picker_results.emit(cands, "")
+                        self.cover_picker_results.emit(my_tok, cands, "")
                     except Exception as exc:
-                        self.cover_picker_results.emit([], str(exc))
+                        self.cover_picker_results.emit(my_tok, [], str(exc))
 
                 threading.Thread(target=_search_worker, daemon=True).start()
 
