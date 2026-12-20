@@ -80,8 +80,10 @@ from .core import (
     check_break_reminder,
     check_github_latest_release,
     clamp_window_geometry,
+    clear_anim_image_cache,
     close_http_pool,
     close_storefront_clients,
+    compute_store_filter_counts,
     compute_store_manifest_fingerprint,
     compute_tile_dimensions,
     compute_window_popup_frame,
@@ -491,6 +493,7 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.clear()
             _COVER_ART_CACHE.clear()
             _COVER_DOM_COLOR_CACHE.clear()
+            clear_anim_image_cache()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
             try:
@@ -664,8 +667,40 @@ if HAS_PYSIDE6:
                     self._move_selection_cursor(-self._nav_row_step())
                     event.accept()
                     return
+                if k == Qt.Key.Key_Home:
+                    self._focus_visible_index(0)
+                    event.accept()
+                    return
+                if k == Qt.Key.Key_End:
+                    self._focus_visible_index(len(self._visible_order_ids) - 1)
+                    event.accept()
+                    return
+                if k == Qt.Key.Key_PageDown:
+                    self._move_selection_cursor(self._nav_row_step() * 3)
+                    event.accept()
+                    return
+                if k == Qt.Key.Key_PageUp:
+                    self._move_selection_cursor(-self._nav_row_step() * 3)
+                    event.accept()
+                    return
                 if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._focused_gid:
                     self.launch_game(self._focused_gid)
+                    event.accept()
+                    return
+                if (
+                    k in (Qt.Key.Key_I, Qt.Key.Key_Space)
+                    and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+                    and self._focused_gid
+                ):
+                    self.open_game_inspector(self._focused_gid)
+                    event.accept()
+                    return
+                if (
+                    k == Qt.Key.Key_F
+                    and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+                    and self._focused_gid
+                ):
+                    self.toggle_favorite(self._focused_gid)
                     event.accept()
                     return
                 if k == Qt.Key.Key_Escape and (self.selected_ids or self._focused_gid):
@@ -678,6 +713,16 @@ if HAS_PYSIDE6:
                     event.accept()
                     return
             super().keyPressEvent(event)
+
+        def _focus_visible_index(self, idx: int):
+            if not self._visible_order_ids:
+                return
+            self._focused_idx = max(0, min(len(self._visible_order_ids) - 1, int(idx)))
+            gid = self._visible_order_ids[self._focused_idx]
+            self._focused_gid = gid
+            self._last_selected_gid = gid
+            self.sfx.play_async("nav")
+            self._sync_tile_selection_ui(scroll_to_gid=gid)
 
         def _move_selection_cursor(self, step: int):
             if not self._visible_order_ids:
@@ -1334,6 +1379,8 @@ if HAS_PYSIDE6:
         def _setup_shortcuts(self):
             sc = QShortcut(QKeySequence("Ctrl+F"), self)
             sc.activated.connect(lambda: (self.search_input.setFocus(), self.search_input.selectAll()))
+            sc_k = QShortcut(QKeySequence("Ctrl+K"), self)
+            sc_k.activated.connect(lambda: (self.search_input.setFocus(), self.search_input.selectAll()))
             sc_esc = QShortcut(QKeySequence("Escape"), self)
             sc_esc.activated.connect(self._on_escape_pressed)
             sc_ref = QShortcut(QKeySequence("Ctrl+R"), self)
@@ -1850,6 +1897,7 @@ if HAS_PYSIDE6:
             bb_lay.addWidget(self.batch_lbl)
             bb_lay.addStretch()
 
+            self._batch_btns = []
             b_css = "QPushButton { background: #272242; color: #f3f4f6; border: 1px solid #3b3363; border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600; height: 28px; } QPushButton:hover { background: #352e59; }"
             for label, fn in (
                 ("★ Toggle Favorite", self.batch_toggle_favorite),
@@ -1862,6 +1910,7 @@ if HAS_PYSIDE6:
                 btn.setStyleSheet(b_css)
                 btn.clicked.connect(fn)
                 bb_lay.addWidget(btn)
+                self._batch_btns.append(btn)
             self.batch_bar.hide()
             right_lay.addWidget(self.batch_bar)
 
@@ -2019,6 +2068,31 @@ if HAS_PYSIDE6:
                 QPushButton {{ background: {t['btn']}; color: #0e0b16; border: none; border-radius: 10px; padding: 0 15px; font-size: 13px; font-weight: 700; outline: none; }}
                 QPushButton:hover {{ background: {t['accent']}; color: #ffffff; }}
             """)
+            if hasattr(self, "search_frame"):
+                self.search_frame.setStyleSheet(
+                    "QFrame#SearchBox { background: #141422; border: 1px solid #26253b; border-radius: 10px; }"
+                    f"QFrame#SearchBox:focus-within {{ border-color: {t['accent']}; }}"
+                )
+            if hasattr(self, "density_slider"):
+                self.density_slider.setStyleSheet(f"""
+                    QSlider::groove:horizontal {{ height: 4px; background: #26253b; border-radius: 2px; }}
+                    QSlider::sub-page:horizontal {{ height: 4px; background: {t['accent']}; border-radius: 2px; }}
+                    QSlider::handle:horizontal {{ background: {t['btn']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }}
+                    QSlider::handle:horizontal:hover {{ background: #ffffff; }}
+                """)
+            if hasattr(self, "batch_bar"):
+                self.batch_bar.setStyleSheet(
+                    f"QFrame#BatchBar {{ background: {t['card']}; border-top: 1px solid {t['accent']}; }}"
+                )
+                self.batch_lbl.setStyleSheet(
+                    f"color: {t['btn']}; font-size: 13px; font-weight: 700; background: transparent; border: none;"
+                )
+                b_css = (
+                    "QPushButton { background: rgba(255,255,255,14); color: #f3f4f6; border: 1px solid rgba(255,255,255,28); border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600; height: 28px; }"
+                    f"QPushButton:hover {{ background: {t['soft']}; border-color: {t['accent']}; color: #ffffff; }}"
+                )
+                for _bb in getattr(self, "_batch_btns", ()):
+                    _bb.setStyleSheet(b_css)
             self.drop_overlay.setStyleSheet(
                 f"QFrame#DropOverlay {{ background: rgba(14, 13, 25, 220); border: 2px dashed {t['accent']}; border-radius: 16px; margin: 18px; }}"
             )
@@ -2196,13 +2270,22 @@ if HAS_PYSIDE6:
                 self.store_pill_rail.lower()
                 self.store_pill_rail.move_to_widget(target, animate=animate)
 
-        def _update_store_pills(self, animate_rail: bool = False):
+        def _update_store_pills(self, animate_rail: bool = False, all_games: list = None):
             if not hasattr(self, "_store_pill_btns"):
                 return
             t = self._cur_theme()
+            games = all_games if all_games is not None else self.data.get("games", [])
+            counts = compute_store_filter_counts(games, self.current_filter)
+            vis_changed = False
             for skey, pb in self._store_pill_btns.items():
+                cnt = int(counts.get(skey, 0))
                 active = (self.store_filter == skey)
+                want_vis = (skey == "all") or active or (cnt > 0)
+                if pb.isVisible() != want_vis:
+                    pb.setVisible(want_vis)
+                    vis_changed = True
                 ic_name, _tip, tint = self._store_pill_meta[skey]
+                pb.setToolTip(f"{_tip} ({cnt})")
                 ic_sz = 15 if skey == "all" else 18
                 pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, ic_sz))
                 pad = "0 12px" if skey == "all" else "0"
@@ -2215,7 +2298,10 @@ if HAS_PYSIDE6:
                         f"QPushButton {{ background: rgba(22, 24, 38, 195); color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
                         f"QPushButton:hover {{ background: #22253a; border-color: {t['accent']}; color: #ffffff; }}"
                     )
-            self._sync_store_pill_rail(animate=animate_rail)
+            if vis_changed:
+                QTimer.singleShot(0, lambda anim=animate_rail: self._sync_store_pill_rail(animate=anim))
+            else:
+                self._sync_store_pill_rail(animate=animate_rail)
 
         def reset_library_filters(self):
             self.sfx.play("click")
@@ -2286,6 +2372,7 @@ if HAS_PYSIDE6:
             _TILE_ICON_CACHE.clear()
             _COVER_ART_CACHE.clear()
             _COVER_DOM_COLOR_CACHE.clear()
+            clear_anim_image_cache()
             try:
                 QPixmapCache.clear()
             except Exception:
@@ -2552,6 +2639,8 @@ if HAS_PYSIDE6:
             QTimer.singleShot(400, _launch_installer)
 
         def _on_tile_hovered(self, gid: str):
+            if self._virtual_grid is not None:
+                self._virtual_grid.rebalance_anim_budget(hovered_gid=gid)
             if not hasattr(self, "canvas") or not self.data["settings"].get("adaptive_glow", True):
                 return
             t = self._cur_theme()
@@ -2818,10 +2907,10 @@ if HAS_PYSIDE6:
             self.footer_count_lbl.setText(f"{vis_cnt} game{'' if vis_cnt == 1 else 's'}")
 
         def update_tile_in_place(self, gid: str) -> bool:
-            """Update a single game's Grid tile, sidebar counts, and hero banner in place with zero rebuilds.
+            """Update a single game's Grid tile or List row and sidebar counts in place with zero rebuilds.
             Returns True if updated incrementally, or False when visible membership/order changed and a full render is needed.
             """
-            if self.current_view != "grid" or (gid not in self._tile_widgets and gid not in self._visible_order_ids):
+            if gid not in self._tile_widgets and gid not in self._list_row_widgets and gid not in self._visible_order_ids:
                 return False
             all_games = self.data.get("games", [])
             game = self._get_game_by_id(gid)
@@ -2835,23 +2924,31 @@ if HAS_PYSIDE6:
             if new_order != self._visible_order_ids:
                 return False
             self._update_sidebar_counts(all_games)
-            tile = self._tile_widgets.get(gid)
-            if tile is not None:
-                tile.refresh_state(
-                    game=game,
-                    is_running=(gid in self.running_sessions),
-                    is_missing=is_game_missing(game),
-                    is_selected=(gid in self.selected_ids),
-                )
+            self._update_store_pills(animate_rail=False, all_games=all_games)
+            if self.current_view == "grid":
+                tile = self._tile_widgets.get(gid)
+                if tile is not None:
+                    tile.refresh_state(
+                        game=game,
+                        is_running=(gid in self.running_sessions),
+                        is_missing=is_game_missing(game),
+                        is_selected=(gid in self.selected_ids),
+                    )
+            else:
+                row = self._list_row_widgets.get(gid)
+                if row is not None:
+                    self._rebind_list_row(
+                        row,
+                        game,
+                        self._cur_theme(),
+                        allow_reorder=(sort_idx == 5),
+                        missing_override=is_game_missing(game),
+                    )
             if self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector.refresh_content()
             return True
 
-        def render_games(self):
-            if any(getattr(tw, "_editing", False) for tw in self._title_widgets.values()):
-                self._deferred_render = True
-                return
-            self._deferred_render = False
+        def _reset_library_view_widgets(self):
             for _tw in self._tile_widgets.values():
                 if hasattr(_tw, "stop_timers"):
                     try:
@@ -2863,9 +2960,17 @@ if HAS_PYSIDE6:
             self._list_row_widgets.clear()
             self._virtual_grid = None
             self._virtual_list = None
+            self._clear_layout(self.library_lay)
+
+        def render_games(self):
+            if any(getattr(tw, "_editing", False) for tw in self._title_widgets.values()):
+                self._deferred_render = True
+                return
+            self._deferred_render = False
             all_games = self.data.get("games", [])
             self._rebuild_game_index()
             self._update_sidebar_counts(all_games)
+            self._update_store_pills(animate_rail=False, all_games=all_games)
 
             # Cached single-pass missing-file evaluation (0 disk stats during rapid search/filter clicks)
             now_mono = time.monotonic()
@@ -2884,7 +2989,6 @@ if HAS_PYSIDE6:
             saved_scroll_y = self.scroll.verticalScrollBar().value() if hasattr(self, "scroll") else 0
             self.library_container.setUpdatesEnabled(False)
             try:
-                self._clear_layout(self.library_lay)
                 self._render_games_body(all_games, missing_map)
             finally:
                 self.library_container.setUpdatesEnabled(True)
@@ -2904,6 +3008,8 @@ if HAS_PYSIDE6:
             t = self._cur_theme()
 
             if not all_games:
+                self._reset_library_view_widgets()
+                self._visible_order_ids = []
                 if hasattr(self, "store_bar"):
                     self.store_bar.hide()
                 self._render_empty_state(t)
@@ -2929,6 +3035,7 @@ if HAS_PYSIDE6:
             self._update_batch_bar()
 
             if not filtered:
+                self._reset_library_view_widgets()
                 self.library_lay.addStretch()
                 lbl = QLabel("No games match this view.")
                 lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2961,17 +3068,23 @@ if HAS_PYSIDE6:
                 cur_aspect = self.data["settings"].get("tile_aspect", "portrait")
                 tw, th = compute_tile_dimensions(self._cur_tile_scale, cur_aspect)
                 self._last_applied_tile_dim = (tw, th)
-                vgrid = VirtualizedTileGrid(
-                    scroll_area=self.scroll,
-                    tile_w=tw,
-                    tile_h=th,
-                    h_spacing=14,
-                    v_spacing=14,
-                    overscan_rows=2,
-                )
-                self._virtual_grid = vgrid
-                self.library_lay.addWidget(vgrid)
-                self.library_lay.addStretch()
+                vgrid = self._virtual_grid
+                if vgrid is None:
+                    self._reset_library_view_widgets()
+                    vgrid = VirtualizedTileGrid(
+                        scroll_area=self.scroll,
+                        tile_w=tw,
+                        tile_h=th,
+                        h_spacing=14,
+                        v_spacing=14,
+                        overscan_rows=2,
+                    )
+                    self._virtual_grid = vgrid
+                    self.library_lay.addWidget(vgrid)
+                    self.library_lay.addStretch()
+                else:
+                    vgrid._tile_w = max(1, int(tw))
+                    vgrid._tile_h = max(1, int(th))
 
                 def _make_tile(g_item: dict) -> FullCoverTile:
                     gid_i = g_item["id"]
@@ -3016,6 +3129,7 @@ if HAS_PYSIDE6:
                         glass_blur=glass_blur,
                         anim_cover_mode=self.data["settings"].get("animated_covers_mode", "always"),
                         window_active=(self.isVisible() and self.isActiveWindow()),
+                        tile_font=tile_font,
                     )
 
                 def _on_mat(g_id: str, tile_w: FullCoverTile):
@@ -3026,17 +3140,22 @@ if HAS_PYSIDE6:
                     self._tile_widgets.pop(g_id, None)
                     self._title_widgets.pop(g_id, None)
 
-                vgrid.set_items(filtered, _make_tile, on_materialize=_on_mat, on_release=_on_rel, tile_rebinder=_rebind_tile)
-            else:
-                vlist = VirtualizedListView(
-                    scroll_area=self.scroll,
-                    row_h=76,
-                    v_spacing=10,
-                    overscan_rows=3,
+                vgrid.set_items(
+                    filtered, _make_tile, on_materialize=_on_mat, on_release=_on_rel, tile_rebinder=_rebind_tile, preserve_pool=True
                 )
-                self._virtual_list = vlist
-                self.library_lay.addWidget(vlist)
-                self.library_lay.addStretch()
+            else:
+                vlist = self._virtual_list
+                if vlist is None:
+                    self._reset_library_view_widgets()
+                    vlist = VirtualizedListView(
+                        scroll_area=self.scroll,
+                        row_h=76,
+                        v_spacing=10,
+                        overscan_rows=3,
+                    )
+                    self._virtual_list = vlist
+                    self.library_lay.addWidget(vlist)
+                    self.library_lay.addStretch()
 
                 def _make_row(g_item: dict) -> QFrame:
                     return self._build_list_row(
@@ -3057,7 +3176,9 @@ if HAS_PYSIDE6:
                     self._list_row_widgets.pop(g_id, None)
                     self._title_widgets.pop(g_id, None)
 
-                vlist.set_items(filtered, _make_row, on_materialize=_on_row_mat, on_release=_on_row_rel, row_rebinder=_rebind_row)
+                vlist.set_items(
+                    filtered, _make_row, on_materialize=_on_row_mat, on_release=_on_row_rel, row_rebinder=_rebind_row, preserve_pool=True
+                )
 
         def _render_empty_state(self, t):
             self.library_lay.addStretch()
@@ -3266,7 +3387,11 @@ if HAS_PYSIDE6:
                 tw = row.title_w
                 tw.full_title = g["name"]
                 tw.lbl.setToolTip(g["name"])
-                tw.lbl.setStyleSheet(f"color: {'#cbd5e1' if missing else '#ffffff'}; background: transparent; border: none;")
+                tw.set_appearance(
+                    font_family=self.data["settings"].get("tile_font", "Default"),
+                    muted=bool(missing),
+                    accent=t["accent"],
+                )
                 tw._apply_elided()
 
             _badge_map = {
@@ -4566,12 +4691,20 @@ def run_gui_smoke_test() -> int:
             win._on_tile_scale_changed(100)
             win._on_tile_hovered(g1["id"])
             win._on_tile_hovered("")
+            vgrid_before = win._virtual_grid
             win.set_store_filter("steam")
             app.processEvents()
             assert len(win._visible_order_ids) == 1
+            assert win._virtual_grid is vgrid_before, "Expected persistent VirtualizedTileGrid across filter changes"
+            assert win._store_pill_btns["steam"].isVisible() and not win._store_pill_btns["epic"].isVisible()
             win.reset_library_filters()
             app.processEvents()
             assert len(win._visible_order_ids) == 3
+            win.set_view("list")
+            app.processEvents()
+            assert win.update_tile_in_place(g1["id"]) is True
+            win.set_view("grid")
+            app.processEvents()
             set_active_motion_preset("fluid")
             set_active_motion_preset("balanced")
             win.open_game_inspector(g1["id"])

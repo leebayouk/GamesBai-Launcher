@@ -44,23 +44,37 @@ class _HttpKeepAlivePool:
         key = (scheme, host.lower(), int(port))
         conn = cmap.get(key)
         if conn is not None:
+            cmap[key] = cmap.pop(key)
             conn.timeout = timeout
             return conn
         if len(cmap) >= self._max_conns:
-            _old_k, old_c = cmap.popitem()
+            lru_key = next(iter(cmap))
+            old_c = cmap.pop(lru_key)
             try:
                 old_c.close()
             except Exception:
                 pass
+            with self._all_lock:
+                try:
+                    self._all_conns.remove(old_c)
+                except ValueError:
+                    pass
         if scheme == "https":
             conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
         else:
             conn = http.client.HTTPConnection(host, port, timeout=timeout)
         cmap[key] = conn
+        trimmed = ()
         with self._all_lock:
             self._all_conns.append(conn)
             if len(self._all_conns) > 64:
+                trimmed = tuple(self._all_conns[:-64])
                 self._all_conns = self._all_conns[-64:]
+        for tc in trimmed:
+            try:
+                tc.close()
+            except Exception:
+                pass
         return conn
 
     def _drop_conn(self, scheme: str, host: str, port: int):
@@ -71,6 +85,11 @@ class _HttpKeepAlivePool:
                 conn.close()
             except Exception:
                 pass
+            with self._all_lock:
+                try:
+                    self._all_conns.remove(conn)
+                except ValueError:
+                    pass
 
     def get(self, url: str, headers: dict = None, timeout: float = 10.0, max_bytes: int = 0, max_redirects: int = 5) -> tuple:
         """Perform a GET with persistent keep-alive connections and redirect support.
@@ -251,22 +270,20 @@ def prune_thumb_cache(
     return removed
 
 
-def is_animated_image_file(file_path: str) -> bool:
-    """Fast header check for animated GIF, animated WebP (ANIM chunk), or APNG (acTL chunk) with zero full decode."""
-    if not file_path or not os.path.isfile(file_path):
-        return False
-    low = file_path.lower()
-    if not low.endswith((".gif", ".webp", ".png", ".apng")):
-        return False
-    try:
-        with open(file_path, "rb") as fh:
-            head = fh.read(65536)
-    except OSError:
-        return False
+_ANIM_IMAGE_CACHE = {}
+_ANIM_IMAGE_LOCK = threading.Lock()
+
+
+def clear_anim_image_cache():
+    """Clear memoized animated-image header inspection results."""
+    with _ANIM_IMAGE_LOCK:
+        _ANIM_IMAGE_CACHE.clear()
+
+
+def _detect_animated_header(head: bytes) -> bool:
     if len(head) < 16:
         return False
     if head.startswith((b"GIF87a", b"GIF89a")):
-        # Animated GIFs contain NETSCAPE2.0 loop extension or 2+ Graphic Control Extensions (0x21 0xF9 0x04)
         return (b"NETSCAPE2.0" in head) or (head.count(b"\x21\xf9\x04") >= 2)
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         pos = 12
@@ -294,6 +311,38 @@ def is_animated_image_file(file_path: str) -> bool:
                 return False
             pos += 12 + clen
     return False
+
+
+def is_animated_image_file(file_path: str) -> bool:
+    """Fast memoized header check for animated GIF, animated WebP (ANIM chunk), or APNG (acTL chunk)."""
+    if not file_path:
+        return False
+    low = file_path.lower()
+    if not low.endswith((".gif", ".webp", ".png", ".apng")):
+        return False
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return False
+    if st.st_size < 16:
+        return False
+    ckey = (file_path, st.st_mtime_ns, st.st_size)
+    with _ANIM_IMAGE_LOCK:
+        hit = _ANIM_IMAGE_CACHE.get(ckey)
+        if hit is not None:
+            _ANIM_IMAGE_CACHE[ckey] = _ANIM_IMAGE_CACHE.pop(ckey)
+            return hit
+    try:
+        with open(file_path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return False
+    res = _detect_animated_header(head)
+    with _ANIM_IMAGE_LOCK:
+        if len(_ANIM_IMAGE_CACHE) >= 512:
+            _ANIM_IMAGE_CACHE.pop(next(iter(_ANIM_IMAGE_CACHE)))
+        _ANIM_IMAGE_CACHE[ckey] = res
+    return res
 
 
 def compute_movie_scaled_size(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple:

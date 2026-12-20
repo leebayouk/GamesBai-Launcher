@@ -1,4 +1,4 @@
-"""Automated 150-group self-test suite for GamesBai Launcher."""
+"""Automated 155-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -105,6 +105,7 @@ from .core import (
     check_github_latest_release,
     clamp_window_geometry,
     clean_maintenance_targets,
+    clear_anim_image_cache,
     close_http_pool,
     compute_adaptive_frame_interval,
     compute_center_crop_rect,
@@ -112,6 +113,7 @@ from .core import (
     compute_movie_scaled_size,
     compute_file_sha256,
     compute_play_stats,
+    compute_store_filter_counts,
     compute_store_manifest_fingerprint,
     compute_tile_dimensions,
     compute_window_popup_frame,
@@ -216,7 +218,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.6.0 GamesBai Launcher test suite (150 groups)...")
+    print("Running v7.7.0 GamesBai Launcher test suite (155 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1582,7 +1584,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.6.0"
+        assert APP_VERSION == "7.7.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2936,11 +2938,83 @@ def run_self_tests() -> int:
         assert "class _SharedSessionMonitor:" in _st_txt and "Win32JobTracker" in _st_txt
         assert "read_recent_log_lines(limit=30)" in _dlg_txt and "sw_auto_sync_stores" in _dlg_txt
 
+        # 151. Multi-Token Search, _search_key Sort Reuse & Dynamic Store Filter Counts
+        mt_games = [
+            make_game_record("Spider-Man: Miles Morales", str(env_exe), "steam", steam_appid="1817190"),
+            make_game_record("Spider-Man Remastered", str(env_exe2), "epic"),
+            make_game_record("Hollow Knight", str(env_exe), "local"),
+            make_game_record("Secret Hidden Game", str(env_exe), "gog"),
+        ]
+        mt_games[0]["favorite"] = True
+        mt_games[3]["hidden"] = True
+        mt_hits = filter_and_sort_games(mt_games, "all", "spider miles", 0)
+        assert len(mt_hits) == 1 and mt_hits[0]["name"] == "Spider-Man: Miles Morales"
+        mt_both = filter_and_sort_games(mt_games, "all", "man spider", 1)
+        assert [x["name"] for x in mt_both] == ["Spider-Man Remastered", "Spider-Man: Miles Morales"]
+        mt_counts = compute_store_filter_counts(mt_games, "all")
+        assert mt_counts["all"] == 3 and mt_counts["steam"] == 1 and mt_counts["epic"] == 1 and mt_counts["local"] == 1
+        assert mt_counts["gog"] == 0 and mt_counts["riot"] == 0
+        mt_hid_counts = compute_store_filter_counts(mt_games, "hidden")
+        assert mt_hid_counts["all"] == 1 and mt_hid_counts["gog"] == 1
+
+        # 152. Memoized is_animated_image_file() Cache & Invalidation on File Mutation
+        clear_anim_image_cache()
+        anim_p = tmp_dir / "memo_cover.gif"
+        anim_p.write_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x00\x00\x00\x00\x00\x21\xf9\x04\x00\x00\x00\x00\x00\x3b")
+        assert is_animated_image_file(str(anim_p)) is True
+        assert is_animated_image_file(str(anim_p)) is True
+        # Rewrite with different size & non-animated single-frame GIF header
+        anim_p.write_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b")
+        assert is_animated_image_file(str(anim_p)) is False
+        clear_anim_image_cache()
+
+        # 153. Single-Pass Pre-Serialized AsyncDataSaver (Zero Double JSON Parse/Dump)
+        fast_lib = tmp_dir / "fast_async" / "library.json"
+        fast_telem = get_telemetry_file_path(fallback_file=fast_lib)
+        fd = default_data()
+        fg = make_game_record("Fast Save Game", str(env_exe), "local")
+        add_game_if_unique(fd, fg)
+        record_play_session(fd, fg["id"], elapsed_sec=180, count_session=True, log_session=True)
+        saver_fast = AsyncDataSaver(delay_sec=0.02)
+        saver_fast.schedule(fd, fallback_file=fast_lib, dirty_telemetry=False)
+        assert saver_fast.flush() is True
+        assert fast_lib.is_file() and fast_telem.is_file()
+        telem_mt0 = fast_telem.stat().st_mtime_ns
+        fd["settings"]["tile_scale"] = 110
+        saver_fast.schedule(fd, fallback_file=fast_lib, dirty_telemetry=False)
+        assert saver_fast.flush() is True
+        assert fast_telem.stat().st_mtime_ns == telem_mt0
+        assert json.loads(fast_lib.read_text(encoding="utf-8"))["settings"]["tile_scale"] == 110
+
+        # 154. _HttpKeepAlivePool True LRU Eviction & Clean Socket Closure
+        from .artwork import _HttpKeepAlivePool
+        lru_pool = _HttpKeepAlivePool(max_conns_per_thread=2)
+        c1 = lru_pool._get_conn("http", "host-a.local", 80, 5.0)
+        c2 = lru_pool._get_conn("http", "host-b.local", 80, 5.0)
+        # Touch host-a so host-b becomes least recently used
+        assert lru_pool._get_conn("http", "host-a.local", 80, 5.0) is c1
+        c3 = lru_pool._get_conn("http", "host-c.local", 80, 5.0)
+        cmap_now = lru_pool._thread_map()
+        assert ("http", "host-a.local", 80) in cmap_now and ("http", "host-c.local", 80) in cmap_now
+        assert ("http", "host-b.local", 80) not in cmap_now
+        assert c2 not in lru_pool._all_conns and c3 in lru_pool._all_conns
+        lru_pool.close_all()
+        assert len(lru_pool._all_conns) == 0
+
+        # 155. v7.7.0 UI Engine & Layout Upgrades Structural Verification
+        assert "self._cover_stack" in _ui_txt and "self._cache_limit = 192" in _ui_txt
+        assert "def rebalance_anim_budget(" in _ui_txt and "preserve_pool: bool = True" in _ui_txt
+        assert "pixelDelta" in _ui_txt and "self._internal_scroll_guard" in _ui_txt
+        assert "def set_appearance(" in _ui_txt and "self._bg_qcolor = QColor(self._bg_hex)" in _ui_txt
+        assert "def _reset_library_view_widgets(" in _mw_txt and "def _focus_visible_index(" in _mw_txt
+        assert 'QKeySequence("Ctrl+K")' in _mw_txt and "compute_store_filter_counts(" in _mw_txt
+        assert "QSlider::sub-page:horizontal" in _mw_txt and "self._virtual_grid.rebalance_anim_budget(" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 150 v7.6.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 155 v7.7.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

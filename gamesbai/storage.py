@@ -348,6 +348,18 @@ def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file:
     return True
 
 
+def _write_prebuilt_json(lib_json: str, telem_json, reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> bool:
+    """Write pre-serialized library/telemetry JSON strings directly under _DATA_LOCK with zero re-parsing."""
+    with _DATA_LOCK:
+        target = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
+        if not _atomic_write_json_file(target, lib_json):
+            return False
+        if telem_json is not None:
+            telem_target = get_telemetry_file_path(reg_path=reg_path, fallback_file=fallback_file)
+            _atomic_write_json_file(telem_target, telem_json)
+        return True
+
+
 def _is_safe_game_install_dir(folder_path: str) -> bool:
     """Guard against scanning drive roots, User home, Desktop, Downloads, or OS roots for loose .exe files."""
     if not folder_path or not os.path.isdir(folder_path):
@@ -392,30 +404,43 @@ class AsyncDataSaver:
         with self._lock:
             return (self._pending is not None) or self._writing
 
-    def _invoke_save(self, payload_obj: dict, reg_path: str, fallback_file, save_telem: bool) -> bool:
-        if self._save_fn is save_data:
-            return bool(save_data(payload_obj, reg_path=reg_path, fallback_file=fallback_file, save_telemetry=save_telem))
-        return bool(self._save_fn(payload_obj, reg_path=reg_path, fallback_file=fallback_file))
+    def _write_item(self, item: tuple) -> bool:
+        mode = item[0]
+        if mode == "raw":
+            _, lib_json, telem_json, reg_path, fallback_file, _want_telem = item
+            return _write_prebuilt_json(lib_json, telem_json, reg_path=reg_path, fallback_file=fallback_file)
+        _, snap_json, reg_path, fallback_file, _want_telem = item
+        return bool(self._save_fn(json.loads(snap_json), reg_path=reg_path, fallback_file=fallback_file))
 
     def schedule(self, data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None, dirty_telemetry: bool = False):
-        """Snapshot library immediately (only serializing hot telemetry when dirty) and coalesce writes on background thread."""
+        """Snapshot library immediately with single-pass JSON serialization and coalesce writes on background thread."""
         with self._lock:
-            prev_dirty_telem = bool(self._pending[3]) if self._pending is not None else False
+            prev_dirty_telem = bool(self._pending[-1]) if self._pending is not None else False
             want_telem = bool(dirty_telemetry) or prev_dirty_telem
-            if want_telem:
-                snap_obj = {
-                    "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
-                    "settings": data.get("settings", {}),
-                    "play_history": data.get("play_history", {}),
-                    "session_log": data.get("session_log", []),
-                }
+            lib_obj = {
+                "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
+                "settings": data.get("settings", {}),
+            }
+            if self._save_fn is save_data:
+                if not want_telem and (bool(data.get("play_history")) or bool(data.get("session_log"))):
+                    telem_target = get_telemetry_file_path(reg_path=reg_path, fallback_file=fallback_file)
+                    if not telem_target.is_file():
+                        want_telem = True
+                lib_json = json.dumps(lib_obj, ensure_ascii=False, indent=2)
+                telem_json = None
+                if want_telem:
+                    telem_obj = {
+                        "play_history": data.get("play_history", {}),
+                        "session_log": data.get("session_log", []),
+                    }
+                    telem_json = json.dumps(telem_obj, ensure_ascii=False, indent=2)
+                self._pending = ("raw", lib_json, telem_json, reg_path, fallback_file, want_telem)
             else:
-                snap_obj = {
-                    "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
-                    "settings": data.get("settings", {}),
-                }
-            snap_json = json.dumps(snap_obj, ensure_ascii=False)
-            self._pending = (snap_json, reg_path, fallback_file, want_telem)
+                snap_obj = dict(lib_obj)
+                if want_telem:
+                    snap_obj["play_history"] = data.get("play_history", {})
+                    snap_obj["session_log"] = data.get("session_log", [])
+                self._pending = ("fn", json.dumps(snap_obj, ensure_ascii=False), reg_path, fallback_file, want_telem)
             self._idle_evt.clear()
             if self._timer is not None:
                 self._timer.cancel()
@@ -435,9 +460,8 @@ class AsyncDataSaver:
                     return
                 self._pending = None
                 self._writing = True
-            snap_json, reg_path, fallback_file, want_telem = item
             try:
-                self._invoke_save(json.loads(snap_json), reg_path, fallback_file, want_telem)
+                self._write_item(item)
             except Exception:
                 pass
             with self._lock:
@@ -459,10 +483,9 @@ class AsyncDataSaver:
                 self._writing = True
                 self._idle_evt.clear()
         if item is not None:
-            snap_json, reg_path, fallback_file, want_telem = item
             ok = False
             try:
-                ok = bool(self._invoke_save(json.loads(snap_json), reg_path, fallback_file, want_telem))
+                ok = bool(self._write_item(item))
             finally:
                 with self._lock:
                     self._writing = False

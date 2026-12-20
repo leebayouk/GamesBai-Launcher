@@ -81,6 +81,7 @@ from .storage import (  # noqa: F401
     save_data,
 )
 from .artwork import (  # noqa: F401
+    clear_anim_image_cache,
     close_http_pool,
     compute_center_crop_rect,
     compute_movie_scaled_size,
@@ -1455,6 +1456,42 @@ def fmt_last_played(ts) -> str:
     return f"{delta}d ago"
 
 
+def compute_store_filter_counts(games: list, current_filter: str = "all", now_ts: float = None) -> dict:
+    """Count visible games per store pill for the active sidebar filter."""
+    counts = {
+        "all": 0,
+        "steam": 0,
+        "epic": 0,
+        "gog": 0,
+        "riot": 0,
+        "xbox": 0,
+        "ubisoft": 0,
+        "ea": 0,
+        "battlenet": 0,
+        "local": 0,
+    }
+    want_hidden = (current_filter == "hidden")
+    eff_now = time.time() if (now_ts is None and current_filter == "forgotten") else now_ts
+    for g in games or ():
+        if bool(g.get("hidden")) != want_hidden:
+            continue
+        if current_filter == "favorites" and not g.get("favorite"):
+            continue
+        if current_filter == "recent" and not g.get("last_played"):
+            continue
+        if current_filter == "forgotten" and not is_game_forgotten(g, now_ts=eff_now):
+            continue
+        counts["all"] += 1
+        g_src = (g.get("source") or "local").strip().lower()
+        if g_src in ("local", "folder", "desktop"):
+            counts["local"] += 1
+        elif g_src in counts:
+            counts[g_src] += 1
+        else:
+            counts["local"] += 1
+    return counts
+
+
 def filter_and_sort_games(
     games: list,
     current_filter: str,
@@ -1465,8 +1502,11 @@ def filter_and_sort_games(
 ) -> list:
     want_hidden = (current_filter == "hidden")
     q = (query or "").strip().lower()
+    q_tokens = q.split() if q else ()
+    q_single = q_tokens[0] if len(q_tokens) == 1 else ""
     sf = (store_filter or "all").strip().lower()
     eff_now = time.time() if (now_ts is None and current_filter == "forgotten") else now_ts
+    need_sk = bool(q_tokens) or sort_idx in (0, 1, 2, 6)
     result = []
     for g in games:
         if bool(g.get("hidden")) != want_hidden:
@@ -1484,21 +1524,25 @@ def filter_and_sort_games(
                     continue
             elif g_src != sf:
                 continue
-        if q:
+        if need_sk:
             sk = g.get("_search_key")
             if sk is None:
                 sk = g["name"].lower()
                 g["_search_key"] = sk
-            if q not in sk:
-                continue
+            if q_single:
+                if q_single not in sk:
+                    continue
+            elif q_tokens:
+                if not all(tok in sk for tok in q_tokens):
+                    continue
         result.append(g)
 
     if sort_idx == 0:
-        result.sort(key=lambda x: (not bool(x.get("favorite")), x["name"].lower()))
+        result.sort(key=lambda x: (not bool(x.get("favorite")), x["_search_key"]))
     elif sort_idx == 1:
-        result.sort(key=lambda x: x["name"].lower())
+        result.sort(key=lambda x: x["_search_key"])
     elif sort_idx == 2:
-        result.sort(key=lambda x: x["name"].lower(), reverse=True)
+        result.sort(key=lambda x: x["_search_key"], reverse=True)
     elif sort_idx == 3:
         result.sort(key=lambda x: x.get("last_played") or 0, reverse=True)
     elif sort_idx == 4:
@@ -1506,7 +1550,7 @@ def filter_and_sort_games(
     elif sort_idx == 5:
         result.sort(key=lambda x: int(x.get("custom_order", 0)))
     elif sort_idx == 6:
-        result.sort(key=lambda x: (int(x.get("install_size_bytes") or 0), x["name"].lower()), reverse=True)
+        result.sort(key=lambda x: (int(x.get("install_size_bytes") or 0), x["_search_key"]), reverse=True)
     return result
 
 

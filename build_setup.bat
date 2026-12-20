@@ -14,7 +14,7 @@ if not exist "icon.ico" (
 )
 
 echo.
-echo [2/5] Running automated self-tests (all 150 test groups)...
+echo [2/5] Running automated self-tests (all 155 test groups)...
 python -W error::SyntaxWarning -W error::DeprecationWarning launcher.py --self-test
 if errorlevel 1 goto :error
 set QT_QPA_PLATFORM=offscreen
@@ -74,7 +74,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo ========================================================
-echo SUCCESS! Optimized v7.6.0 standalone installer created at:
+echo SUCCESS! Optimized v7.7.0 standalone installer created at:
 echo   %CD%\Output\GamesBaiLauncher_Setup.exe
 echo ========================================================
 pause

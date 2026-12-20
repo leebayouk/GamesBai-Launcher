@@ -584,13 +584,19 @@ if HAS_PYSIDE6:
         return img
 
     class _AsyncThumbBridge(QObject):
-        """Background QImage decoder for covers and fallback .exe icons with direct QPixmap.fromImageReader disk cache fast path."""
+        """Priority LIFO background QImage decoder for covers and .exe icons with direct QPixmap.fromImageReader fast path."""
         cover_decoded = Signal(tuple, object)
         icon_decoded = Signal(tuple, object)
 
         def __init__(self):
             super().__init__()
             self._pool = None
+            self._max_workers = 3
+            self._cache_limit = 192
+            self._queue_lock = threading.Lock()
+            self._cover_stack = []   # LIFO stack of (ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked)
+            self._icon_stack = []    # LIFO stack of (cache_key, icon_path, exe_path, is_missing)
+            self._active_workers = 0
             self._pending = {}       # ckey -> [callbacks]
             self._pending_icons = {} # ikey -> [callbacks]
             self.cover_decoded.connect(self._on_cover_decoded)
@@ -598,8 +604,50 @@ if HAS_PYSIDE6:
 
         def _ensure_pool(self):
             if self._pool is None:
-                self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gb_thumb")
+                self._pool = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="gb_thumb")
             return self._pool
+
+        def _kick_worker(self):
+            with self._queue_lock:
+                if self._active_workers >= self._max_workers:
+                    return
+                if not self._cover_stack and not self._icon_stack:
+                    return
+                self._active_workers += 1
+            try:
+                self._ensure_pool().submit(self._drain_loop)
+            except RuntimeError:
+                with self._queue_lock:
+                    self._active_workers = max(0, self._active_workers - 1)
+
+        def _drain_loop(self):
+            while True:
+                job = None
+                kind = ""
+                with self._queue_lock:
+                    if self._cover_stack:
+                        job = self._cover_stack.pop()
+                        kind = "cover"
+                    elif self._icon_stack:
+                        job = self._icon_stack.pop()
+                        kind = "icon"
+                    else:
+                        self._active_workers = max(0, self._active_workers - 1)
+                        return
+                if kind == "cover":
+                    ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked = job
+                    im = _decode_cover_qimage(cover_path, mt, tw_i, th_i, is_missing=is_missing, dpr=eff_dpr, baked=baked)
+                    try:
+                        self.cover_decoded.emit(ckey, im)
+                    except RuntimeError:
+                        return
+                elif kind == "icon":
+                    cache_key, icon_path, exe_path, is_missing = job
+                    im = _decode_tile_icon_qimage(icon_path, exe_path, is_missing=is_missing)
+                    try:
+                        self.icon_decoded.emit(cache_key, im)
+                    except RuntimeError:
+                        return
 
         def request_cover(
             self,
@@ -636,7 +684,7 @@ if HAS_PYSIDE6:
                     if not pm_fast.isNull():
                         if eff_dpr > 1.01:
                             pm_fast.setDevicePixelRatio(eff_dpr)
-                        if len(_COVER_ART_CACHE) >= 96:
+                        if len(_COVER_ART_CACHE) >= self._cache_limit:
                             _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
                         _COVER_ART_CACHE[ckey] = pm_fast
                         return pm_fast
@@ -648,18 +696,12 @@ if HAS_PYSIDE6:
                 cbs.append(callback)
                 return None
             self._pending[ckey] = [callback]
-
-            def _worker():
-                im = _decode_cover_qimage(cover_path, mt, tw_i, th_i, is_missing=is_missing, dpr=eff_dpr, baked=baked)
-                try:
-                    self.cover_decoded.emit(ckey, im)
-                except RuntimeError:
-                    pass
-
-            try:
-                self._ensure_pool().submit(_worker)
-            except RuntimeError:
-                self._pending.pop(ckey, None)
+            with self._queue_lock:
+                self._cover_stack.append((ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked))
+                if len(self._cover_stack) > 128:
+                    dropped = self._cover_stack.pop(0)
+                    self._pending.pop(dropped[0], None)
+            self._kick_worker()
             return None
 
         def _on_cover_decoded(self, ckey: tuple, img):
@@ -673,7 +715,7 @@ if HAS_PYSIDE6:
                 elif eff_dpr > 1.01:
                     pm.setDevicePixelRatio(eff_dpr)
             if pm is not None:
-                if len(_COVER_ART_CACHE) >= 96:
+                if len(_COVER_ART_CACHE) >= self._cache_limit:
                     _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
                 _COVER_ART_CACHE[ckey] = pm
             for cb in cbs:
@@ -683,7 +725,7 @@ if HAS_PYSIDE6:
                     pass
 
         def request_icon(self, icon_path: str, exe_path: str, is_missing: bool, callback):
-            """Non-blocking icon extraction (returns cached QPixmap immediately or decodes on worker thread)."""
+            """Non-blocking icon extraction (returns cached QPixmap immediately or decodes on priority worker thread)."""
             target = ""
             kind = ""
             if icon_path and os.path.isfile(icon_path):
@@ -707,18 +749,12 @@ if HAS_PYSIDE6:
                 cbs.append(callback)
                 return None
             self._pending_icons[cache_key] = [callback]
-
-            def _worker():
-                im = _decode_tile_icon_qimage(icon_path, exe_path, is_missing=is_missing)
-                try:
-                    self.icon_decoded.emit(cache_key, im)
-                except RuntimeError:
-                    pass
-
-            try:
-                self._ensure_pool().submit(_worker)
-            except RuntimeError:
-                self._pending_icons.pop(cache_key, None)
+            with self._queue_lock:
+                self._icon_stack.append((cache_key, icon_path, exe_path, is_missing))
+                if len(self._icon_stack) > 128:
+                    dropped = self._icon_stack.pop(0)
+                    self._pending_icons.pop(dropped[0], None)
+            self._kick_worker()
             return None
 
         def _on_icon_decoded(self, cache_key: tuple, img):
@@ -741,7 +777,7 @@ if HAS_PYSIDE6:
                             pm = to_grayscale(cand) if cache_key[3] else cand
                 except Exception:
                     pm = None
-            if len(_TILE_ICON_CACHE) >= 96:
+            if len(_TILE_ICON_CACHE) >= self._cache_limit:
                 _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
             _TILE_ICON_CACHE[cache_key] = (pm, None)
             for cb in cbs:
@@ -751,6 +787,9 @@ if HAS_PYSIDE6:
                     pass
 
         def shutdown(self):
+            with self._queue_lock:
+                self._cover_stack.clear()
+                self._icon_stack.clear()
             self._pending.clear()
             self._pending_icons.clear()
             if self._pool is not None:
@@ -819,7 +858,7 @@ if HAS_PYSIDE6:
             cropped = QPixmap.fromImage(img)
             if cropped.isNull():
                 return None
-        if len(_COVER_ART_CACHE) >= 96:
+        if len(_COVER_ART_CACHE) >= 192:
             _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
         _COVER_ART_CACHE[ckey] = cropped
         return cropped
@@ -1189,34 +1228,58 @@ if HAS_PYSIDE6:
             p.drawRoundedRect(rect, 22, 22)
 
     class MomentumScrollArea(QScrollArea):
-        """Silky 60+ FPS sub-pixel momentum scrolling with zero idle CPU & Ctrl+Wheel tile zoom."""
+        """Silky 60+ FPS sub-pixel momentum scrolling with precision touchpad support, zero idle CPU & Ctrl+Wheel tile zoom."""
         zoom_requested = Signal(int)
 
         def __init__(self, parent=None):
             super().__init__(parent)
             self._velocity = 0.0
             self._scroll_pos = 0.0
+            self._internal_scroll_guard = False
             self._anim_key = ("scroll", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             sb = self.verticalScrollBar()
             if hasattr(sb, "sliderPressed"):
                 sb.sliderPressed.connect(self.stop_glide)
+            if hasattr(sb, "valueChanged"):
+                sb.valueChanged.connect(self._on_sb_value_changed)
+
+        def _on_sb_value_changed(self, _val: int):
+            if not self._internal_scroll_guard and abs(self._velocity) > 0.0:
+                self.stop_glide()
 
         def stop_glide(self):
             self._velocity = 0.0
             _SMOOTH_CLOCK.remove(self._anim_key)
 
         def wheelEvent(self, event):
-            delta = event.angleDelta().y()
-            if delta == 0:
+            angle_y = event.angleDelta().y()
+            pixel_y = event.pixelDelta().y() if hasattr(event, "pixelDelta") else 0
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                d = angle_y if angle_y != 0 else pixel_y
+                if d != 0:
+                    self.zoom_requested.emit(6 if d > 0 else -6)
+                    event.accept()
+                    return
+            sb = self.verticalScrollBar()
+            if sb.maximum() <= sb.minimum():
                 super().wheelEvent(event)
                 return
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.zoom_requested.emit(6 if delta > 0 else -6)
+            if pixel_y != 0:
+                self.stop_glide()
+                new_val = max(sb.minimum(), min(sb.maximum(), sb.value() - int(pixel_y)))
+                self._scroll_pos = float(new_val)
+                self._internal_scroll_guard = True
+                try:
+                    sb.setValue(new_val)
+                finally:
+                    self._internal_scroll_guard = False
                 event.accept()
                 return
-            sb = self.verticalScrollBar()
-            impulse = -delta * 7.2
+            if angle_y == 0:
+                super().wheelEvent(event)
+                return
+            impulse = -angle_y * 7.2
             if abs(self._velocity) < 1.0 or (self._velocity * impulse < 0.0):
                 self._scroll_pos = float(sb.value())
                 self._velocity = 0.0
@@ -1237,7 +1300,11 @@ if HAS_PYSIDE6:
             elif self._scroll_pos > hi:
                 self._scroll_pos = hi
                 self._velocity = 0.0
-            sb.setValue(int(round(self._scroll_pos)))
+            self._internal_scroll_guard = True
+            try:
+                sb.setValue(int(round(self._scroll_pos)))
+            finally:
+                self._internal_scroll_guard = False
             self._velocity *= math.exp(-float(_ACTIVE_MOTION_PROFILE["scroll_drag"]) * dt)
             return abs(self._velocity) >= 8.0
 
@@ -1375,22 +1442,27 @@ if HAS_PYSIDE6:
             self._on_release = None
             self._active_tiles = {}  # gid -> FullCoverTile
             self._tile_pool = []     # recycled off-screen FullCoverTile widgets
-            self._max_pool = 16
+            self._max_pool = 24
             self._max_anim_covers = 8
             self._last_layout = {"cols": 1, "rows": 0, "total_height": 0, "start_idx": 0, "end_idx": 0}
             self.setStyleSheet("background: transparent;")
             if self._scroll_area is not None:
                 self._scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
 
-        def set_items(self, games: list, tile_factory, on_materialize=None, on_release=None, tile_rebinder=None):
-            self.clear_tiles()
-            self._games = list(games or ())
+        def set_items(self, games: list, tile_factory, on_materialize=None, on_release=None, tile_rebinder=None, preserve_pool: bool = True):
+            new_games = list(games or ())
+            can_reuse = bool(preserve_pool and callable(tile_rebinder) and (self._active_tiles or self._tile_pool))
+            self._games = new_games
             self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
             self._tile_factory = tile_factory
             self._tile_rebinder = tile_rebinder
             self._on_materialize = on_materialize
             self._on_release = on_release
-            self.sync_viewport()
+            if not can_reuse:
+                self.clear_tiles()
+                self.sync_viewport()
+                return
+            self.sync_viewport(rebind_existing=True)
 
         def set_tile_dimensions(self, tw: int, th: int, rescale_cover: bool = True):
             ntw, nth = max(1, int(tw)), max(1, int(th))
@@ -1450,7 +1522,7 @@ if HAS_PYSIDE6:
                 vw = max(self._tile_w, 960)
             return vw, vh, sy
 
-        def sync_viewport(self):
+        def sync_viewport(self, rebind_existing: bool = False):
             n = len(self._games)
             vw, vh, sy = self._viewport_metrics()
             lay = compute_virtual_grid_layout(
@@ -1470,7 +1542,20 @@ if HAS_PYSIDE6:
                 self.setFixedHeight(tot_h)
 
             if n == 0 or self._tile_factory is None:
-                self.clear_tiles()
+                for old_gid in list(self._active_tiles.keys()):
+                    tile = self._active_tiles.pop(old_gid)
+                    if callable(self._on_release):
+                        self._on_release(old_gid)
+                    if hasattr(tile, "stop_timers"):
+                        try:
+                            tile.stop_timers()
+                        except Exception:
+                            pass
+                    tile.hide()
+                    if callable(self._tile_rebinder) and len(self._tile_pool) < self._max_pool:
+                        self._tile_pool.append(tile)
+                    else:
+                        tile.deleteLater()
                 return
 
             cols = lay["cols"]
@@ -1503,8 +1588,6 @@ if HAS_PYSIDE6:
             x_off = float(lay.get("x_offset", 0.0))
             col_step = float(self._tile_w) + eff_hs
             row_step = self._tile_h + self._v_spacing
-            vp_center_y = float(sy) + float(vh) * 0.5
-            anim_candidates = []
             for i in range(start_idx, end_idx):
                 g = self._games[i]
                 gid = g["id"]
@@ -1522,6 +1605,14 @@ if HAS_PYSIDE6:
                     if callable(self._on_materialize):
                         self._on_materialize(gid, tile)
                     tile.show()
+                elif rebind_existing and callable(self._tile_rebinder):
+                    if tile.width() != self._tile_w or tile.height() != self._tile_h:
+                        tile.set_tile_dimensions(self._tile_w, self._tile_h, rescale_cover=False)
+                    self._tile_rebinder(tile, g)
+                    if callable(self._on_materialize):
+                        self._on_materialize(gid, tile)
+                    if not tile.isVisible():
+                        tile.show()
                 r = i // cols
                 c = i % cols
                 tx = int(round(x_off + c * col_step))
@@ -1531,15 +1622,28 @@ if HAS_PYSIDE6:
                 in_vp = (ty + self._tile_h > sy) and (ty < sy + vh)
                 if hasattr(tile, "set_in_viewport"):
                     tile.set_in_viewport(in_vp)
-                if in_vp and getattr(tile, "_is_anim_cover", False):
-                    dist = abs((float(ty) + float(self._tile_h) * 0.5) - vp_center_y)
-                    anim_candidates.append((0 if getattr(tile, "_hovered", False) else 1, dist, tile))
 
-            if anim_candidates:
-                anim_candidates.sort(key=lambda x: (x[0], x[1]))
-                for rank, (_pri, _dist, a_tile) in enumerate(anim_candidates):
-                    if hasattr(a_tile, "set_anim_budget_allowed"):
-                        a_tile.set_anim_budget_allowed(rank < self._max_anim_covers)
+            self.rebalance_anim_budget()
+
+        def rebalance_anim_budget(self, hovered_gid: str = ""):
+            """Prioritize hovered + viewport-center animated covers within the 8-tile concurrency cap."""
+            if not self._active_tiles:
+                return
+            _vw, vh, sy = self._viewport_metrics()
+            vp_center_y = float(sy) + float(vh) * 0.5
+            anim_candidates = []
+            for gid, tile in self._active_tiles.items():
+                if not getattr(tile, "_is_anim_cover", False) or not getattr(tile, "_in_viewport", False):
+                    continue
+                is_hov = (bool(hovered_gid) and gid == hovered_gid) or getattr(tile, "_hovered", False)
+                dist = abs((float(tile.y()) + float(self._tile_h) * 0.5) - vp_center_y)
+                anim_candidates.append((0 if is_hov else 1, dist, tile))
+            if not anim_candidates:
+                return
+            anim_candidates.sort(key=lambda x: (x[0], x[1]))
+            for rank, (_pri, _dist, a_tile) in enumerate(anim_candidates):
+                if hasattr(a_tile, "set_anim_budget_allowed"):
+                    a_tile.set_anim_budget_allowed(rank < self._max_anim_covers)
 
         def clear_tiles(self):
             for gid, tile in list(self._active_tiles.items()):
@@ -1588,20 +1692,25 @@ if HAS_PYSIDE6:
             self._on_release = None
             self._active_rows = {}  # gid -> GameListRow
             self._row_pool = []     # recycled off-screen GameListRow widgets
-            self._max_pool = 20
+            self._max_pool = 24
             self.setStyleSheet("background: transparent;")
             if self._scroll_area is not None:
                 self._scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
 
-        def set_items(self, games: list, row_factory, on_materialize=None, on_release=None, row_rebinder=None):
-            self.clear_rows()
-            self._games = list(games or ())
+        def set_items(self, games: list, row_factory, on_materialize=None, on_release=None, row_rebinder=None, preserve_pool: bool = True):
+            new_games = list(games or ())
+            can_reuse = bool(preserve_pool and callable(row_rebinder) and (self._active_rows or self._row_pool))
+            self._games = new_games
             self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
             self._row_factory = row_factory
             self._row_rebinder = row_rebinder
             self._on_materialize = on_materialize
             self._on_release = on_release
-            self.sync_viewport()
+            if not can_reuse:
+                self.clear_rows()
+                self.sync_viewport()
+                return
+            self.sync_viewport(rebind_existing=True)
 
         def get_gid_y_range(self, gid: str):
             idx = self._gid_to_idx.get(gid)
@@ -1637,7 +1746,7 @@ if HAS_PYSIDE6:
                 vw = 820
             return vw, vh, sy
 
-        def sync_viewport(self):
+        def sync_viewport(self, rebind_existing: bool = False):
             n = len(self._games)
             vw, vh, sy = self._viewport_metrics()
             lay = compute_virtual_list_layout(
@@ -1652,7 +1761,20 @@ if HAS_PYSIDE6:
             if self.minimumHeight() != tot_h or self.maximumHeight() != tot_h:
                 self.setFixedHeight(tot_h)
             if n == 0 or self._row_factory is None:
-                self.clear_rows()
+                for old_gid in list(self._active_rows.keys()):
+                    row_w = self._active_rows.pop(old_gid)
+                    if callable(self._on_release):
+                        self._on_release(old_gid)
+                    if hasattr(row_w, "stop_timers"):
+                        try:
+                            row_w.stop_timers()
+                        except Exception:
+                            pass
+                    row_w.hide()
+                    if callable(self._row_rebinder) and len(self._row_pool) < self._max_pool:
+                        self._row_pool.append(row_w)
+                    else:
+                        row_w.deleteLater()
                 return
             start_idx = lay["start_idx"]
             end_idx = lay["end_idx"]
@@ -1693,6 +1815,12 @@ if HAS_PYSIDE6:
                     if callable(self._on_materialize):
                         self._on_materialize(gid, row_w)
                     row_w.show()
+                elif rebind_existing and callable(self._row_rebinder):
+                    self._row_rebinder(row_w, g)
+                    if callable(self._on_materialize):
+                        self._on_materialize(gid, row_w)
+                    if not row_w.isVisible():
+                        row_w.show()
                 ty = i * row_step
                 if row_w.x() != 0 or row_w.y() != ty or row_w.width() != vw or row_w.height() != self._row_h:
                     row_w.setGeometry(0, ty, vw, self._row_h)
@@ -1994,7 +2122,10 @@ if HAS_PYSIDE6:
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(0)
 
-            self._title_font = QFont(font_family if (font_family and font_family != "Default") else "Segoe UI")
+            self._font_family = font_family if (font_family and font_family != "Default") else "Segoe UI"
+            self._muted = bool(muted)
+            self._accent = accent
+            self._title_font = QFont(self._font_family)
             self._title_font.setPixelSize(15)
             self._title_font.setWeight(QFont.Weight.ExtraBold)
             self.lbl = QLabel()
@@ -2030,6 +2161,29 @@ if HAS_PYSIDE6:
                     self._cancel()
                     return True
             return super().eventFilter(obj, event)
+
+        def set_appearance(self, font_family: str = None, muted: bool = None, accent: str = None):
+            changed_font = False
+            if font_family is not None:
+                eff_fam = font_family if (font_family and font_family != "Default") else "Segoe UI"
+                if eff_fam != getattr(self, "_font_family", "Segoe UI"):
+                    self._font_family = eff_fam
+                    self._title_font = QFont(eff_fam)
+                    self._title_font.setPixelSize(15)
+                    self._title_font.setWeight(QFont.Weight.ExtraBold)
+                    self.lbl.setFont(self._title_font)
+                    changed_font = True
+            if muted is not None and bool(muted) != getattr(self, "_muted", False):
+                self._muted = bool(muted)
+                col = "#cbd5e1" if self._muted else "#ffffff"
+                self.lbl.setStyleSheet(f"color: {col}; background: transparent; border: none;")
+            if accent is not None and accent != getattr(self, "_accent", "#a855f7"):
+                self._accent = accent
+                self.edit.setStyleSheet(
+                    f"QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1.5px solid {accent}; border-radius: 6px; padding: 0 6px; font-size: 13.5px; font-weight: 600; }}"
+                )
+            if changed_font and not self._editing:
+                self._apply_elided()
 
         def _apply_elided(self):
             live_w = self.width() - 2 if self.width() > 40 else self.max_px
@@ -2514,6 +2668,7 @@ if HAS_PYSIDE6:
             glass_blur: int = None,
             anim_cover_mode: str = None,
             window_active: bool = None,
+            tile_font: str = None,
         ):
             """Recycle an off-screen FullCoverTile for a different game record with zero widget allocation."""
             self._is_alive = True
@@ -2531,8 +2686,16 @@ if HAS_PYSIDE6:
             self.gid = game["id"]
             if theme is not None:
                 self.theme = theme
+            if tile_font is not None:
+                self.tile_font = tile_font
             if glass_blur is not None:
                 self.glass_blur = int(glass_blur)
+            if hasattr(self, "title_w"):
+                self.title_w.set_appearance(
+                    font_family=self.tile_font,
+                    muted=bool(is_missing),
+                    accent=self.theme["accent"],
+                )
             if anim_cover_mode is not None and anim_cover_mode in ANIMATED_COVER_MODES:
                 self.anim_cover_mode = anim_cover_mode
             if window_active is not None:
@@ -3070,31 +3233,43 @@ if HAS_PYSIDE6:
             self._theme_accent = theme_accent
             self._selected = None
             self._focused = False
+            self._hovered = False
             self._press_pos = None
             self._ripple_t = 1.0
             self._ripple_pos = QPointF(0.0, 0.0)
+            self._bg_qcolor = QColor(bg_hex)
+            self._btn_qcolor = QColor(theme_btn)
+            self._accent_qcolor = QColor(theme_accent)
             self._anim_key = ("list_row", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+            self.setAutoFillBackground(False)
             self.setAcceptDrops(allow_reorder)
             self.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
             self.set_selected(selected)
 
         def enterEvent(self, event):
+            self._hovered = True
             self.tile_hovered.emit(self.gid)
+            self.update()
             super().enterEvent(event)
 
         def leaveEvent(self, event):
+            self._hovered = False
             self.tile_hovered.emit("")
+            self.update()
             super().leaveEvent(event)
 
         def stop_timers(self):
             _SMOOTH_CLOCK.remove(self._anim_key)
+            self._hovered = False
             self._ripple_t = 1.0
             for ch in self.findChildren(RoundedThumb):
                 ch.stop_timers()
 
         def hideEvent(self, event):
             _SMOOTH_CLOCK.remove(self._anim_key)
+            self._hovered = False
             self._ripple_t = 1.0
             super().hideEvent(event)
 
@@ -3105,34 +3280,48 @@ if HAS_PYSIDE6:
             return self._ripple_t < 1.0
 
         def paintEvent(self, event):
-            super().paintEvent(event)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRectF(1.0, 1.0, max(1.0, float(self.width()) - 2.0), max(1.0, float(self.height()) - 2.0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._bg_qcolor)
+            p.drawRoundedRect(rect, 12.0, 12.0)
+            if self._hovered:
+                p.setBrush(QColor(255, 255, 255, 11))
+                p.drawRoundedRect(rect, 12.0, 12.0)
             if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
-                p = QPainter(self)
-                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.save()
                 clip = QPainterPath()
-                clip.addRoundedRect(QRectF(self.rect()), 12.0, 12.0)
+                clip.addRoundedRect(rect, 12.0, 12.0)
                 p.setClipPath(clip)
                 prog = ease_out_cubic(self._ripple_t)
                 r_max = math.hypot(self.width(), self.height()) * 0.55
-                rc = QColor(self._theme_btn)
+                rc = QColor(self._btn_qcolor)
                 rc.setAlpha(max(0, int((_ACTIVE_MOTION_PROFILE["ripple_alpha"] * 0.65) * (1.0 - prog))))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(rc)
                 p.drawEllipse(self._ripple_pos, r_max * prog, r_max * prog)
+                p.restore()
+            if self._selected:
+                p.setPen(QPen(self._btn_qcolor, 2.0))
+            elif self._focused:
+                p.setPen(QPen(QColor("#38bdf8"), 2.0))
+            elif self._hovered:
+                p.setPen(QPen(QColor("#ea580c") if self._missing else self._accent_qcolor, 1.4))
+            elif self._missing:
+                p.setPen(QPen(QColor("#4a3525"), 1.0))
+            else:
+                p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 12.0, 12.0)
+            p.setPen(QPen(QColor(255, 255, 255, 36 if self._hovered else 20), 1.0))
+            p.drawLine(QPointF(rect.x() + 14.0, rect.y() + 0.8), QPointF(rect.right() - 14.0, rect.y() + 0.8))
 
         def _refresh_row_border(self):
-            if self._selected:
-                border_rule = f"2px solid {self._theme_btn}"
-            elif self._focused:
-                border_rule = "2px solid #38bdf8"
-            elif self._missing:
-                border_rule = "1px solid #4a3525"
-            else:
-                border_rule = "1px solid rgba(255,255,255,28)"
-            self.setStyleSheet(
-                f"QFrame#GameRow {{ background: {self._bg_hex}; border: {border_rule}; border-radius: 12px; }}"
-                f"QFrame#GameRow:hover {{ border-color: {'#ea580c' if self._missing else self._theme_accent}; }}"
-            )
+            self._bg_qcolor = QColor(self._bg_hex)
+            self._btn_qcolor = QColor(self._theme_btn)
+            self._accent_qcolor = QColor(self._theme_accent)
+            self.update()
 
         def set_selected(self, selected: bool):
             val = bool(selected)
@@ -3253,32 +3442,42 @@ if HAS_PYSIDE6:
 
         def rebind(self, icon_path: str, exe_path: str, title: str, accent: str, is_missing: bool, cover_path: str = ""):
             self._is_alive = True
-            self.title = title
-            self.accent = accent
-            self.is_missing = bool(is_missing)
-            self._icon_args = (icon_path, exe_path, bool(is_missing))
-            self._initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
-            grad = QLinearGradient(0, 0, 112, 54)
-            if self.is_missing:
-                grad.setColorAt(0.0, QColor("#2a2a30"))
-                grad.setColorAt(1.0, QColor("#18181d"))
-            else:
-                c1 = QColor(self.accent)
-                c1.setAlpha(90)
-                grad.setColorAt(0.0, c1)
-                grad.setColorAt(1.0, QColor("#141322"))
-            self._bg_brush = QBrush(grad)
-            self._dpr = _get_effective_dpr(self)
+            miss_b = bool(is_missing)
+            if self.accent != accent or self.is_missing != miss_b:
+                self.accent = accent
+                self.is_missing = miss_b
+                grad = QLinearGradient(0, 0, 112, 54)
+                if self.is_missing:
+                    grad.setColorAt(0.0, QColor("#2a2a30"))
+                    grad.setColorAt(1.0, QColor("#18181d"))
+                else:
+                    c1 = QColor(self.accent)
+                    c1.setAlpha(90)
+                    grad.setColorAt(0.0, c1)
+                    grad.setColorAt(1.0, QColor("#141322"))
+                self._bg_brush = QBrush(grad)
+            if self.title != title:
+                self.title = title
+                self._initials = "".join(word[0] for word in self.title.split()[:2]).upper() or "G"
+            new_dpr = _get_effective_dpr(self)
             mt = _safe_mtime_ns(cover_path) if cover_path else 0
-            self._cov_sig = (cover_path, mt, bool(is_missing))
-            self.cov_pm = (
-                request_async_cover_pixmap(cover_path, 112, 54, bool(is_missing), self._on_cover_ready, dpr=self._dpr)
-                if mt > 0
-                else None
-            )
-            self.ic_pm = None
-            if self.cov_pm is None and mt <= 0:
-                self.ic_pm = request_async_tile_icon(icon_path, exe_path, bool(is_missing), self._on_icon_ready)
+            new_cov_sig = (cover_path, mt, miss_b)
+            new_ic_args = (icon_path, exe_path, miss_b)
+            if new_cov_sig != self._cov_sig or abs(new_dpr - self._dpr) > 0.01:
+                self._dpr = new_dpr
+                self._cov_sig = new_cov_sig
+                self.cov_pm = (
+                    request_async_cover_pixmap(cover_path, 112, 54, miss_b, self._on_cover_ready, dpr=self._dpr)
+                    if mt > 0
+                    else None
+                )
+            if new_ic_args != self._icon_args or (self.cov_pm is None and mt <= 0 and self.ic_pm is None):
+                self._icon_args = new_ic_args
+                self.ic_pm = (
+                    request_async_tile_icon(icon_path, exe_path, miss_b, self._on_icon_ready)
+                    if (self.cov_pm is None and mt <= 0)
+                    else None
+                )
             self.update()
 
         def stop_timers(self):

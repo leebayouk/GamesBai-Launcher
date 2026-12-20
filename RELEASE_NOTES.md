@@ -1,3 +1,23 @@
+### What's New in v7.7.0
+
+* **Persistent Virtualization & Rendering Pipeline**
+  - **Persistent Virtual Grid & List Across Filter/Search/Sort:** `MainWindow.render_games()` now preserves and reuses the active `VirtualizedTileGrid` and `VirtualizedListView` (plus their widget pools) across search keystrokes, store filter pills, sidebar filters, and sort changes instead of destroying and rebuilding widgets.
+  - **Priority LIFO Cover Decode Stack:** Upgraded `_AsyncThumbBridge` to a 3-worker LIFO priority stack with a 192-entry LRU pixmap cache so visible tiles always decode ahead of fast-scrolled off-screen items.
+  - **Zero-QSS-Repolish List Rows & Smart Thumb Rebinding:** Converted `GameListRow` from per-state `setStyleSheet()` repolishes to native `QPainter` card rendering (matching `FullCoverTile`), updated `RoundedThumb.rebind()` to skip redundant brush/pixmap work when unchanged, and enabled in-place `update_tile_in_place()` for List View rows as well as Grid tiles.
+  - **Hover Animated-Cover Rebalancing & Memoized Header Detection:** Added `VirtualizedTileGrid.rebalance_anim_budget()` on tile hover so hovering a 9th animated cover plays immediately within the 8-tile cap, and memoized `is_animated_image_file()` by `(path, mtime_ns, size)` to eliminate repeated disk reads during scrolling.
+  - **Precision Touchpad & External Scroll Sync:** Enhanced `MomentumScrollArea` with native `pixelDelta()` handling, no-overflow passthrough, and automatic glide cancellation on keyboard or scrollbar jumps.
+* **UI Polish, Theme Cohesion & Power-User Navigation**
+  - **Full Theme Accent Synchronization:** Synced Search box focus borders, tile density slider sub-page/handle fill, Multi-Select Batch Bar chrome, and recycled `InlineTitleWidget` accents/fonts to the active theme palette across all themes.
+  - **Dynamic Store Filter Pills with Live Counts:** Empty store pills now auto-hide to declutter the header bar while keeping `All` and populated storefronts visible with live `(count)` tooltips.
+  - **Multi-Token Search & Richer Keyboard Navigation:** Added multi-token matching in `filter_and_sort_games()` (e.g., `"spider miles"` matches `"Spider-Man: Miles Morales"`), reused `_search_key` in name-sorted modes, and added `Ctrl+K` (search), `Home` / `End` / `PageUp` / `PageDown` (grid/list jump), `I` / `Space` (open Game Inspector), and `F` (toggle Favorite).
+* **Storage & Networking Optimizations**
+  - **Single-Pass AsyncDataSaver:** Eliminated double JSON parse/dump overhead by writing pre-serialized library and telemetry JSON directly under `_DATA_LOCK`.
+  - **True LRU Keep-Alive Pool:** Upgraded `_HttpKeepAlivePool` to oldest-entry LRU eviction with clean socket closure on drop and cap trim.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **155 groups** (`#151`–`#155`) and added persistent-grid, dynamic-pill, and List-View in-place checks to `--gui-smoke-test`.
+
+---
+
 ### What's New in v7.6.0
 
 * **Process & Launch Engine**
