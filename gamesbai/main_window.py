@@ -40,6 +40,7 @@ from .win32_api import (
     build_clean_game_env,
     choose_target_power_plan,
     clean_win32_dll_search_dir,
+    create_win32_stop_event,
     ensure_ultimate_power_plan,
     force_terminate_game_process,
     get_active_power_plan,
@@ -79,7 +80,9 @@ from .core import (
     check_break_reminder,
     check_github_latest_release,
     clamp_window_geometry,
+    close_http_pool,
     close_storefront_clients,
+    compute_store_manifest_fingerprint,
     compute_tile_dimensions,
     compute_window_popup_frame,
     configure_valorant_record,
@@ -99,11 +102,14 @@ from .core import (
     fmt_last_played,
     fmt_playtime,
     get_steam_libraries,
+    get_store_watch_dirs,
     get_storage_file_path,
+    install_crash_log_hooks,
     is_game_forgotten,
     is_game_missing,
     launch_silent_update_installer,
     load_data,
+    log_event,
     make_desktop_game_key,
     make_game_record,
     make_variant_label,
@@ -124,8 +130,10 @@ from .core import (
     run_action_command,
     scan_desktop_for_games,
     scan_folder_for_games,
+    select_tray_recent_games,
     sgdb_fetch_and_save_game_art,
     switch_game_variant,
+    sync_installed_store_games,
     unmerge_game_variants,
     write_artwork_file_safe,
 )
@@ -155,6 +163,7 @@ if HAS_PYSIDE6:
         QApplication,
         QEvent,
         QFileDialog,
+        QFileSystemWatcher,
         QFont,
         QFrame,
         QImageReader,
@@ -231,6 +240,7 @@ if HAS_PYSIDE6:
         save_backup_done = Signal(str, dict, bool)
         cover_picker_results = Signal(int, list, str)
         cover_thumb_ready = Signal(str, bytes)
+        store_sync_done = Signal(dict, bool)
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -249,6 +259,10 @@ if HAS_PYSIDE6:
             self.setAcceptDrops(True)
 
             self.data = initial_data if isinstance(initial_data, dict) else load_data(self.reg_path)
+            self._games_by_id = {}
+            self._rebuild_game_index()
+            self._syncing_stores = False
+            self._store_watcher = None
             self.sfx = SoundEffectsManager(
                 muted=bool(self.data["settings"].get("sound_muted", False)),
                 volume=int(self.data["settings"].get("sfx_volume", 85)),
@@ -399,6 +413,19 @@ if HAS_PYSIDE6:
             if self._integrations and self.data["settings"].get("auto_scan_desktop", True):
                 self._desktop_scan_timer.start(2200)
 
+            self.store_sync_done.connect(self._on_store_sync_done)
+            self._store_sync_timer = QTimer(self)
+            self._store_sync_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            self._store_sync_timer.setSingleShot(True)
+            self._store_sync_timer.timeout.connect(lambda: self._start_store_sync(force=False, manual=False))
+            self._store_watch_debounce = QTimer(self)
+            self._store_watch_debounce.setTimerType(Qt.TimerType.CoarseTimer)
+            self._store_watch_debounce.setSingleShot(True)
+            self._store_watch_debounce.timeout.connect(lambda: self._start_store_sync(force=True, manual=False))
+            if self._integrations and self.data["settings"].get("auto_sync_stores", True):
+                self._store_sync_timer.start(2800)
+                self._setup_store_watcher()
+
         # ---- Activity, Parallax & Keyboard/Controller Navigation ----
 
         def _edge_to_qt_edges_and_cursor(self, edge: str):
@@ -477,6 +504,7 @@ if HAS_PYSIDE6:
                     pass
                 self._art_pool = None
             shutdown_async_thumb_pool(only_if_idle=True)
+            close_http_pool()
             gc.collect()
             trim_windows_working_set()
 
@@ -726,13 +754,30 @@ if HAS_PYSIDE6:
             if x is not None and y is not None:
                 self.move(x, y)
 
-        def _save_data_async(self, immediate: bool = False):
-            """Debounced background persistence (with optional synchronous flush for shutdown)."""
+        def _rebuild_game_index(self):
+            """Maintain an O(1) gid -> game dict lookup map alongside self.data['games']."""
+            self._games_by_id = {g["id"]: g for g in self.data.get("games", ()) if isinstance(g, dict) and g.get("id")}
+
+        def _get_game_by_id(self, gid: str):
+            """Constant-time O(1) game lookup with automatic self-healing if games list changed externally."""
+            if not gid:
+                return None
+            games = self.data.get("games", ())
+            if len(self._games_by_id) != len(games):
+                self._rebuild_game_index()
+            hit = self._games_by_id.get(gid)
+            if hit is not None:
+                return hit
+            self._rebuild_game_index()
+            return self._games_by_id.get(gid)
+
+        def _save_data_async(self, immediate: bool = False, dirty_telemetry: bool = False):
+            """Debounced background persistence (only serializes telemetry.json when dirty_telemetry=True)."""
             if immediate:
-                self._data_saver.schedule(self.data, self.reg_path)
+                self._data_saver.schedule(self.data, self.reg_path, dirty_telemetry=dirty_telemetry)
                 self._data_saver.flush()
             else:
-                self._data_saver.schedule(self.data, self.reg_path)
+                self._data_saver.schedule(self.data, self.reg_path, dirty_telemetry=dirty_telemetry)
 
         def _save_window_state(self, immediate: bool = False):
             is_max = self.isMaximized()
@@ -862,6 +907,8 @@ if HAS_PYSIDE6:
                 getattr(self, "_status_clear_timer", None),
                 getattr(self, "_update_check_timer", None),
                 getattr(self, "_desktop_scan_timer", None),
+                getattr(self, "_store_sync_timer", None),
+                getattr(self, "_store_watch_debounce", None),
             ):
                 if t_obj is not None:
                     try:
@@ -875,7 +922,22 @@ if HAS_PYSIDE6:
                 return
             self._cleaned_up = True
             self._quitting = True
+            for _sgid in list(self.running_sessions.keys()):
+                self._signal_session_stop(_sgid)
+                self._cleanup_session_handles(_sgid)
             self.running_sessions.clear()
+            if getattr(self, "_session_monitor", None) is not None:
+                try:
+                    self._session_monitor.shutdown()
+                except Exception:
+                    pass
+            if getattr(self, "_store_watcher", None) is not None:
+                try:
+                    self._store_watcher.deleteLater()
+                    self._store_watcher = None
+                except Exception:
+                    pass
+            close_http_pool()
             self._clear_resize_cursor()
             self._stop_all_timers()
             try:
@@ -1048,6 +1110,10 @@ if HAS_PYSIDE6:
             a_open.triggered.connect(lambda _=False: self.restore_from_tray(smooth_popup=True))
             menu.addAction(a_open)
 
+            self._tray_recent_menu = menu.addMenu("Recent games")
+            self._tray_recent_menu.aboutToShow.connect(self._populate_tray_recent_games)
+            self._populate_tray_recent_games()
+
             a_rescue = QAction("Rescue frozen game (Ctrl+Alt+Backspace)", self)
             a_rescue.triggered.connect(self.rescue_frozen_games)
             menu.addAction(a_rescue)
@@ -1093,6 +1159,26 @@ if HAS_PYSIDE6:
                 self.act_tray_mute.setChecked(bool(muted))
             self._save_data_async()
             self.status_lbl.setText("Sounds muted" if muted else "Sounds unmuted")
+
+        def _populate_tray_recent_games(self):
+            rmenu = getattr(self, "_tray_recent_menu", None)
+            if rmenu is None:
+                return
+            rmenu.clear()
+            recent = select_tray_recent_games(self.data.get("games", []), limit=5)
+            if not recent:
+                empty_a = QAction("No recently played games", self)
+                empty_a.setEnabled(False)
+                rmenu.addAction(empty_a)
+                return
+            for g in recent:
+                gid = g["id"]
+                lbl = f"▶  {g['name']}"
+                if gid in self.running_sessions:
+                    lbl = f"●  {g['name']} (Playing)"
+                act = QAction(lbl, self)
+                act.triggered.connect(lambda _=False, g_id=gid: self.launch_game(g_id))
+                rmenu.addAction(act)
 
         def _on_tray_activated(self, reason):
             if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1215,6 +1301,7 @@ if HAS_PYSIDE6:
             now_r = time.time()
             for gid, sess in list(self.running_sessions.items()):
                 sess["rescued"] = True
+                self._signal_session_stop(gid)
                 gname_r = sess.get("name", "Game")
                 names.append(gname_r)
                 exe_cands = []
@@ -1223,11 +1310,13 @@ if HAS_PYSIDE6:
                 if sess.get("exe_name"):
                     exe_cands.append(sess["exe_name"])
                 el_r = max(0, int(now_r - float(sess.get("start", now_r))))
-                targets.append((gid, gname_r, el_r, int(sess.get("pid", 0)), exe_cands))
+                targets.append((gid, gname_r, el_r, int(sess.get("pid", 0)), exe_cands, sess.get("job_tracker")))
 
             def _worker():
                 any_killed = False
-                for r_gid, r_name, r_el, pid, exes in targets:
+                for r_gid, r_name, r_el, pid, exes, jt in targets:
+                    if jt is not None and jt.terminate_tree():
+                        any_killed = True
                     if force_terminate_game_process(pid=pid, exe_names=exes):
                         any_killed = True
                     # Idempotent finish emit ensures PLAYING clears immediately even if watcher had no exe/PID
@@ -2222,7 +2311,8 @@ if HAS_PYSIDE6:
             if reload_disk:
                 self._data_saver.flush()
                 self.data = load_data(self.reg_path)
-            valid_ids = {g["id"] for g in self.data.get("games", [])}
+            self._rebuild_game_index()
+            valid_ids = set(self._games_by_id.keys())
             self.selected_ids &= valid_ids
             self._sync_inspector_after_mutation()
             if status_msg:
@@ -2470,7 +2560,7 @@ if HAS_PYSIDE6:
                 self.canvas.set_ambient_glow_hex(t["glow"], animate=True)
                 return
             tile = self._tile_widgets.get(gid)
-            game = tile.game if tile is not None else next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = tile.game if tile is not None else self._get_game_by_id(gid)
             if not game:
                 return
             dom_hex = (game.get("custom_color") or "").strip()
@@ -2734,7 +2824,7 @@ if HAS_PYSIDE6:
             if self.current_view != "grid" or (gid not in self._tile_widgets and gid not in self._visible_order_ids):
                 return False
             all_games = self.data.get("games", [])
-            game = next((g for g in all_games if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if game is None:
                 return False
             sort_idx = self.sort_combo.currentIndex()
@@ -2774,6 +2864,7 @@ if HAS_PYSIDE6:
             self._virtual_grid = None
             self._virtual_list = None
             all_games = self.data.get("games", [])
+            self._rebuild_game_index()
             self._update_sidebar_counts(all_games)
 
             # Cached single-pass missing-file evaluation (0 disk stats during rapid search/filter clicks)
@@ -2901,16 +2992,31 @@ if HAS_PYSIDE6:
                     )
                     tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                     tile.customContextMenuRequested.connect(
-                        lambda pos, g_id=gid_i, w=tile: self._show_card_menu(g_id, w.mapToGlobal(pos))
+                        lambda pos, w=tile: self._show_card_menu(w.gid, w.mapToGlobal(pos))
                     )
                     tile.tile_clicked.connect(self._on_tile_clicked)
                     tile.tile_hovered.connect(self._on_tile_hovered)
                     tile.tile_reordered.connect(self._on_tile_reordered)
                     tile.inspect_requested.connect(self.open_game_inspector)
                     tile.set_focused(gid_i == self._focused_gid)
-                    tile.title_w.renamed.connect(lambda new_name, g_id=gid_i: self.rename_game(g_id, new_name))
+                    tile.title_w.renamed.connect(lambda new_name, w=tile: self.rename_game(w.gid, new_name))
                     tile.title_w.edit_finished.connect(self._on_inline_edit_finished)
                     return tile
+
+                def _rebind_tile(tile_w: FullCoverTile, g_item: dict):
+                    gid_i = g_item["id"]
+                    tile_w.rebind_game(
+                        game=g_item,
+                        is_running=(gid_i in self.running_sessions),
+                        is_missing=missing_map.get(gid_i, False),
+                        is_selected=(gid_i in self.selected_ids),
+                        allow_reorder=is_custom_sort,
+                        is_focused=(gid_i == self._focused_gid),
+                        theme=t,
+                        glass_blur=glass_blur,
+                        anim_cover_mode=self.data["settings"].get("animated_covers_mode", "always"),
+                        window_active=(self.isVisible() and self.isActiveWindow()),
+                    )
 
                 def _on_mat(g_id: str, tile_w: FullCoverTile):
                     self._tile_widgets[g_id] = tile_w
@@ -2920,7 +3026,7 @@ if HAS_PYSIDE6:
                     self._tile_widgets.pop(g_id, None)
                     self._title_widgets.pop(g_id, None)
 
-                vgrid.set_items(filtered, _make_tile, on_materialize=_on_mat, on_release=_on_rel)
+                vgrid.set_items(filtered, _make_tile, on_materialize=_on_mat, on_release=_on_rel, tile_rebinder=_rebind_tile)
             else:
                 vlist = VirtualizedListView(
                     scroll_area=self.scroll,
@@ -2937,6 +3043,11 @@ if HAS_PYSIDE6:
                         g_item, t, allow_reorder=is_custom_sort, missing_override=missing_map.get(g_item["id"])
                     )
 
+                def _rebind_row(row_w: GameListRow, g_item: dict):
+                    self._rebind_list_row(
+                        row_w, g_item, t, allow_reorder=is_custom_sort, missing_override=missing_map.get(g_item["id"])
+                    )
+
                 def _on_row_mat(g_id: str, row_w: GameListRow):
                     self._list_row_widgets[g_id] = row_w
                     if hasattr(row_w, "title_w"):
@@ -2946,7 +3057,7 @@ if HAS_PYSIDE6:
                     self._list_row_widgets.pop(g_id, None)
                     self._title_widgets.pop(g_id, None)
 
-                vlist.set_items(filtered, _make_row, on_materialize=_on_row_mat, on_release=_on_row_rel)
+                vlist.set_items(filtered, _make_row, on_materialize=_on_row_mat, on_release=_on_row_rel, row_rebinder=_rebind_row)
 
         def _render_empty_state(self, t):
             self.library_lay.addStretch()
@@ -3033,7 +3144,7 @@ if HAS_PYSIDE6:
             row.set_focused(gid == self._focused_gid)
             row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             row.customContextMenuRequested.connect(
-                lambda pos, g_id=gid, w=row: self._show_card_menu(g_id, w.mapToGlobal(pos))
+                lambda pos, w=row: self._show_card_menu(w.gid, w.mapToGlobal(pos))
             )
             row.tile_clicked.connect(self._on_tile_clicked)
             row.tile_hovered.connect(self._on_tile_hovered)
@@ -3049,98 +3160,165 @@ if HAS_PYSIDE6:
                 g["name"], custom_col or t["accent"], missing,
                 cover_path=g.get("cover_path", ""),
             )
+            row._thumb = thumb
             lay.addWidget(thumb)
 
             info = QVBoxLayout()
             info.setSpacing(4)
             title_w = InlineTitleWidget(g["name"], max_px=340, muted=missing, font_family=tile_font, accent=t["accent"])
-            title_w.renamed.connect(lambda new_name, g_id=gid: self.rename_game(g_id, new_name))
+            title_w.renamed.connect(lambda new_name, w=row: self.rename_game(w.gid, new_name))
             title_w.edit_finished.connect(self._on_inline_edit_finished)
             row.title_w = title_w
             info.addWidget(title_w)
 
             sub = QHBoxLayout()
             sub.setSpacing(6)
-            if missing:
-                b_m = QLabel("MISSING")
-                b_m.setFixedHeight(19)
-                b_m.setStyleSheet("background: #ea580c; color: #fff7ed; font-size: 10px; font-weight: 800; padding: 0 7px; border-radius: 7px;")
-                sub.addWidget(b_m)
-            else:
-                _src_b = (g.get("source") or "").lower()
-                _badge_map = {
-                    "steam": ("Steam", "rgba(59,130,246,45)", "#93c5fd"),
-                    "epic": ("Epic", "rgba(51,65,85,180)", "#f1f5f9"),
-                    "gog": ("GOG", "rgba(126,34,206,155)", "#f3e8ff"),
-                    "riot": ("Riot", "rgba(185,28,28,165)", "#fee2e2"),
-                    "xbox": ("Xbox", "rgba(21,128,61,165)", "#dcfce7"),
-                    "ubisoft": ("Ubisoft", "rgba(14,116,144,175)", "#cffafe"),
-                    "ea": ("EA", "rgba(220,38,38,175)", "#fee2e2"),
-                    "battlenet": ("Battle.net", "rgba(29,78,216,175)", "#dbeafe"),
-                }
-                if _src_b in _badge_map:
-                    _blbl, _bbg, _bfg = _badge_map[_src_b]
-                    b_s = QLabel(_blbl)
-                    b_s.setFixedHeight(19)
-                    b_s.setStyleSheet(
-                        f"background: {_bbg}; color: {_bfg}; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"
-                    )
-                    sub.addWidget(b_s)
-                if g.get("run_as_admin") and _src_b not in ("steam", "epic", "xbox", "ubisoft", "ea", "battlenet"):
-                    b_a = QLabel("Admin")
-                    b_a.setFixedHeight(19)
-                    b_a.setStyleSheet("background: rgba(120,53,15,205); color: #fde68a; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
-                    sub.addWidget(b_a)
-                v_cnt = len(g.get("variants") or [])
-                if v_cnt > 0:
-                    b_v = QLabel(f"{v_cnt + 1} versions")
-                    b_v.setFixedHeight(19)
-                    b_v.setStyleSheet("background: rgba(15,118,110,210); color: #ccfbf1; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
-                    sub.addWidget(b_v)
+            row._src_badge = QLabel()
+            row._src_badge.setFixedHeight(19)
+            sub.addWidget(row._src_badge)
+            row._adm_badge = QLabel("Admin")
+            row._adm_badge.setFixedHeight(19)
+            row._adm_badge.setStyleSheet("background: rgba(120,53,15,205); color: #fde68a; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
+            sub.addWidget(row._adm_badge)
+            row._var_badge = QLabel()
+            row._var_badge.setFixedHeight(19)
+            row._var_badge.setStyleSheet("background: rgba(15,118,110,210); color: #ccfbf1; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;")
+            sub.addWidget(row._var_badge)
 
-            sz_b = int(g.get("install_size_bytes") or 0)
-            sz_s = f"  •  {fmt_bytes(sz_b)}" if sz_b > 0 else ""
-            meta = QLabel(f"{fmt_playtime(g.get('playtime_sec', 0))}  •  {fmt_last_played(g.get('last_played'))}{sz_s}")
-            meta.setStyleSheet(
-                f"color: {'#fb923c' if missing else '#8b8ca6'}; font-size: 11.5px; background: transparent; border: none;"
-            )
+            meta = QLabel()
+            row._meta_lbl = meta
             sub.addWidget(meta)
             sub.addStretch()
             info.addLayout(sub)
             lay.addLayout(info, 1)
 
-            if missing:
-                rem_btn = QPushButton("Locate")
-                rem_btn.setFixedSize(82, 30)
-                rem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                rem_btn.setStyleSheet("QPushButton { background: #c2410c; color: #fff7ed; border: none; border-radius: 8px; font-size: 12px; font-weight: 700; }")
-                rem_btn.clicked.connect(lambda _, g_id=gid: self.prompt_missing_game(g_id))
-                lay.addWidget(rem_btn)
-            elif is_running:
-                run_pill = QPushButton("● PLAYING")
-                run_pill.setFixedSize(96, 30)
-                run_pill.setToolTip("Click to stop tracking this session")
-                run_pill.setCursor(Qt.CursorShape.PointingHandCursor)
-                run_pill.setStyleSheet(
-                    "QPushButton { background: #166534; color: #bbf7d0; border: none; border-radius: 8px; font-size: 11.5px; font-weight: 800; }"
-                    "QPushButton:hover { background: #b91c1c; color: #ffffff; }"
-                )
-                run_pill.clicked.connect(lambda _, g_id=gid: self.stop_tracking_game(g_id))
-                lay.addWidget(run_pill)
+            rem_btn = QPushButton("Locate")
+            rem_btn.setFixedSize(82, 30)
+            rem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rem_btn.setStyleSheet("QPushButton { background: #c2410c; color: #fff7ed; border: none; border-radius: 8px; font-size: 12px; font-weight: 700; }")
+            rem_btn.clicked.connect(lambda _, w=row: self.prompt_missing_game(w.gid))
+            row._rem_btn = rem_btn
+            lay.addWidget(rem_btn)
 
-            if g.get("favorite"):
-                fav_ic = QLabel()
-                fav_ic.setFixedSize(18, 18)
-                fav_ic.setPixmap(svg_pixmap("star_fill", "#facc15", 14, 14))
-                fav_ic.setToolTip("Favorite")
-                fav_ic.setStyleSheet("background: transparent; border: none;")
-                lay.addWidget(fav_ic)
+            run_pill = QPushButton("● PLAYING")
+            run_pill.setFixedSize(96, 30)
+            run_pill.setToolTip("Click to stop tracking this session")
+            run_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            run_pill.setStyleSheet(
+                "QPushButton { background: #166534; color: #bbf7d0; border: none; border-radius: 8px; font-size: 11.5px; font-weight: 800; }"
+                "QPushButton:hover { background: #b91c1c; color: #ffffff; }"
+            )
+            run_pill.clicked.connect(lambda _, w=row: self.stop_tracking_game(w.gid))
+            row._run_pill = run_pill
+            lay.addWidget(run_pill)
+
+            fav_ic = QLabel()
+            fav_ic.setFixedSize(18, 18)
+            fav_ic.setPixmap(svg_pixmap("star_fill", "#facc15", 14, 14))
+            fav_ic.setToolTip("Favorite")
+            fav_ic.setStyleSheet("background: transparent; border: none;")
+            row._fav_ic = fav_ic
+            lay.addWidget(fav_ic)
+
+            self._apply_list_row_state(row, g, t, missing, is_running, is_selected, allow_reorder, rebind_thumb=False)
             return row
+
+        def _rebind_list_row(self, row: GameListRow, g: dict, t: dict, allow_reorder: bool = False, missing_override=None):
+            missing = is_game_missing(g) if missing_override is None else bool(missing_override)
+            is_running = g["id"] in self.running_sessions
+            is_selected = g["id"] in self.selected_ids
+            self._apply_list_row_state(row, g, t, missing, is_running, is_selected, allow_reorder, rebind_thumb=True)
+
+        def _apply_list_row_state(
+            self,
+            row: GameListRow,
+            g: dict,
+            t: dict,
+            missing: bool,
+            is_running: bool,
+            is_selected: bool,
+            allow_reorder: bool,
+            rebind_thumb: bool = True,
+        ):
+            gid = g["id"]
+            custom_col = (g.get("custom_color") or "").strip()
+            bg_hex = custom_col if custom_col else ("#19191e" if missing else t["card"])
+            row.gid = gid
+            row.allow_reorder = bool(allow_reorder)
+            row.setAcceptDrops(bool(allow_reorder))
+            row.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
+            row._bg_hex = bg_hex
+            row._missing = bool(missing)
+            row._theme_btn = t["btn"]
+            row._theme_accent = t["accent"]
+            row._selected = bool(is_selected)
+            row._focused = (gid == self._focused_gid)
+            row._refresh_row_border()
+
+            if rebind_thumb and hasattr(row, "_thumb"):
+                row._thumb.rebind(
+                    g.get("icon_path", ""), g.get("exe_path", ""),
+                    g["name"], custom_col or t["accent"], missing,
+                    cover_path=g.get("cover_path", ""),
+                )
+
+            if hasattr(row, "title_w"):
+                tw = row.title_w
+                tw.full_title = g["name"]
+                tw.lbl.setToolTip(g["name"])
+                tw.lbl.setStyleSheet(f"color: {'#cbd5e1' if missing else '#ffffff'}; background: transparent; border: none;")
+                tw._apply_elided()
+
+            _badge_map = {
+                "steam": ("Steam", "rgba(59,130,246,45)", "#93c5fd"),
+                "epic": ("Epic", "rgba(51,65,85,180)", "#f1f5f9"),
+                "gog": ("GOG", "rgba(126,34,206,155)", "#f3e8ff"),
+                "riot": ("Riot", "rgba(185,28,28,165)", "#fee2e2"),
+                "xbox": ("Xbox", "rgba(21,128,61,165)", "#dcfce7"),
+                "ubisoft": ("Ubisoft", "rgba(14,116,144,175)", "#cffafe"),
+                "ea": ("EA", "rgba(220,38,38,175)", "#fee2e2"),
+                "battlenet": ("Battle.net", "rgba(29,78,216,175)", "#dbeafe"),
+            }
+            _src_b = (g.get("source") or "").lower()
+            if missing:
+                row._src_badge.setText("MISSING")
+                row._src_badge.setStyleSheet("background: #ea580c; color: #fff7ed; font-size: 10px; font-weight: 800; padding: 0 7px; border-radius: 7px;")
+                row._src_badge.show()
+                row._adm_badge.hide()
+                row._var_badge.hide()
+            else:
+                if _src_b in _badge_map:
+                    _blbl, _bbg, _bfg = _badge_map[_src_b]
+                    row._src_badge.setText(_blbl)
+                    row._src_badge.setStyleSheet(
+                        f"background: {_bbg}; color: {_bfg}; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"
+                    )
+                    row._src_badge.show()
+                else:
+                    row._src_badge.hide()
+                show_adm = bool(g.get("run_as_admin") and _src_b not in ("steam", "epic", "xbox", "ubisoft", "ea", "battlenet"))
+                row._adm_badge.setVisible(show_adm)
+                v_cnt = len(g.get("variants") or [])
+                if v_cnt > 0:
+                    row._var_badge.setText(f"{v_cnt + 1} versions")
+                    row._var_badge.show()
+                else:
+                    row._var_badge.hide()
+
+            sz_b = int(g.get("install_size_bytes") or 0)
+            sz_s = f"  •  {fmt_bytes(sz_b)}" if sz_b > 0 else ""
+            row._meta_lbl.setText(f"{fmt_playtime(g.get('playtime_sec', 0))}  •  {fmt_last_played(g.get('last_played'))}{sz_s}")
+            row._meta_lbl.setStyleSheet(
+                f"color: {'#fb923c' if missing else '#8b8ca6'}; font-size: 11.5px; background: transparent; border: none;"
+            )
+            row._rem_btn.setVisible(bool(missing))
+            row._run_pill.setVisible(bool(not missing and is_running))
+            row._fav_ic.setVisible(bool(g.get("favorite")))
 
         # ---- Right-Click Menu ----
 
         def _show_card_menu(self, gid: str, global_pos: QPoint):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             if gid not in self.selected_ids and self.selected_ids:
@@ -3332,7 +3510,8 @@ if HAS_PYSIDE6:
             self._run_pre_launch_actions(game)
 
             record_play_session(self.data, gid, elapsed_sec=0, count_session=True)
-            self._save_data_async()
+            self._save_data_async(dirty_telemetry=True)
+            log_event("INFO", f"Launching {game['name']} ({plan['action']})")
 
             gname = game["name"]
             watch_exe = plan.get("watch_exe", "")
@@ -3346,6 +3525,8 @@ if HAS_PYSIDE6:
                 "watch_exe": watch_exe,
                 "rescued": False,
                 "process_seen": False,
+                "stop_event": create_win32_stop_event(),
+                "job_tracker": None,
             }
             if not self._play_timer.isActive():
                 self._play_timer.start(1000)
@@ -3451,6 +3632,7 @@ if HAS_PYSIDE6:
                     gid, gname, plan["exe_path"], plan["args"], plan["run_as_admin"],
                     plan["cpu_priority"], plan["cpu_affinity"], watch_exe,
                     plan.get("install_dir", ""), close_wrap,
+                    plan.get("working_dir", ""), plan.get("env_vars"),
                 ),
                 daemon=True,
             ).start()
@@ -3470,19 +3652,22 @@ if HAS_PYSIDE6:
             elapsed = max(0, int(time.time() - float(sess.get("start", time.time()))))
             sess["rescued"] = True
             sess["manual_stop"] = True
+            self._signal_session_stop(gid)
             self._on_game_finished(gid, gname, elapsed, rescued=False)
             self.notify(f"Stopped tracking {gname}", "#9ea0b8")
 
         def _on_game_finished(self, gid: str, gname: str, elapsed_sec: int, rescued: bool = False):
             if gid not in self.running_sessions:
                 return
+            self._cleanup_session_handles(gid)
             sess = self.running_sessions.pop(gid, None)
             was_rescued = bool(rescued or (sess and sess.get("rescued") and not sess.get("manual_stop")))
             if elapsed_sec > 0:
                 record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False, log_session=True)
-                self._save_data_async()
+                self._save_data_async(dirty_telemetry=True)
+            log_event("INFO", f"Session ended: {gname} ({elapsed_sec}s, rescued={was_rescued})")
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
-            fin_g = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            fin_g = self._get_game_by_id(gid)
             if fin_g and fin_g.get("auto_backup_saves") and (fin_g.get("save_dir") or "").strip():
                 self.backup_save_for_game(gid, auto=True)
             if not self.running_sessions:
@@ -3897,6 +4082,105 @@ if HAS_PYSIDE6:
             self.sfx.play("click")
             self._start_desktop_scan(auto_mode=False)
 
+        def _setup_store_watcher(self):
+            """Attach a zero-polling QFileSystemWatcher to Steam steamapps and Epic Manifests folders."""
+            if not self._integrations:
+                return
+            if not self.data["settings"].get("auto_sync_stores", True):
+                if getattr(self, "_store_watcher", None) is not None:
+                    try:
+                        self._store_watcher.deleteLater()
+                    except Exception:
+                        pass
+                    self._store_watcher = None
+                return
+            watch_dirs = get_store_watch_dirs()
+            if not watch_dirs:
+                return
+            if getattr(self, "_store_watcher", None) is None:
+                w = QFileSystemWatcher(self)
+                w.directoryChanged.connect(self._on_store_dir_changed)
+                self._store_watcher = w
+            cur = set(self._store_watcher.directories())
+            to_add = [d for d in watch_dirs if d not in cur]
+            if to_add:
+                self._store_watcher.addPaths(to_add)
+
+        def _on_store_dir_changed(self, _path: str = ""):
+            if self._quitting or not self.data["settings"].get("auto_sync_stores", True):
+                return
+            if hasattr(self, "_store_watch_debounce"):
+                self._store_watch_debounce.start(1500)
+
+        def _start_store_sync(self, force: bool = False, manual: bool = False):
+            """Background fast mtime-fingerprint check + install/uninstall sync for Steam and Epic."""
+            if getattr(self, "_syncing_stores", False) or self._quitting:
+                return
+            self._syncing_stores = True
+            prev_fp = "" if force else str(self.data["settings"].get("store_sync_fingerprint") or "")
+            existing_snap = list(self.data.get("games", []))
+            dismissed_snap = set(self.data["settings"].get("dismissed_desktop_keys", []))
+
+            def _worker():
+                try:
+                    cur_fp = compute_store_manifest_fingerprint()
+                    if not force and prev_fp and cur_fp == prev_fp:
+                        self.store_sync_done.emit({"skipped": True, "fingerprint": cur_fp}, manual)
+                        return
+                    res = sync_installed_store_games(existing_snap, dismissed_keys=dismissed_snap)
+                    self.store_sync_done.emit(res, manual)
+                except Exception as exc:
+                    log_event("ERROR", f"Store manifest sync failed: {exc}")
+                    self.store_sync_done.emit({"error": str(exc)}, manual)
+
+            threading.Thread(target=_worker, name="GamesBai_StoreSync", daemon=True).start()
+
+        def _on_store_sync_done(self, result: dict, manual: bool):
+            self._syncing_stores = False
+            if self._quitting or not isinstance(result, dict):
+                return
+            if result.get("error"):
+                if manual:
+                    self.notify(f"Store sync failed: {result['error']}", "#ea580c")
+                return
+            fp = result.get("fingerprint", "")
+            if fp and fp != self.data["settings"].get("store_sync_fingerprint", ""):
+                self.data["settings"]["store_sync_fingerprint"] = fp
+                self._save_data_async()
+            if result.get("skipped"):
+                if manual:
+                    self.notify("Store libraries are already up to date")
+                return
+
+            force_gpu = bool(self.data["settings"].get("force_high_gpu", True))
+            added_names = []
+            for raw_rec in (result.get("new_records") or ()):
+                rec = {k: v for k, v in raw_rec.items() if not k.startswith("_") or k == "_search_key"}
+                if add_game_if_unique(self.data, rec):
+                    if force_gpu:
+                        self._apply_high_gpu_for_game(rec)
+                    added_names.append(rec["name"])
+
+            uninstalled_ids = list(result.get("uninstalled_ids") or ())
+            if added_names:
+                self._missing_cache_ts = 0.0
+                self._save_data_async()
+                preview = ", ".join(added_names[:3]) + ("..." if len(added_names) > 3 else "")
+                msg = f"Store sync added {len(added_names)} new game(s): {preview}"
+                log_event("INFO", msg)
+                self.refresh_ui(msg)
+                self.notify(msg, "#22c55e")
+                self._queue_missing_covers()
+            elif uninstalled_ids:
+                self._missing_cache_ts = 0.0
+                self.render_games()
+                msg = f"Store sync flagged {len(uninstalled_ids)} uninstalled game(s) as missing"
+                log_event("INFO", msg)
+                if manual:
+                    self.notify(msg, "#fb923c")
+            elif manual:
+                self.notify("Store sync complete — no new or uninstalled games")
+
         def import_steam(self):
             """Scan Steam libraries & localconfig.vdf playtimes asynchronously off the UI thread."""
             if self._importing_steam:
@@ -4043,10 +4327,10 @@ if HAS_PYSIDE6:
                 w.start_edit()
 
         def rename_game(self, gid: str, new_name: str):
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    g["name"] = new_name
-                    break
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                g["name"] = new_name
+                g["_search_key"] = new_name.lower()
             tw = self._tile_widgets.get(gid)
             if tw is not None:
                 tw._initials = "".join(word[0] for word in new_name.split()[:2]).upper() or "G"
@@ -4328,6 +4612,8 @@ def main():
         raise RuntimeError(f"PySide6 failed to load{detail}. Install with: pip install PySide6")
 
     ensure_data_dirs()
+    install_crash_log_hooks()
+    log_event("INFO", f"Starting {APP_DISPLAY_NAME} v{APP_VERSION}")
     app = QApplication(sys.argv)
     QPixmapCache.setCacheLimit(4096)  # Cap Qt internal raster cache to 4 MB (custom LRU caches cover tiles/icons)
     QImageReader.setAllocationLimit(256)  # Safe headroom for high-res & animated covers

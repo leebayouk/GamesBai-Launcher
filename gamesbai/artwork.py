@@ -1,12 +1,15 @@
 """Artwork utilities: persistent disk thumbnail cache, image validation, dominant color, and Visual Cover Picker search."""
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import ssl
 import struct
+import threading
+import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from .constants import (
@@ -17,6 +20,149 @@ from .constants import (
     THUMB_CACHE_DIR,
 )
 from .win32_api import get_steam_path, norm_path_key
+
+
+class _HttpKeepAlivePool:
+    """Thread-local HTTP/HTTPS keep-alive connection pool for fast SteamGridDB & Steam CDN fetches."""
+
+    def __init__(self, max_conns_per_thread: int = 6):
+        self._local = threading.local()
+        self._max_conns = max(2, int(max_conns_per_thread))
+        self._ssl_ctx = ssl.create_default_context()
+        self._all_lock = threading.Lock()
+        self._all_conns = []
+
+    def _thread_map(self) -> dict:
+        m = getattr(self._local, "conns", None)
+        if m is None:
+            m = {}
+            self._local.conns = m
+        return m
+
+    def _get_conn(self, scheme: str, host: str, port: int, timeout: float):
+        cmap = self._thread_map()
+        key = (scheme, host.lower(), int(port))
+        conn = cmap.get(key)
+        if conn is not None:
+            conn.timeout = timeout
+            return conn
+        if len(cmap) >= self._max_conns:
+            _old_k, old_c = cmap.popitem()
+            try:
+                old_c.close()
+            except Exception:
+                pass
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        cmap[key] = conn
+        with self._all_lock:
+            self._all_conns.append(conn)
+            if len(self._all_conns) > 64:
+                self._all_conns = self._all_conns[-64:]
+        return conn
+
+    def _drop_conn(self, scheme: str, host: str, port: int):
+        cmap = self._thread_map()
+        conn = cmap.pop((scheme, host.lower(), int(port)), None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def get(self, url: str, headers: dict = None, timeout: float = 10.0, max_bytes: int = 0, max_redirects: int = 5) -> tuple:
+        """Perform a GET with persistent keep-alive connections and redirect support.
+        Returns (status_code, headers_dict_lower, body_bytes).
+        """
+        cur_url = str(url or "").strip()
+        req_headers = dict(headers or {})
+        req_headers.setdefault("Connection", "keep-alive")
+        lim = int(max_bytes or 0)
+
+        for _hop in range(max_redirects + 1):
+            parsed = urllib.parse.urlparse(cur_url)
+            scheme = (parsed.scheme or "https").lower()
+            host = parsed.hostname or ""
+            if not host or scheme not in ("http", "https"):
+                raise ValueError("Unsupported URL scheme or host.")
+            port = parsed.port or (443 if scheme == "https" else 80)
+            path_q = parsed.path or "/"
+            if parsed.query:
+                path_q += "?" + parsed.query
+
+            last_exc = None
+            for attempt in range(2):
+                conn = self._get_conn(scheme, host, port, timeout)
+                try:
+                    conn.request("GET", path_q, headers=req_headers)
+                    resp = conn.getresponse()
+                    status = int(resp.status)
+                    resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                    if status in (301, 302, 303, 307, 308) and resp_hdrs.get("location"):
+                        try:
+                            resp.read(4096)
+                        except Exception:
+                            self._drop_conn(scheme, host, port)
+                        cur_url = urllib.parse.urljoin(cur_url, resp_hdrs["location"])
+                        break
+                    cl_s = (resp_hdrs.get("content-length") or "").strip()
+                    if lim > 0 and cl_s.isdigit() and int(cl_s) > lim:
+                        self._drop_conn(scheme, host, port)
+                        raise ValueError(f"Response exceeds {lim // (1024 * 1024) or 1} MB limit.")
+                    chunks = []
+                    total = 0
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if lim > 0 and total > lim:
+                            self._drop_conn(scheme, host, port)
+                            raise ValueError(f"Response exceeds {lim // (1024 * 1024) or 1} MB limit.")
+                        chunks.append(chunk)
+                    if resp.will_close or (resp_hdrs.get("connection") or "").lower() == "close":
+                        self._drop_conn(scheme, host, port)
+                    return status, resp_hdrs, b"".join(chunks)
+                except ValueError:
+                    raise
+                except (http.client.HTTPException, OSError) as exc:
+                    self._drop_conn(scheme, host, port)
+                    last_exc = exc
+                    if attempt == 0:
+                        continue
+                    raise
+            else:
+                if last_exc is not None:
+                    raise last_exc
+        raise RuntimeError("Too many HTTP redirects.")
+
+    def close_all(self):
+        with self._all_lock:
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+        cmap = getattr(self._local, "conns", None)
+        if isinstance(cmap, dict):
+            cmap.clear()
+
+
+_HTTP_KEEPALIVE_POOL = _HttpKeepAlivePool()
+
+
+def http_pool_get(url: str, headers: dict = None, timeout: float = 10.0, max_bytes: int = 0) -> tuple:
+    """Issue a keep-alive HTTP/HTTPS GET request via the shared connection pool."""
+    return _HTTP_KEEPALIVE_POOL.get(url, headers=headers, timeout=timeout, max_bytes=max_bytes)
+
+
+def close_http_pool():
+    """Close idle pooled keep-alive sockets (called on app shutdown/tray trim)."""
+    _HTTP_KEEPALIVE_POOL.close_all()
 
 
 def _norm_title_simple(name: str) -> str:
@@ -32,11 +178,14 @@ def thumb_cache_path(
     target_h: int,
     is_missing: bool = False,
     cache_dir: Path = THUMB_CACHE_DIR,
+    dpr: float = 1.0,
+    baked: bool = False,
 ) -> Path:
-    """Return deterministic persistent disk thumbnail cache path keyed by source path, mtime_ns, dimensions, and missing flag."""
+    """Return deterministic persistent disk thumbnail cache path keyed by source path, mtime_ns, dimensions, DPR, baked style, and missing flag."""
     nk = norm_path_key(cover_path or "")
     path_tag = hashlib.sha1(nk.encode("utf-8", errors="ignore")).hexdigest()[:10]
-    sig = f"{nk}|{int(mtime_ns)}|{int(target_w)}x{int(target_h)}|{1 if is_missing else 0}"
+    dpr_q = int(round(max(1.0, min(4.0, float(dpr or 1.0))) * 100))
+    sig = f"{nk}|{int(mtime_ns)}|{int(target_w)}x{int(target_h)}|{1 if is_missing else 0}|d{dpr_q}|b{1 if baked else 0}"
     full_tag = hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:16]
     return Path(cache_dir) / f"th_{path_tag}_{full_tag}.png"
 
@@ -278,28 +427,16 @@ def download_image_bytes(url: str, timeout: int = 30, max_mb: int = MAX_IMAGE_DO
     cleaned = validate_image_url(url)
     limit_mb = max(1, int(max_mb))
     limit_bytes = limit_mb * 1024 * 1024
-    req = urllib.request.Request(
-        cleaned,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "image/*,*/*;q=0.8",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        cl_hdr = (resp.headers.get("Content-Length") or "").strip()
-        if cl_hdr.isdigit() and int(cl_hdr) > limit_bytes:
-            raise ValueError(f"Image is larger than {limit_mb} MB.")
-        chunks = []
-        total = 0
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit_bytes:
-                raise ValueError(f"Image is larger than {limit_mb} MB.")
-            chunks.append(chunk)
-    raw = b"".join(chunks)
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "image/*,*/*;q=0.8",
+    }
+    try:
+        status, _rh, raw = http_pool_get(cleaned, headers=hdrs, timeout=timeout, max_bytes=limit_bytes)
+    except ValueError:
+        raise ValueError(f"Image is larger than {limit_mb} MB.")
+    if status >= 400:
+        raise urllib.error.HTTPError(cleaned, status, f"HTTP {status}", None, None)
     ext = detect_image_extension(raw)
     if not ext:
         raise ValueError("The link did not return a valid image (PNG, JPG, WebP, GIF, BMP, or ICO).")
@@ -377,16 +514,19 @@ def search_online_steam_appid(
     q = urllib.parse.quote(clean)
     sep = "&" if "?" in search_base_url else "?"
     url = f"{search_base_url}{sep}term={q}&l=english&cc=US"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{APP_VERSION}",
-            "Accept": "application/json",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="ignore"))
+        status, _rh, raw = http_pool_get(
+            url,
+            headers={
+                "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{APP_VERSION}",
+                "Accept": "application/json",
+            },
+            timeout=timeout,
+            max_bytes=256 * 1024,
+        )
+        if status >= 400:
+            return None
+        payload = json.loads(raw.decode("utf-8", errors="ignore"))
     except Exception:
         return None
     items = payload.get("items") if isinstance(payload, dict) else None
@@ -423,16 +563,19 @@ def sgdb_api_get(endpoint: str, api_key: str, base_url: str = SGDB_API_BASE, tim
     if not key:
         raise ValueError("SteamGridDB API key is empty.")
     url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
-    req = urllib.request.Request(
+    status, _rh, raw = http_pool_get(
         url,
         headers={
             "Authorization": f"Bearer {key}",
             "User-Agent": f"{APP_NAME}/{APP_VERSION}",
             "Accept": "application/json",
         },
+        timeout=timeout,
+        max_bytes=2 * 1024 * 1024,
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    if status >= 400:
+        raise urllib.error.HTTPError(url, status, f"HTTP {status}", None, None)
+    payload = json.loads(raw.decode("utf-8", errors="ignore"))
     if not isinstance(payload, dict) or not payload.get("success", False):
         errs = payload.get("errors") if isinstance(payload, dict) else None
         raise RuntimeError(f"SteamGridDB API error: {errs or 'request failed'}")
@@ -588,15 +731,16 @@ def search_cover_candidates(
             q_enc = urllib.parse.quote(clean_q)
             sep = "&" if "?" in search_base_url else "?"
             s_url = f"{search_base_url}{sep}term={q_enc}&l=english&cc=US"
-            req = urllib.request.Request(
+            status_s, _rh_s, raw_s = http_pool_get(
                 s_url,
                 headers={
                     "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{APP_VERSION}",
                     "Accept": "application/json",
                 },
+                timeout=timeout,
+                max_bytes=256 * 1024,
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="ignore"))
+            payload = json.loads(raw_s.decode("utf-8", errors="ignore")) if status_s < 400 else {}
             for item in (payload.get("items") or [])[:6]:
                 aid = str(item.get("id") or "").strip()
                 iname = str(item.get("name") or "").strip()

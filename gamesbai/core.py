@@ -61,6 +61,7 @@ from .win32_api import (
     is_wrapper_helper_exe,
     norm_path_key,
     normalize_watch_exe,
+    parse_env_vars_text,
     resolve_windows_lnk_batch,
 )
 from .storage import (  # noqa: F401
@@ -71,6 +72,7 @@ from .storage import (  # noqa: F401
     export_library_backup_zip,
     get_game_save_backup_summary,
     get_storage_file_path,
+    get_telemetry_file_path,
     list_game_save_backups,
     load_data,
     normalize_data_schema,
@@ -79,6 +81,7 @@ from .storage import (  # noqa: F401
     save_data,
 )
 from .artwork import (  # noqa: F401
+    close_http_pool,
     compute_center_crop_rect,
     compute_movie_scaled_size,
     detect_image_extension,
@@ -87,6 +90,7 @@ from .artwork import (  # noqa: F401
     extract_best_ico_frame,
     extract_dominant_hex_from_rgb_samples,
     find_local_steam_cover,
+    http_pool_get,
     is_animated_image_file,
     prune_thumb_cache,
     search_cover_candidates,
@@ -113,6 +117,8 @@ from .updater import (  # noqa: F401
 )
 from .importers import (  # noqa: F401
     apply_steam_playtime_map,
+    compute_store_manifest_fingerprint,
+    get_store_watch_dirs,
     parse_epic_item_manifest,
     parse_epic_v2_installations_jsonl,
     parse_steam_localconfig_playtime,
@@ -127,7 +133,95 @@ from .importers import (  # noqa: F401
     scan_riot_games,
     scan_ubisoft_games,
     scan_xbox_games,
+    sync_installed_store_games,
 )
+
+from collections import deque as _deque
+import traceback as _traceback
+
+_LOG_LOCK = threading.Lock()
+_LOG_RING = _deque(maxlen=200)
+_LOG_HOOKS_INSTALLED = False
+
+
+def get_log_file_path(data_dir: Path = DATA_DIR) -> Path:
+    return Path(data_dir) / "launcher.log"
+
+
+def log_event(level: str, message: str, log_file: Path = None, max_bytes: int = 256 * 1024) -> str:
+    """Append a timestamped entry to the in-memory 200-line ring buffer and 256 KB rotating launcher.log."""
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lvl = str(level or "INFO").strip().upper()[:8]
+    clean_msg = " ".join(str(message or "").splitlines()).strip()
+    line = f"[{ts}] [{lvl}] {clean_msg}"
+    target = Path(log_file) if log_file is not None else get_log_file_path()
+    with _LOG_LOCK:
+        _LOG_RING.append(line)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_file() and target.stat().st_size >= max(1024, int(max_bytes)):
+                bak = target.with_suffix(".log.1")
+                try:
+                    os.replace(target, bak)
+                except OSError:
+                    pass
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+    return line
+
+
+def read_recent_log_lines(limit: int = 30, log_file: Path = None) -> list:
+    """Return the most recent `limit` lines from the diagnostics ring buffer or rotating log file."""
+    lim = max(1, int(limit))
+    if log_file is None:
+        with _LOG_LOCK:
+            if _LOG_RING:
+                return list(_LOG_RING)[-lim:]
+    target = Path(log_file) if log_file is not None else get_log_file_path()
+    if not target.is_file():
+        return []
+    try:
+        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+        return lines[-lim:]
+    except OSError:
+        return []
+
+
+def install_crash_log_hooks(log_file: Path = None):
+    """Wire sys.excepthook and threading.excepthook to record uncaught errors in the rotating crash log."""
+    global _LOG_HOOKS_INSTALLED
+    if _LOG_HOOKS_INSTALLED and log_file is None:
+        return
+    prev_sys_hook = sys.excepthook
+    prev_th_hook = getattr(threading, "excepthook", None)
+
+    def _sys_hook(exc_type, exc_val, exc_tb):
+        try:
+            tb_txt = "".join(_traceback.format_exception(exc_type, exc_val, exc_tb))
+            log_event("CRASH", f"Uncaught exception: {exc_type.__name__}: {exc_val} | {tb_txt[-600:]}", log_file=log_file)
+        except Exception:
+            pass
+        if callable(prev_sys_hook):
+            prev_sys_hook(exc_type, exc_val, exc_tb)
+
+    def _th_hook(args):
+        try:
+            tb_txt = "".join(_traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+            tname = getattr(args.thread, "name", "worker")
+            log_event("ERROR", f"Thread {tname}: {args.exc_type.__name__}: {args.exc_value} | {tb_txt[-400:]}", log_file=log_file)
+        except Exception:
+            pass
+        if callable(prev_th_hook):
+            prev_th_hook(args)
+
+    sys.excepthook = _sys_hook
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = _th_hook
+    if log_file is None:
+        _LOG_HOOKS_INSTALLED = True
+
 
 def ensure_data_dirs():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -686,6 +780,8 @@ def make_game_record(
         "exe_path": os.path.normpath(exe_path) if exe_path else "",
         "install_dir": os.path.normpath(install_dir) if install_dir else "",
         "launch_args": "",
+        "working_dir": "",
+        "env_vars": "",
         "launch_uri": "",
         "riot_product": "",
         "watch_exe": "",
@@ -714,6 +810,7 @@ def make_game_record(
         "playtime_sec": 0,
         "sessions": 0,
         "last_played": None,
+        "_search_key": ((name or "").strip() or "Untitled Game").lower(),
     }
 
 
@@ -1270,10 +1367,14 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
         if not watch_exe:
             watch_exe = VALORANT_WATCH_EXE
 
+    custom_cwd = os.path.expandvars((game.get("working_dir") or "").strip())
+    custom_env = parse_env_vars_text(game.get("env_vars", ""))
     return {
         "action": "local",
         "exe_path": exe_p,
         "args": args_s,
+        "working_dir": custom_cwd,
+        "env_vars": custom_env,
         "install_dir": game.get("install_dir", ""),
         "watch_exe": watch_exe,
         "close_wrapper_on_exit": bool(game.get("close_wrapper_on_exit", False)),
@@ -1281,6 +1382,16 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
         "cpu_priority": cpu_prio,
         "cpu_affinity": cpu_aff,
     }
+
+
+def select_tray_recent_games(games: list, limit: int = 5) -> list:
+    """Return up to `limit` non-hidden, non-missing recently played games sorted by last_played descending."""
+    played = [
+        g for g in (games or ())
+        if not g.get("hidden") and g.get("last_played") and not is_game_missing(g)
+    ]
+    played.sort(key=lambda g: (float(g.get("last_played") or 0), g.get("name", "").lower()), reverse=True)
+    return played[: max(1, int(limit))]
 
 
 def check_break_reminder(elapsed_sec: int, interval_hours: int, alerts_sent: int) -> tuple:
@@ -1373,8 +1484,13 @@ def filter_and_sort_games(
                     continue
             elif g_src != sf:
                 continue
-        if q and q not in g["name"].lower():
-            continue
+        if q:
+            sk = g.get("_search_key")
+            if sk is None:
+                sk = g["name"].lower()
+                g["_search_key"] = sk
+            if q not in sk:
+                continue
         result.append(g)
 
     if sort_idx == 0:
@@ -1436,6 +1552,8 @@ def _game_to_variant_dict(game: dict) -> dict:
         "install_dir": game.get("install_dir", ""),
         "steam_appid": game.get("steam_appid"),
         "launch_args": game.get("launch_args", ""),
+        "working_dir": game.get("working_dir", ""),
+        "env_vars": game.get("env_vars", ""),
         "watch_exe": game.get("watch_exe", ""),
         "cpu_priority": game.get("cpu_priority", "above_normal"),
         "cpu_affinity": game.get("cpu_affinity", ""),
@@ -1554,6 +1672,8 @@ def switch_game_variant(game: dict, variant_idx: int) -> bool:
     game["install_dir"] = chosen.get("install_dir", "")
     game["steam_appid"] = chosen.get("steam_appid")
     game["launch_args"] = chosen.get("launch_args", "")
+    game["working_dir"] = chosen.get("working_dir", "")
+    game["env_vars"] = chosen.get("env_vars", "")
     game["watch_exe"] = chosen.get("watch_exe", "")
     prio = chosen.get("cpu_priority", "above_normal")
     game["cpu_priority"] = prio if prio in CPU_PRIORITY_FLAGS else "above_normal"
@@ -1585,6 +1705,8 @@ def unmerge_game_variants(games: list, gid: str) -> list:
             custom_order=max_ord,
         )
         rec["launch_args"] = v.get("launch_args", "")
+        rec["working_dir"] = v.get("working_dir", "")
+        rec["env_vars"] = v.get("env_vars", "")
         rec["watch_exe"] = v.get("watch_exe", "")
         prio = v.get("cpu_priority", "above_normal")
         rec["cpu_priority"] = prio if prio in CPU_PRIORITY_FLAGS else "above_normal"

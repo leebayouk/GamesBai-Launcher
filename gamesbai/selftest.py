@@ -1,4 +1,4 @@
-"""Automated 143-group self-test suite for GamesBai Launcher."""
+"""Automated 150-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -44,8 +44,10 @@ from .constants import (
 )
 from .win32_api import (
     DiscordRPCClient,
+    Win32JobTracker,
     XboxControllerPoller,
     _MASK_TO_ALPHA_LUT,
+    _detect_windows_gpus_registry,
     _exact_process_match,
     apply_windows_backdrop,
     build_clean_game_env,
@@ -53,6 +55,8 @@ from .win32_api import (
     build_startup_command,
     choose_target_power_plan,
     clean_win32_dll_search_dir,
+    close_win32_handle,
+    create_win32_stop_event,
     decode_discord_ipc_frame,
     discord_ipc_pipe_path,
     encode_discord_ipc_frame,
@@ -67,14 +71,20 @@ from .win32_api import (
     normalize_watch_exe,
     open_path_in_os,
     parse_cpu_affinity_mask,
+    parse_env_vars_text,
     parse_gpu_pref_tokens,
     parse_powercfg_active_guid,
     parse_powercfg_list,
+    parse_windows_lnk_binary,
     purge_windows_standby_ram,
+    reset_win32_event,
     serialize_gpu_pref_tokens,
     set_display_keep_awake,
     set_launcher_gaming_eco_mode,
+    signal_win32_event,
     validate_discord_client_id,
+    wait_for_handles_or_event,
+    wait_for_pid_exit_or_event,
 )
 from .core import (
     AsyncDataSaver,
@@ -95,12 +105,14 @@ from .core import (
     check_github_latest_release,
     clamp_window_geometry,
     clean_maintenance_targets,
+    close_http_pool,
     compute_adaptive_frame_interval,
     compute_center_crop_rect,
     compute_directory_size_bytes,
     compute_movie_scaled_size,
     compute_file_sha256,
     compute_play_stats,
+    compute_store_manifest_fingerprint,
     compute_tile_dimensions,
     compute_window_popup_frame,
     compute_virtual_grid_layout,
@@ -129,10 +141,15 @@ from .core import (
     fmt_bytes,
     format_release_notes_html,
     get_game_save_backup_summary,
+    get_log_file_path,
     get_maintenance_targets,
     get_motion_profile,
     get_steam_watch_candidates,
+    get_store_watch_dirs,
     get_storage_file_path,
+    get_telemetry_file_path,
+    http_pool_get,
+    install_crash_log_hooks,
     is_animated_image_file,
     is_duplicate_game,
     is_game_missing,
@@ -141,6 +158,7 @@ from .core import (
     launch_silent_update_installer,
     list_game_save_backups,
     load_data,
+    log_event,
     make_game_record,
     merge_game_records,
     normalize_data_schema,
@@ -158,6 +176,7 @@ from .core import (
     parse_storefront_list,
     prepare_action_argv,
     prune_thumb_cache,
+    read_recent_log_lines,
     read_steam_local_playtimes,
     record_play_session,
     reorder_games_custom,
@@ -177,12 +196,14 @@ from .core import (
     scan_maintenance_targets,
     search_cover_candidates,
     search_online_steam_appid,
+    select_tray_recent_games,
     set_game_playtime,
     sgdb_fetch_and_save_game_art,
     should_supersede_toast,
     spring_step,
     steam_portrait_cover_url,
     switch_game_variant,
+    sync_installed_store_games,
     synthesize_wav_bytes,
     thumb_cache_path,
     unmerge_game_variants,
@@ -195,7 +216,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.5.3 GamesBai Launcher test suite (143 groups)...")
+    print("Running v7.6.0 GamesBai Launcher test suite (150 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1561,7 +1582,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.5.3"
+        assert APP_VERSION == "7.6.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2720,11 +2741,206 @@ def run_self_tests() -> int:
         assert 'self.data["settings"]["view_mode"] = v' in _mw_txt
         assert _st_txt.count("if not self._quitting and gid in self.running_sessions:") >= 4
 
+        # 144. Per-game Working Directory, Environment Variable Overrides & Tray Recent Games
+        parsed_env = parse_env_vars_text("DXVK_HUD=fps; SDL_VIDEODRIVER='windows'\n# comment\nBAD KEY=1\nMANGOHUD=1")
+        assert parsed_env == {"DXVK_HUD": "fps", "SDL_VIDEODRIVER": "windows", "MANGOHUD": "1"}
+        clean_e = build_clean_game_env(
+            base_env={"PATH": r"C:\Windows\System32", "foo": "old", "_MEIPASS": r"C:\tmp\_MEI123"},
+            extra_env={"FOO": "new", "DXVK_HUD": "fps"},
+            path_sep=";",
+        )
+        assert "_MEIPASS" not in clean_e and clean_e.get("FOO") == "new" and "foo" not in clean_e
+        assert clean_e.get("DXVK_HUD") == "fps"
+        cwd_dir = tmp_dir / "custom_cwd"
+        cwd_dir.mkdir(exist_ok=True)
+        env_exe = tmp_dir / "v760_live_a.exe"
+        env_exe2 = tmp_dir / "v760_live_b.exe"
+        env_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        env_exe2.write_bytes(b"MZ" + b"\x00" * 512)
+        g_env_test = make_game_record("EnvGame", str(env_exe), "local", install_dir=str(tmp_dir))
+        g_env_test["working_dir"] = str(cwd_dir)
+        g_env_test["env_vars"] = "DXVK_HUD=fps; PROTON_LOG=1"
+        plan_env = build_launch_plan(g_env_test, set())
+        assert plan_env["action"] == "local" and plan_env["working_dir"] == str(cwd_dir)
+        assert plan_env["env_vars"] == {"DXVK_HUD": "fps", "PROTON_LOG": "1"}
+        rec_a = make_game_record("OlderGame", str(env_exe), "local")
+        rec_a["last_played"] = 1000
+        rec_b = make_game_record("NewerGame", str(env_exe2), "local")
+        rec_b["last_played"] = 2000
+        rec_c = make_game_record("HiddenPlayed", str(env_exe), "local")
+        rec_c["last_played"] = 9999
+        rec_c["hidden"] = True
+        rec_d = make_game_record("MissingPlayed", str(tmp_dir / "nope.exe"), "local")
+        rec_d["last_played"] = 8888
+        tray_recent = select_tray_recent_games([rec_a, rec_b, rec_c, rec_d], limit=5)
+        assert [x["name"] for x in tray_recent] == ["NewerGame", "OlderGame"]
+
+        # 145. Split Hot Telemetry Storage (telemetry.json), Selective AsyncDataSaver & Pre-Indexed _search_key
+        split_lib = tmp_dir / "split_store" / "library.json"
+        split_telem = get_telemetry_file_path(fallback_file=split_lib)
+        assert split_telem.name == "telemetry.json" and split_telem.parent == split_lib.parent
+        sd = default_data()
+        sg1 = make_game_record("Stellar Blade", str(env_exe), "local")
+        assert sg1["_search_key"] == "stellar blade"
+        add_game_if_unique(sd, sg1)
+        record_play_session(sd, sg1["id"], elapsed_sec=420, count_session=True, log_session=True)
+        assert save_data(sd, fallback_file=split_lib, save_telemetry=True) is True
+        assert split_lib.is_file() and split_telem.is_file()
+        raw_lib_disk = json.loads(split_lib.read_text(encoding="utf-8"))
+        assert "play_history" not in raw_lib_disk and "session_log" not in raw_lib_disk
+        assert "_search_key" not in raw_lib_disk["games"][0]
+        raw_telem_disk = json.loads(split_telem.read_text(encoding="utf-8"))
+        assert len(raw_telem_disk["session_log"]) == 1 and raw_telem_disk["session_log"][0]["elapsed_sec"] == 420
+        reloaded_sd = load_data(fallback_file=split_lib)
+        assert len(reloaded_sd["session_log"]) == 1 and reloaded_sd["games"][0]["_search_key"] == "stellar blade"
+        telem_mt_before = split_telem.stat().st_mtime_ns
+        saver_split = AsyncDataSaver(delay_sec=0.02)
+        reloaded_sd["settings"]["tile_scale"] = 95
+        saver_split.schedule(reloaded_sd, fallback_file=split_lib, dirty_telemetry=False)
+        assert saver_split.flush() is True
+        assert split_telem.stat().st_mtime_ns == telem_mt_before
+        assert json.loads(split_lib.read_text(encoding="utf-8"))["settings"]["tile_scale"] == 95
+        assert len(filter_and_sort_games(reloaded_sd["games"], "all", "blade", 0)) == 1
+        assert len(filter_and_sort_games(reloaded_sd["games"], "all", "nomatch", 0)) == 0
+
+        # 146. Native Pure-Python Binary MS-SHLLINK (.lnk) Parser & Registry GPU Detector
+        def _build_synthetic_lnk(target_path: str, cwd_str: str, args_str: str, icon_str: str) -> bytes:
+            clsid = b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46"
+            flags = 0x0002 | 0x0010 | 0x0020 | 0x0040 | 0x0080
+            hdr = struct.pack("<I", 0x4C) + clsid + struct.pack("<I", flags) + (b"\x00" * (0x4C - 24))
+            vol_id = struct.pack("<IIII", 0x10, 3, 0, 0)
+            base_bytes = target_path.encode("latin-1") + b"\x00"
+            suffix_bytes = b"\x00"
+            li_hdr_sz = 0x1C
+            vol_off = li_hdr_sz
+            base_off = vol_off + len(vol_id)
+            net_off = 0
+            suffix_off = base_off + len(base_bytes)
+            li_body = vol_id + base_bytes + suffix_bytes
+            li_sz = li_hdr_sz + len(li_body)
+            link_info = struct.pack("<IIIIIII", li_sz, li_hdr_sz, 0x01, vol_off, base_off, net_off, suffix_off) + li_body
+            def _u16(s: str) -> bytes:
+                return struct.pack("<H", len(s)) + s.encode("utf-16-le")
+            return hdr + link_info + _u16(cwd_str) + _u16(args_str) + _u16(icon_str) + struct.pack("<I", 0)
+
+        syn_lnk = _build_synthetic_lnk(r"C:\Games\HollowKnight\hollow_knight.exe", r"C:\Games\HollowKnight", "-fullscreen", r"C:\Games\HollowKnight\icon.ico")
+        parsed_lnk = parse_windows_lnk_binary(syn_lnk)
+        assert parsed_lnk["target"] == r"C:\Games\HollowKnight\hollow_knight.exe"
+        assert parsed_lnk["cwd"] == r"C:\Games\HollowKnight"
+        assert parsed_lnk["args"] == "-fullscreen"
+        assert parsed_lnk["icon"] == r"C:\Games\HollowKnight\icon.ico"
+        assert parse_windows_lnk_binary(b"not a lnk")["target"] == ""
+        assert isinstance(_detect_windows_gpus_registry(), list)
+
+        # 147. Persistent HTTP Keep-Alive Pool (Real Local Keep-Alive Server Reuse & Redirects)
+        import http.server as _http_srv
+        import socketserver as _sock_srv
+        _ka_conns = []
+        _ka_reqs = [0]
+
+        class _KeepAliveHandler(_http_srv.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, fmt, *a):
+                pass
+            def do_GET(self):
+                _ka_reqs[0] += 1
+                cid = id(self.connection)
+                if cid not in _ka_conns:
+                    _ka_conns.append(cid)
+                if self.path == "/redir":
+                    self.send_response(302)
+                    self.send_header("Location", "/ok")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _ReuseTCP(_sock_srv.TCPServer):
+            allow_reuse_address = True
+
+        with _ReuseTCP(("127.0.0.1", 0), _KeepAliveHandler) as ka_srv:
+            ka_port = ka_srv.server_address[1]
+            ka_thr = threading.Thread(target=ka_srv.serve_forever, daemon=True)
+            ka_thr.start()
+            try:
+                close_http_pool()
+                st1, _h1, b1 = http_pool_get(f"http://127.0.0.1:{ka_port}/ok", timeout=4)
+                st2, _h2, b2 = http_pool_get(f"http://127.0.0.1:{ka_port}/redir", timeout=4)
+                assert st1 == 200 and b1 == b'{"ok":true}'
+                assert st2 == 200 and b2 == b'{"ok":true}'
+                assert _ka_reqs[0] == 3 and len(_ka_conns) == 1, f"Expected 1 reused keep-alive TCP socket, got {len(_ka_conns)}"
+                close_http_pool()
+            finally:
+                ka_srv.shutdown()
+
+        # 148. Rotating 256 KB Diagnostics & Crash Ring-Buffer Log
+        test_log = tmp_dir / "logs" / "launcher.log"
+        assert get_log_file_path(tmp_dir / "logs") == test_log
+        log_event("INFO", "Engine boot OK", log_file=test_log, max_bytes=1024)
+        log_event("WARN", "Line1\nLine2", log_file=test_log, max_bytes=1024)
+        rec_lines = read_recent_log_lines(limit=10, log_file=test_log)
+        assert len(rec_lines) == 2 and "[INFO] Engine boot OK" in rec_lines[0] and "Line1 Line2" in rec_lines[1]
+        for _li in range(30):
+            log_event("INFO", "X" * 80, log_file=test_log, max_bytes=1024)
+        assert test_log.with_suffix(".log.1").is_file(), "Expected rotating .log.1 backup once threshold exceeded"
+        assert len(read_recent_log_lines(limit=5, log_file=test_log)) <= 5
+        assert callable(install_crash_log_hooks)
+
+        # 149. Store Manifest Fingerprinting, Live Sync (New + Uninstalled), & Watch Dirs
+        sync_steam = tmp_dir / "SyncSteam"
+        (sync_steam / "steamapps" / "common" / "SyncedGame").mkdir(parents=True)
+        sync_exe = sync_steam / "steamapps" / "common" / "SyncedGame" / "SyncedGame.exe"
+        sync_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        acf_sync = sync_steam / "steamapps" / "appmanifest_99001.acf"
+        acf_sync.write_text('"AppState" { "appid" "99001" "name" "Synced Game" "installdir" "SyncedGame" }', encoding="utf-8")
+        sync_epic_dir = tmp_dir / "SyncEpic"
+        sync_epic_dir.mkdir(exist_ok=True)
+        fp1 = compute_store_manifest_fingerprint(steam_dir=sync_steam, epic_manifests_dir=sync_epic_dir)
+        assert len(fp1) == 40
+        wdirs = get_store_watch_dirs(steam_dir=sync_steam, epic_manifests_dir=sync_epic_dir)
+        assert len(wdirs) == 2
+        stale_st = make_game_record("Uninstalled Steam", "", "steam", steam_appid="88002")
+        sync_res = sync_installed_store_games(
+            [stale_st], steam_dir=sync_steam, epic_manifests_dir=sync_epic_dir
+        )
+        assert len(sync_res["new_records"]) == 1 and sync_res["new_records"][0]["steam_appid"] == "99001"
+        assert stale_st["id"] in sync_res["uninstalled_ids"]
+        assert sync_res["fingerprint"] == fp1
+
+        # 150. Event-Driven Win32 Primitives, DPI/Baked Thumbnail Cache Keys, Widget Recycling & UI Wiring Verification
+        assert create_win32_stop_event() is None if sys.platform != "win32" else True
+        assert signal_win32_event(None) is False and reset_win32_event(None) is False
+        close_win32_handle(None)
+        assert wait_for_handles_or_event([]) == -2
+        assert wait_for_pid_exit_or_event(0) == "fallback"
+        jt_test = Win32JobTracker()
+        if sys.platform != "win32":
+            assert jt_test.active is False and jt_test.poll_event(1) is None and jt_test.terminate_tree() is False
+        jt_test.close()
+        tp_1x = thumb_cache_path(str(env_exe), 123, 184, 268, False, tmp_dir, dpr=1.0, baked=False)
+        tp_2x_baked = thumb_cache_path(str(env_exe), 123, 184, 268, False, tmp_dir, dpr=1.5, baked=True)
+        assert tp_1x != tp_2x_baked
+        _dlg_txt = (_pkg_dir / "dialogs.py").read_text(encoding="utf-8")
+        assert "def rebind_game(" in _ui_txt and "self._tile_pool" in _ui_txt and "self._row_pool" in _ui_txt
+        assert "QPixmap.fromImageReader(reader)" in _ui_txt and "_bake_tile_cover_qimage" in _ui_txt
+        assert "request_async_tile_icon" in _ui_txt and "set_anim_budget_allowed" in _ui_txt
+        assert "_get_cached_movie_dimensions" in _ui_txt and "self._cwd_edit" in _ui_txt and "self._env_edit" in _ui_txt
+        assert "def _get_game_by_id(" in _mw_txt and "def _rebind_list_row(" in _mw_txt
+        assert "def _populate_tray_recent_games(" in _mw_txt and "def _setup_store_watcher(" in _mw_txt
+        assert "install_crash_log_hooks()" in _mw_txt and "close_http_pool()" in _mw_txt
+        assert "class _SharedSessionMonitor:" in _st_txt and "Win32JobTracker" in _st_txt
+        assert "read_recent_log_lines(limit=30)" in _dlg_txt and "sw_auto_sync_stores" in _dlg_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 143 v7.5.3 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 150 v7.6.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

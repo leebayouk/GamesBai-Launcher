@@ -1,4 +1,6 @@
 """Native zero-login storefront importers (Epic, GOG, Riot, Xbox, Ubisoft, EA, Battle.net) and Steam playtime sync."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import re
@@ -744,21 +746,229 @@ def scan_all_storefront_games(
             ):
                 combined.append(rec)
 
+    tasks = []
     if "epic" in wanted:
-        _extend_unique(scan_epic_games(manifests_dir=epic_manifests_dir, v2_jsonl_path=epic_v2_jsonl))
+        tasks.append(("epic", lambda: scan_epic_games(manifests_dir=epic_manifests_dir, v2_jsonl_path=epic_v2_jsonl)))
     if "gog" in wanted:
-        _extend_unique(scan_gog_games(reg_entries=gog_reg_entries))
+        tasks.append(("gog", lambda: scan_gog_games(reg_entries=gog_reg_entries)))
     if "riot" in wanted:
-        _extend_unique(scan_riot_games(programdata_dir=riot_programdata_dir, riot_client_override=riot_client_override))
+        tasks.append(("riot", lambda: scan_riot_games(programdata_dir=riot_programdata_dir, riot_client_override=riot_client_override)))
     if "xbox" in wanted:
-        _extend_unique(scan_xbox_games(xbox_roots=xbox_roots, appx_family_map=xbox_appx_map))
+        tasks.append(("xbox", lambda: scan_xbox_games(xbox_roots=xbox_roots, appx_family_map=xbox_appx_map)))
     if "ubisoft" in wanted:
-        _extend_unique(scan_ubisoft_games(reg_entries=ubisoft_reg_entries))
+        tasks.append(("ubisoft", lambda: scan_ubisoft_games(reg_entries=ubisoft_reg_entries)))
     if "ea" in wanted:
-        _extend_unique(scan_ea_games(reg_entries=ea_reg_entries))
+        tasks.append(("ea", lambda: scan_ea_games(reg_entries=ea_reg_entries)))
     if "battlenet" in wanted:
-        _extend_unique(scan_battlenet_games(uninstall_entries=battlenet_entries))
+        tasks.append(("battlenet", lambda: scan_battlenet_games(uninstall_entries=battlenet_entries)))
+
+    if len(tasks) <= 1:
+        for _name, fn in tasks:
+            try:
+                _extend_unique(fn())
+            except Exception:
+                continue
+    else:
+        results = {}
+        with ThreadPoolExecutor(max_workers=min(4, len(tasks)), thread_name_prefix="gb_store") as pool:
+            futs = {name: pool.submit(fn) for name, fn in tasks}
+            for name, _fn in tasks:
+                try:
+                    results[name] = futs[name].result()
+                except Exception:
+                    results[name] = []
+        for name, _fn in tasks:
+            _extend_unique(results.get(name) or ())
     return combined
+
+
+def compute_store_manifest_fingerprint(
+    steam_dir: Path = None,
+    epic_manifests_dir: Path = None,
+    epic_v2_jsonl: Path = None,
+) -> str:
+    """Fast low-overhead mtime+filename fingerprint across Steam ACFs and Epic manifests for startup sync."""
+    core_m = _core()
+    entries = []
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if sdir is not None and Path(sdir).exists():
+        for lib in core_m.parse_steam_libraries(Path(sdir)):
+            sapps = Path(lib) / "steamapps"
+            if not sapps.is_dir():
+                continue
+            try:
+                with os.scandir(sapps) as it:
+                    for ent in it:
+                        nl = ent.name.lower()
+                        if nl.startswith("appmanifest_") and nl.endswith(".acf"):
+                            try:
+                                st = ent.stat()
+                                entries.append(f"s:{nl}:{int(st.st_mtime_ns)}:{int(st.st_size)}")
+                            except OSError:
+                                continue
+            except OSError:
+                continue
+
+    if epic_manifests_dir is not None or epic_v2_jsonl is not None:
+        mdirs = [Path(epic_manifests_dir)] if (epic_manifests_dir and Path(epic_manifests_dir).is_dir()) else []
+        v2ps = [Path(epic_v2_jsonl)] if (epic_v2_jsonl and Path(epic_v2_jsonl).is_file()) else []
+    else:
+        mdirs, v2ps = _discover_epic_manifest_paths()
+
+    for mdir in mdirs:
+        if mdir is not None and Path(mdir).is_dir():
+            try:
+                with os.scandir(mdir) as it:
+                    for ent in it:
+                        nl = ent.name.lower()
+                        if nl.endswith(".item"):
+                            try:
+                                st = ent.stat()
+                                entries.append(f"e:{nl}:{int(st.st_mtime_ns)}:{int(st.st_size)}")
+                            except OSError:
+                                continue
+            except OSError:
+                pass
+    for v2p in v2ps:
+        if v2p is not None and Path(v2p).is_file():
+            try:
+                st = Path(v2p).stat()
+                entries.append(f"ev2:{v2p.name.lower()}:{int(st.st_mtime_ns)}:{int(st.st_size)}")
+            except OSError:
+                pass
+
+    entries.sort()
+    return hashlib.sha1("\n".join(entries).encode("utf-8")).hexdigest()
+
+
+def get_store_watch_dirs(steam_dir: Path = None, epic_manifests_dir: Path = None) -> list:
+    """Return existing Steam steamapps and Epic Manifests directories suitable for QFileSystemWatcher."""
+    core_m = _core()
+    dirs = []
+    seen = set()
+
+    def _add(p: Path):
+        if p and p.is_dir():
+            k = norm_path_key(str(p))
+            if k and k not in seen:
+                seen.add(k)
+                dirs.append(str(p))
+
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if sdir is not None and Path(sdir).exists():
+        for lib in core_m.parse_steam_libraries(Path(sdir)):
+            _add(Path(lib) / "steamapps")
+    if epic_manifests_dir is not None:
+        _add(Path(epic_manifests_dir))
+    else:
+        item_dirs, jsonl_files = _discover_epic_manifest_paths()
+        for d in item_dirs:
+            _add(d)
+        for jf in jsonl_files:
+            _add(jf.parent)
+    return dirs
+
+
+def sync_installed_store_games(
+    existing_games: list,
+    dismissed_keys: set = None,
+    steam_dir: Path = None,
+    epic_manifests_dir: Path = None,
+    epic_v2_jsonl: Path = None,
+) -> dict:
+    """Scan Steam + Epic manifests and return newly installed game records and uninstalled tracked game IDs."""
+    core_m = _core()
+    dismissed = set(dismissed_keys or ())
+    discovered = []
+    installed_steam_ids = set()
+    installed_epic_uris = set()
+
+    sdir = steam_dir if steam_dir is not None else get_steam_path()
+    if sdir is not None and Path(sdir).exists():
+        playtimes = read_steam_local_playtimes(Path(sdir))
+        for lib in core_m.parse_steam_libraries(Path(sdir)):
+            sapps = Path(lib) / "steamapps"
+            if not sapps.is_dir():
+                continue
+            for acf in sapps.glob("appmanifest_*.acf"):
+                try:
+                    parsed = core_m.parse_steam_acf(acf.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    continue
+                if not parsed:
+                    continue
+                appid, name, installdir = parsed
+                installed_steam_ids.add(str(appid))
+                install_path = (sapps / "common" / installdir) if installdir else None
+                known_exe, _ = core_m.resolve_known_steam_exe(appid, str(install_path) if install_path else "")
+                exe_path = known_exe or (core_m.find_main_exe(install_path) if (install_path and install_path.exists()) else "")
+                rec = core_m.make_game_record(
+                    name=name,
+                    exe_path=exe_path,
+                    source="steam",
+                    steam_appid=appid,
+                    install_dir=str(install_path) if install_path else "",
+                    cover_path=core_m.find_local_steam_cover(appid, steam_dir=Path(sdir)),
+                )
+                core_m.enrich_new_game_record(rec, steam_dir=Path(sdir))
+                discovered.append(rec)
+        apply_steam_playtime_map(discovered, playtimes)
+
+    epic_recs = scan_epic_games(manifests_dir=epic_manifests_dir, v2_jsonl_path=epic_v2_jsonl)
+    for rec in epic_recs:
+        uri = (rec.get("launch_uri") or "").strip().lower()
+        if uri:
+            installed_epic_uris.add(uri)
+        discovered.append(rec)
+
+    new_records = []
+    probe_list = list(existing_games or ())
+    for rec in discovered:
+        dkey = core_m.make_desktop_game_key(rec)
+        if dkey and dkey in dismissed:
+            continue
+        if not core_m.is_duplicate_game(
+            probe_list,
+            rec.get("exe_path", ""),
+            rec.get("steam_appid"),
+            launch_args=rec.get("launch_args", ""),
+            launch_uri=rec.get("launch_uri", ""),
+            riot_product=rec.get("riot_product", ""),
+        ):
+            probe_list.append(rec)
+            new_records.append(rec)
+
+    uninstalled_ids = []
+    steam_scanned = bool(sdir is not None and Path(sdir).exists())
+    epic_scanned = bool(
+        (epic_manifests_dir is not None and Path(epic_manifests_dir).is_dir())
+        or (epic_v2_jsonl is not None and Path(epic_v2_jsonl).is_file())
+        or bool(installed_epic_uris)
+    )
+    for g in (existing_games or ()):
+        if g.get("hidden"):
+            continue
+        src = (g.get("source") or "").lower()
+        if src == "steam" and steam_scanned and g.get("steam_appid"):
+            if str(g["steam_appid"]) not in installed_steam_ids:
+                uninstalled_ids.append(g["id"])
+        elif src == "epic" and epic_scanned:
+            uri = (g.get("launch_uri") or "").strip().lower()
+            if uri and uri not in installed_epic_uris:
+                uninstalled_ids.append(g["id"])
+            elif not uri and core_m.is_game_missing(g):
+                uninstalled_ids.append(g["id"])
+
+    fp = compute_store_manifest_fingerprint(
+        steam_dir=steam_dir,
+        epic_manifests_dir=epic_manifests_dir,
+        epic_v2_jsonl=epic_v2_jsonl,
+    )
+    return {
+        "new_records": new_records,
+        "uninstalled_ids": uninstalled_ids,
+        "fingerprint": fp,
+    }
 
 
 def parse_steam_localconfig_playtime(vdf_text: str) -> dict:

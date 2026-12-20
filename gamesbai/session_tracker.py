@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 from .constants import (
@@ -10,21 +11,104 @@ from .constants import (
     CPU_PRIORITY_FLAGS,
 )
 from .win32_api import (
+    Win32JobTracker,
     _unquote_win_token,
     _win32_find_pids_by_name,
     _win32_is_pid_running,
+    _win32_query_process_path,
     _win32_snapshot_processes,
     apply_process_cpu_tuning,
     build_clean_game_env,
     clean_win32_dll_search_dir,
+    close_win32_handle,
+    create_win32_stop_event,
     find_running_process_from_names,
     is_process_running_by_name,
+    is_wrapper_helper_exe,
     launch_elevated_and_wait,
+    open_win32_process_sync_handle,
+    reset_win32_event,
+    signal_win32_event,
     terminate_wrapper_pid_gracefully,
+    wait_for_handles_or_event,
+    wait_for_pid_exit_or_event,
 )
 from .core import find_spawned_child_game
 
 _DEFAULT_IS_PROC_RUNNING = is_process_running_by_name
+
+
+class _SharedSessionMonitor:
+    """Single shared Win32 WaitForMultipleObjects thread watching all active game process handles (0 polling CPU)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = {}  # gid -> {"handle": int, "on_exit": callable}
+        self._wake_evt = create_win32_stop_event()
+        self._running = False
+        self._thread = None
+
+    def register(self, gid: str, pid: int, on_exit) -> bool:
+        if sys.platform != "win32" or not self._wake_evt or not pid or int(pid) <= 0:
+            return False
+        hproc = open_win32_process_sync_handle(int(pid))
+        if not hproc:
+            return False
+        with self._lock:
+            old = self._entries.pop(gid, None)
+            if old is not None:
+                close_win32_handle(old["handle"])
+            self._entries[gid] = {"handle": hproc, "on_exit": on_exit}
+            if not self._running:
+                self._running = True
+                self._thread = threading.Thread(target=self._loop, name="GamesBai_SessionHub", daemon=True)
+                self._thread.start()
+        signal_win32_event(self._wake_evt)
+        return True
+
+    def unregister(self, gid: str):
+        with self._lock:
+            removed = self._entries.pop(gid, None)
+        if removed is not None:
+            close_win32_handle(removed["handle"])
+            signal_win32_event(self._wake_evt)
+
+    def shutdown(self):
+        with self._lock:
+            self._running = False
+            items = list(self._entries.values())
+            self._entries.clear()
+        for it in items:
+            close_win32_handle(it["handle"])
+        if self._wake_evt:
+            signal_win32_event(self._wake_evt)
+            close_win32_handle(self._wake_evt)
+            self._wake_evt = None
+
+    def _loop(self):
+        while True:
+            with self._lock:
+                if not self._running or not self._wake_evt:
+                    return
+                reset_win32_event(self._wake_evt)
+                items = list(self._entries.items())[:63]
+                handles = [self._wake_evt] + [it["handle"] for _, it in items]
+            idx = wait_for_handles_or_event(handles, timeout_ms=0xFFFFFFFF)
+            if idx <= 0:
+                continue
+            hit_gid, hit_item = items[idx - 1]
+            cb = None
+            with self._lock:
+                cur = self._entries.get(hit_gid)
+                if cur is hit_item:
+                    self._entries.pop(hit_gid, None)
+                    close_win32_handle(cur["handle"])
+                    cb = cur["on_exit"]
+            if callable(cb):
+                try:
+                    cb()
+                except Exception:
+                    pass
 
 
 class SessionTrackerMixin:
@@ -33,6 +117,40 @@ class SessionTrackerMixin:
     def _is_session_rescued(self, gid: str) -> bool:
         sess = self.running_sessions.get(gid)
         return bool(sess and sess.get("rescued"))
+
+    def _get_session_monitor(self):
+        mon = getattr(self, "_session_monitor", None)
+        if mon is None:
+            mon = _SharedSessionMonitor()
+            self._session_monitor = mon
+        return mon
+
+    def _signal_session_stop(self, gid: str):
+        """Immediately wake any WaitForMultipleObjects / IOCP watcher for `gid` (<1ms latency)."""
+        sess = self.running_sessions.get(gid)
+        if sess is not None:
+            ev = sess.get("stop_event")
+            if ev:
+                signal_win32_event(ev)
+            jt = sess.get("job_tracker")
+            if jt is not None:
+                jt.wake()
+        mon = getattr(self, "_session_monitor", None)
+        if mon is not None:
+            mon.unregister(gid)
+
+    def _cleanup_session_handles(self, gid: str):
+        sess = self.running_sessions.get(gid)
+        if sess is not None:
+            ev = sess.pop("stop_event", None)
+            if ev:
+                close_win32_handle(ev)
+            jt = sess.pop("job_tracker", None)
+            if jt is not None:
+                jt.close()
+        mon = getattr(self, "_session_monitor", None)
+        if mon is not None:
+            mon.unregister(gid)
 
     def _is_session_stopped(self, gid: str) -> bool:
         if self._quitting or gid not in self.running_sessions:
@@ -117,6 +235,20 @@ class SessionTrackerMixin:
             for p_id in pids:
                 apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
         t0 = time.time()
+        stop_ev = sess.get("stop_event") if sess is not None else None
+        if (
+            sys.platform == "win32"
+            and pids
+            and is_process_running_by_name is _DEFAULT_IS_PROC_RUNNING
+        ):
+            wait_rc = wait_for_pid_exit_or_event(
+                pids[0],
+                stop_event=stop_ev,
+                stop_check=lambda: self._is_session_stopped(gid),
+                poll_fallback_sec=exit_poll_interval,
+            )
+            if wait_rc == "stopped":
+                return True, max(0, int(time.time() - t0))
         while is_process_running_by_name(watch_exe):
             if self._is_session_stopped(gid):
                 break
@@ -157,8 +289,33 @@ class SessionTrackerMixin:
                 return True
             return False
 
+        job_tracker = Win32JobTracker() if sys.platform == "win32" else None
+        if job_tracker is not None and job_tracker.active:
+            assigned = job_tracker.assign_process(
+                pid=wrapper_pid,
+                process_handle=(getattr(wrapper_proc, "_handle", None) if wrapper_proc is not None else None),
+            )
+            if assigned:
+                sess_j = self.running_sessions.get(gid)
+                if sess_j is not None:
+                    sess_j["job_tracker"] = job_tracker
+            else:
+                job_tracker.close()
+                job_tracker = None
+
         def _wait_child_exit(cpid: int, cname: str) -> int:
             t0 = time.time()
+            sess_c = self.running_sessions.get(gid)
+            stop_ev = sess_c.get("stop_event") if sess_c is not None else None
+            if sys.platform == "win32" and cpid > 0:
+                wrc = wait_for_pid_exit_or_event(
+                    cpid,
+                    stop_event=stop_ev,
+                    stop_check=lambda: self._is_session_stopped(gid),
+                    poll_fallback_sec=0.35,
+                )
+                if wrc == "stopped":
+                    return max(0, int(time.time() - t0))
             while _win32_is_pid_running(cpid) or is_process_running_by_name(cname):
                 if self._is_session_stopped(gid):
                     break
@@ -192,9 +349,30 @@ class SessionTrackerMixin:
                         return True, _wait_child_exit(cpid, cname)
                 return False, 0
 
+            if job_tracker is not None and job_tracker.active:
+                jevt = job_tracker.poll_event(timeout_ms=320)
+                if jevt is not None:
+                    j_msg, j_pid = jevt
+                    if j_msg == Win32JobTracker.JOB_OBJECT_MSG_NEW_PROCESS and j_pid > 0 and j_pid != wrapper_pid:
+                        j_path = _win32_query_process_path(j_pid)
+                        j_name = os.path.basename(j_path) if j_path else ""
+                        if j_name and not is_wrapper_helper_exe(j_name):
+                            sess = self.running_sessions.get(gid)
+                            if sess is not None:
+                                sess["pid"] = j_pid
+                                sess["watch_exe"] = j_name
+                            if cpu_priority != "normal" or cpu_affinity:
+                                apply_process_cpu_tuning(pid=j_pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
+                            elapsed_child = _wait_child_exit(j_pid, j_name)
+                            if close_wrapper_on_exit and not self._is_session_stopped(gid):
+                                terminate_wrapper_pid_gracefully(wrapper_pid, wrapper_name)
+                            return True, elapsed_child
+                    elif j_msg == Win32JobTracker.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO:
+                        return False, 0
+
             now_m = time.monotonic()
-            # Scan for spawned child games at 1 Hz (fast response to wrappers, zero wasted overhead)
-            if (now_m - last_scan_ts) >= 1.0:
+            scan_cadence = 1.5 if (job_tracker is not None and job_tracker.active) else 1.0
+            if (now_m - last_scan_ts) >= scan_cadence:
                 last_scan_ts = now_m
                 procs = _win32_snapshot_processes(resolve_paths_exclude=baseline_pids)
                 cand = find_spawned_child_game(wrapper_pid, wrapper_exe, eff_dir, baseline_pids, procs)
@@ -222,7 +400,8 @@ class SessionTrackerMixin:
                     pending_pid = 0
                     pending_hits = 0
 
-            time.sleep(0.35)
+            if job_tracker is None or not job_tracker.active:
+                time.sleep(0.35)
 
     def _run_local_game(
         self,
@@ -236,6 +415,8 @@ class SessionTrackerMixin:
         watch_exe: str = "",
         install_dir: str = "",
         close_wrapper_on_exit: bool = False,
+        working_dir: str = "",
+        env_vars: dict = None,
     ):
         start = time.time()
         use_watch = bool(watch_exe and watch_exe.lower() != os.path.basename(exe_path).lower())
@@ -264,6 +445,7 @@ class SessionTrackerMixin:
                     cpu_affinity=cpu_affinity,
                     on_pid=_record_pid,
                     wait=False,
+                    working_dir=working_dir,
                 )
                 if not ok:
                     if gid in self.running_sessions:
@@ -301,11 +483,12 @@ class SessionTrackerMixin:
                     extra = args_str.split()
                 prio_flag = CPU_PRIORITY_FLAGS.get(cpu_priority, ABOVE_NORMAL_PRIORITY_CLASS)
                 norm_exe = os.path.normpath(exe_path)
+                eff_cwd = working_dir if (working_dir and os.path.isdir(working_dir)) else (os.path.dirname(norm_exe) or None)
                 with clean_win32_dll_search_dir():
                     proc = subprocess.Popen(
                         [norm_exe] + extra,
-                        cwd=os.path.dirname(norm_exe) or None,
-                        env=build_clean_game_env(),
+                        cwd=eff_cwd,
+                        env=build_clean_game_env(extra_env=env_vars),
                         creationflags=prio_flag if sys.platform == "win32" else 0,
                     )
                 _record_pid(proc.pid)
@@ -401,6 +584,22 @@ class SessionTrackerMixin:
             for pid in pids:
                 apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
         t0 = time.time()
+        stop_ev = sess.get("stop_event") if sess is not None else None
+        if (
+            sys.platform == "win32"
+            and pids
+            and is_process_running_by_name is _DEFAULT_IS_PROC_RUNNING
+        ):
+            wait_rc = wait_for_pid_exit_or_event(
+                pids[0],
+                stop_event=stop_ev,
+                stop_check=lambda: self._is_session_stopped(gid),
+                poll_fallback_sec=0.35,
+            )
+            if wait_rc == "stopped":
+                if not self._quitting and gid in self.running_sessions:
+                    self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
+                return
         while is_process_running_by_name(active_exe):
             if self._is_session_stopped(gid):
                 break

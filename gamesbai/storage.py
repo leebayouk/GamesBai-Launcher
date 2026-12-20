@@ -92,6 +92,8 @@ def default_data() -> dict:
             "sort_index": 0,
             "view_mode": "grid",
             "auto_scan_desktop": True,
+            "auto_sync_stores": True,
+            "store_sync_fingerprint": "",
             "dismissed_desktop_keys": [],
             "game_folders": [],
             "window": {
@@ -157,6 +159,8 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("sgdb_id", None)
         g.setdefault("install_dir", "")
         g.setdefault("launch_args", "")
+        g.setdefault("working_dir", "")
+        g.setdefault("env_vars", "")
         g.setdefault("launch_uri", "")
         g.setdefault("riot_product", "")
         g.setdefault("watch_exe", "")
@@ -179,6 +183,7 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("sessions", 0)
         g.setdefault("last_played", None)
         g.setdefault("favorite", False)
+        g["_search_key"] = (g.get("name") or "").lower()
         if g.get("source") == "steam":
             g["run_as_admin"] = False
         if not g.get("artwork_url") and g.get("steam_appid"):
@@ -197,6 +202,47 @@ def get_storage_file_path(reg_path: str = APP_REG_PATH, fallback_file: Path = No
         return DB_FILE
     safe_key = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(reg_path)).strip("_") or "custom"
     return Path(tempfile.gettempdir()) / f"{APP_NAME}_Store" / f"{safe_key}.json"
+
+
+def get_telemetry_file_path(reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> Path:
+    """Resolve the split telemetry JSON path (play_history & session_log) alongside library.json."""
+    lib_p = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
+    if lib_p.name.lower() == "library.json":
+        return lib_p.parent / "telemetry.json"
+    return lib_p.with_name(f"{lib_p.stem}_telemetry.json")
+
+
+def _atomic_write_json_file(target: Path, payload_str: str) -> bool:
+    """Write JSON atomically via fsynced temp file + rolling .bak backup."""
+    tmp = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(payload_str)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        if target.is_file():
+            try:
+                shutil.copy2(target, target.with_suffix(".bak"))
+            except OSError:
+                pass
+        os.replace(tmp, target)
+        return True
+    except Exception:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
+def _clean_game_for_disk(game: dict) -> dict:
+    return {k: v for k, v in game.items() if not k.startswith("_")}
 
 
 def _read_json_with_backup(target: Path):
@@ -256,46 +302,50 @@ def _load_data_unlocked(reg_path: str = APP_REG_PATH, fallback_file: Path = None
             except Exception:
                 loaded = None
 
+    telem_target = get_telemetry_file_path(reg_path=reg_path, fallback_file=fallback_file)
+    telem_loaded, telem_recovered = _read_json_with_backup(telem_target)
+    if telem_loaded is not None:
+        if loaded is None:
+            loaded = {}
+        if isinstance(telem_loaded.get("play_history"), dict):
+            loaded["play_history"] = telem_loaded["play_history"]
+        if isinstance(telem_loaded.get("session_log"), list):
+            loaded["session_log"] = telem_loaded["session_log"]
+        if telem_recovered:
+            migrated = True
+
     normalized = normalize_data_schema(loaded or {})
     if migrated:
-        _save_data_unlocked(normalized, reg_path=reg_path, fallback_file=fallback_file)
+        _save_data_unlocked(normalized, reg_path=reg_path, fallback_file=fallback_file, save_telemetry=True)
     return normalized
 
 
-def save_data(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> bool:
+def save_data(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None, save_telemetry: bool = True) -> bool:
     with _DATA_LOCK:
-        return _save_data_unlocked(data, reg_path=reg_path, fallback_file=fallback_file)
+        return _save_data_unlocked(data, reg_path=reg_path, fallback_file=fallback_file, save_telemetry=save_telemetry)
 
 
-def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None) -> bool:
-    """Atomically write library JSON via fsynced temp file + rolling .bak backup (zero REG_SZ bloat)."""
-    payload = json.dumps(data, ensure_ascii=False, indent=2)
+def _save_data_unlocked(data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None, save_telemetry: bool = True) -> bool:
+    """Atomically write lean library.json (games + settings) and split telemetry.json (play_history + session_log)."""
     target = get_storage_file_path(reg_path=reg_path, fallback_file=fallback_file)
-    tmp = None
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
-        if target.is_file():
-            try:
-                shutil.copy2(target, target.with_suffix(".bak"))
-            except OSError:
-                pass
-        os.replace(tmp, target)
-        return True
-    except Exception:
-        if tmp is not None:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+    telem_target = get_telemetry_file_path(reg_path=reg_path, fallback_file=fallback_file)
+    lib_obj = {
+        "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
+        "settings": data.get("settings", {}),
+    }
+    lib_ok = _atomic_write_json_file(target, json.dumps(lib_obj, ensure_ascii=False, indent=2))
+    if not lib_ok:
         return False
+    need_telem = bool(save_telemetry) or (
+        not telem_target.is_file() and (bool(data.get("play_history")) or bool(data.get("session_log")))
+    )
+    if need_telem:
+        telem_obj = {
+            "play_history": data.get("play_history", {}),
+            "session_log": data.get("session_log", []),
+        }
+        _atomic_write_json_file(telem_target, json.dumps(telem_obj, ensure_ascii=False, indent=2))
+    return True
 
 
 def _is_safe_game_install_dir(folder_path: str) -> bool:
@@ -342,11 +392,30 @@ class AsyncDataSaver:
         with self._lock:
             return (self._pending is not None) or self._writing
 
-    def schedule(self, data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None):
-        """Snapshot `data` immediately and coalesce rapid writes onto a background timer thread."""
-        snap_json = json.dumps(data, ensure_ascii=False)
+    def _invoke_save(self, payload_obj: dict, reg_path: str, fallback_file, save_telem: bool) -> bool:
+        if self._save_fn is save_data:
+            return bool(save_data(payload_obj, reg_path=reg_path, fallback_file=fallback_file, save_telemetry=save_telem))
+        return bool(self._save_fn(payload_obj, reg_path=reg_path, fallback_file=fallback_file))
+
+    def schedule(self, data: dict, reg_path: str = APP_REG_PATH, fallback_file: Path = None, dirty_telemetry: bool = False):
+        """Snapshot library immediately (only serializing hot telemetry when dirty) and coalesce writes on background thread."""
         with self._lock:
-            self._pending = (snap_json, reg_path, fallback_file)
+            prev_dirty_telem = bool(self._pending[3]) if self._pending is not None else False
+            want_telem = bool(dirty_telemetry) or prev_dirty_telem
+            if want_telem:
+                snap_obj = {
+                    "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
+                    "settings": data.get("settings", {}),
+                    "play_history": data.get("play_history", {}),
+                    "session_log": data.get("session_log", []),
+                }
+            else:
+                snap_obj = {
+                    "games": [_clean_game_for_disk(g) for g in data.get("games", ()) if isinstance(g, dict)],
+                    "settings": data.get("settings", {}),
+                }
+            snap_json = json.dumps(snap_obj, ensure_ascii=False)
+            self._pending = (snap_json, reg_path, fallback_file, want_telem)
             self._idle_evt.clear()
             if self._timer is not None:
                 self._timer.cancel()
@@ -366,9 +435,9 @@ class AsyncDataSaver:
                     return
                 self._pending = None
                 self._writing = True
-            snap_json, reg_path, fallback_file = item
+            snap_json, reg_path, fallback_file, want_telem = item
             try:
-                self._save_fn(json.loads(snap_json), reg_path=reg_path, fallback_file=fallback_file)
+                self._invoke_save(json.loads(snap_json), reg_path, fallback_file, want_telem)
             except Exception:
                 pass
             with self._lock:
@@ -390,10 +459,10 @@ class AsyncDataSaver:
                 self._writing = True
                 self._idle_evt.clear()
         if item is not None:
-            snap_json, reg_path, fallback_file = item
+            snap_json, reg_path, fallback_file, want_telem = item
             ok = False
             try:
-                ok = bool(self._save_fn(json.loads(snap_json), reg_path=reg_path, fallback_file=fallback_file))
+                ok = bool(self._invoke_save(json.loads(snap_json), reg_path, fallback_file, want_telem))
             finally:
                 with self._lock:
                     self._writing = False
@@ -431,6 +500,7 @@ def export_library_backup_zip(data: dict, dest_zip: Path, data_dir: Path = DATA_
     ddir = Path(data_dir)
     dest.parent.mkdir(parents=True, exist_ok=True)
     snap = json.loads(json.dumps(data))
+    snap["games"] = [_clean_game_for_disk(g) for g in snap.get("games", []) if isinstance(g, dict)]
     for g in snap.get("games", []):
         for key in ("cover_path", "hero_path", "icon_path"):
             if g.get(key):

@@ -56,8 +56,10 @@ from .core import (
     get_steam_autologin_user,
     get_steam_libraries,
     get_game_save_backup_summary,
+    get_log_file_path,
     get_steam_login_accounts,
     get_storage_file_path,
+    get_telemetry_file_path,
     is_duplicate_game,
     list_game_save_backups,
     is_game_forgotten,
@@ -67,6 +69,7 @@ from .core import (
     merge_game_records,
     parse_process_list,
     parse_storefront_list,
+    read_recent_log_lines,
     resolve_graphics_target_exe,
     resource_path,
     restore_game_save_backup,
@@ -99,6 +102,7 @@ if HAS_PYSIDE6:
         QLabel,
         QLineEdit,
         QListWidget,
+        QPlainTextEdit,
         QProgressBar,
         QPixmap,
         QPushButton,
@@ -1873,6 +1877,21 @@ if HAS_PYSIDE6:
             lay.addLayout(desk_row)
             _s_hint("Checks your User & Public Desktop for game shortcuts on startup (never re-adds games you removed).")
 
+            sync_row = QHBoxLayout()
+            sync_row.addWidget(QLabel("Auto-sync Steam & Epic installs (startup + live watcher):"))
+            sync_row.addStretch()
+            b_sync_now = QPushButton("Sync Now")
+            b_sync_now.setFixedHeight(30)
+            b_sync_now.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_sync_now.setStyleSheet(sec_btn_ss)
+            b_sync_now.clicked.connect(lambda: (dlg.accept(), self._start_store_sync(force=True, manual=True)))
+            sw_auto_sync_stores = ToggleSwitch(bool(s.get("auto_sync_stores", True)))
+            sw_auto_sync_stores.accent = t["accent"]
+            sync_row.addWidget(b_sync_now)
+            sync_row.addWidget(sw_auto_sync_stores)
+            lay.addLayout(sync_row)
+            _s_hint("Watches Steam steamapps & Epic Manifests for newly installed or uninstalled games with zero polling CPU.")
+
             # ---- 1-Click Library Backup & Restore ----
             _s_div("Library Backup & Restore")
             _s_hint("Export or restore your library.json, custom covers, icons, heroes, and custom .wav sound packs as a single portable .zip archive.")
@@ -2036,12 +2055,15 @@ if HAS_PYSIDE6:
                 s["global_pre_launch_cmd"] = ed_global_pre.text().strip()
                 s["global_post_exit_cmd"] = ed_global_post.text().strip()
                 s["auto_scan_desktop"] = bool(sw_auto_desktop._checked)
+                s["auto_sync_stores"] = bool(sw_auto_sync_stores._checked)
                 s["auto_check_updates"] = bool(sw_auto_upd._checked)
                 s["steamgriddb_api_key"] = ed_sgdb.text().strip()
                 s["sgdb_auto_art"] = bool(sw_sgdb_auto._checked)
                 if s["auto_game_mode"] and sys.platform == "win32":
                     set_windows_game_mode(True)
                 self._sync_power_state()
+                if hasattr(self, "_setup_store_watcher"):
+                    self._setup_store_watcher()
                 self._save_data_async()
                 self.apply_theme(s.get("theme", "purple"), persist=False)
                 if s["steamgriddb_api_key"] and s["sgdb_auto_art"]:
@@ -2465,8 +2487,10 @@ if HAS_PYSIDE6:
             lay.addWidget(b1)
 
             def _build_diag_body(pp_name: str) -> str:
+                watched_cnt = len(self._store_watcher.directories()) if getattr(self, "_store_watcher", None) is not None else 0
                 return (
-                    f"<b>Library Store:</b> {html.escape(str(get_storage_file_path(self.reg_path)))} (Atomic JSON)<br>"
+                    f"<b>Library Store:</b> {html.escape(str(get_storage_file_path(self.reg_path)))} + {html.escape(get_telemetry_file_path(self.reg_path).name)} (Atomic JSON) + Split Telemetry<br>"
+                    f"<b>Live Manifest Watcher:</b> {watched_cnt} store folder(s) watched (0 polling CPU)<br>"
                     f"<b>Renderer:</b> Native Lightweight Rasterizer (60+ FPS On-Demand, Zero Idle CPU)<br>"
                     f"<b>Xbox Controller:</b> {'Enabled' if self.data['settings'].get('controller_nav', False) else 'Off (enable in Settings)'}<br>"
                     f"<b>Global Hotkeys:</b> Summon Ctrl+Alt+G ({'Active' if self._hotkey_registered else 'Unavailable'})  •  Rescue Ctrl+Alt+Backspace ({'Active' if self._rescue_hotkey_registered else 'Off'})<br>"
@@ -2512,6 +2536,27 @@ if HAS_PYSIDE6:
             b2.setWordWrap(True)
             b2.setStyleSheet("background: #0d0c16; border: 1px solid #24233a; border-radius: 10px; padding: 12px;")
             lay.addWidget(b2)
+
+            log_hdr = QHBoxLayout()
+            log_lbl = QLabel("<b>Recent Diagnostics Log (Last 30 lines):</b>")
+            log_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; background: transparent;")
+            b_open_log = QPushButton("Open Log File")
+            b_open_log.setFixedHeight(26)
+            b_open_log.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_open_log.setStyleSheet("QPushButton { background: #1c1b2e; color: #cbd5e1; border: 1px solid #2e2c48; border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_open_log.clicked.connect(lambda: open_path_in_os(str(get_log_file_path())))
+            log_hdr.addWidget(log_lbl)
+            log_hdr.addStretch()
+            log_hdr.addWidget(b_open_log)
+            lay.addLayout(log_hdr)
+
+            log_view = QPlainTextEdit()
+            log_view.setReadOnly(True)
+            log_view.setFixedHeight(112)
+            log_view.setStyleSheet("QPlainTextEdit { background: #0a0912; color: #9ea0b8; border: 1px solid #24233a; border-radius: 9px; padding: 8px; font-family: Consolas, monospace; font-size: 11px; }")
+            recent_logs = read_recent_log_lines(limit=30)
+            log_view.setPlainText("\n".join(recent_logs) if recent_logs else "No errors or warnings recorded in this session.")
+            lay.addWidget(log_view)
             t = self._cur_theme()
             btn_row = QHBoxLayout()
             btn_row.setSpacing(8)

@@ -169,6 +169,49 @@ class _WIN32_XINPUT_BATTERY_INFORMATION(ctypes.Structure):
     _fields_ = [("BatteryType", ctypes.c_uint8), ("BatteryLevel", ctypes.c_uint8)]
 
 
+class _WIN32_JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _WIN32_IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _WIN32_JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _WIN32_JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _WIN32_IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _WIN32_JOBOBJECT_ASSOCIATE_COMPLETION_PORT(ctypes.Structure):
+    _fields_ = [
+        ("CompletionKey", ctypes.c_void_p),
+        ("CompletionPort", ctypes.c_void_p),
+    ]
+
+
 _WIN32_API_LOCK = threading.Lock()
 
 
@@ -230,6 +273,38 @@ def _get_win32_api(group: str):
                 k32.SetProcessInformation.restype = ctypes.c_int
             k32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
             k32.SetThreadExecutionState.restype = ctypes.c_uint32
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+            val = k32
+        elif group == "kernel32_job":
+            k32 = ctypes.windll.kernel32
+            k32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+            k32.CreateEventW.restype = ctypes.c_void_p
+            k32.SetEvent.argtypes = [ctypes.c_void_p]
+            k32.SetEvent.restype = ctypes.c_int
+            k32.ResetEvent.argtypes = [ctypes.c_void_p]
+            k32.ResetEvent.restype = ctypes.c_int
+            k32.WaitForMultipleObjects.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32]
+            k32.WaitForMultipleObjects.restype = ctypes.c_uint32
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+            k32.CreateJobObjectW.restype = ctypes.c_void_p
+            k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetInformationJobObject.restype = ctypes.c_int
+            k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            k32.AssignProcessToJobObject.restype = ctypes.c_int
+            k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.TerminateJobObject.restype = ctypes.c_int
+            k32.CreateIoCompletionPort.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            k32.CreateIoCompletionPort.restype = ctypes.c_void_p
+            k32.GetQueuedCompletionStatus.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint32,
+            ]
+            k32.GetQueuedCompletionStatus.restype = ctypes.c_int
+            k32.PostQueuedCompletionStatus.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_void_p]
+            k32.PostQueuedCompletionStatus.restype = ctypes.c_int
+            k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k32.OpenProcess.restype = ctypes.c_void_p
             k32.CloseHandle.argtypes = [ctypes.c_void_p]
             k32.CloseHandle.restype = ctypes.c_int
             val = k32
@@ -394,11 +469,32 @@ _LAUNCHER_POLLUTED_ENV_VARS = frozenset({
 })
 
 
+def parse_env_vars_text(raw: str) -> dict:
+    """Parse semicolon- or newline-delimited `KEY=VALUE` environment overrides into a dict."""
+    out = {}
+    if not raw:
+        return out
+    for chunk in re.split(r"[;\r\n]+", str(raw)):
+        entry = chunk.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        k, v = entry.split("=", 1)
+        k = k.strip()
+        if not k or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", k):
+            continue
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        out[k] = v
+    return out
+
+
 def build_clean_game_env(
     base_env: dict = None,
     meipass: str = None,
     frozen_exe: str = None,
     path_sep: str = None,
+    extra_env: dict = None,
 ) -> dict:
     """Return a sanitized environment dict for launching games & external apps.
     Strips PyInstaller (_MEIPASS / _internal), PySide6/Qt6, and Python venv entries from PATH
@@ -467,6 +563,17 @@ def build_clean_game_env(
             seen.add(nk)
             cleaned_entries.append(part.strip())
     env[path_key] = sep.join(cleaned_entries)
+    if isinstance(extra_env, dict) and extra_env:
+        existing_ci = {k.upper(): k for k in env}
+        for ek, ev in extra_env.items():
+            k_str = str(ek or "").strip()
+            if not k_str:
+                continue
+            prev_k = existing_ci.get(k_str.upper())
+            if prev_k is not None and prev_k != k_str:
+                env.pop(prev_k, None)
+            env[k_str] = str(ev)
+            existing_ci[k_str.upper()] = k_str
     return env
 
 
@@ -1001,12 +1108,26 @@ def get_user_desktop_dirs() -> list:
 
 
 def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
-    """Resolve TargetPath, Arguments, WorkingDirectory & IconLocation for many .lnk files in one PowerShell call."""
-    if sys.platform != "win32" or not lnk_paths:
+    """Resolve TargetPath, Arguments, WorkingDirectory & IconLocation natively via binary MS-SHLLINK (PowerShell fallback only when needed)."""
+    if not lnk_paths:
         return {}
     clean_paths = [str(p) for p in lnk_paths if p and str(p).lower().endswith(".lnk") and os.path.isfile(str(p))]
     if not clean_paths:
         return {}
+    result = {}
+    fallback_paths = []
+    for p in clean_paths:
+        try:
+            parsed_bin = parse_windows_lnk_binary(Path(p).read_bytes())
+        except OSError:
+            parsed_bin = {"target": "", "args": "", "cwd": "", "icon": ""}
+        if parsed_bin.get("target"):
+            result[norm_path_key(p)] = parsed_bin
+        else:
+            fallback_paths.append(p)
+    if not fallback_paths or sys.platform != "win32":
+        return result
+    clean_paths = fallback_paths
     try:
         items_ps = ",".join("'" + p.replace("'", "''") + "'" for p in clean_paths)
         ps_script = (
@@ -1029,7 +1150,6 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
             parsed = [parsed]
-        result = {}
         for row in parsed:
             lnk = str(row.get("lnk") or "")
             if lnk:
@@ -1041,7 +1161,7 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
                 }
         return result
     except Exception:
-        return {}
+        return result
 
 
 def resolve_windows_lnk_info(lnk_path: str) -> dict:
@@ -1338,7 +1458,16 @@ def get_steam_path():
 
 
 def resolve_windows_lnk(lnk_path: str) -> str:
-    if sys.platform != "win32" or not lnk_path.lower().endswith(".lnk"):
+    if not lnk_path or not lnk_path.lower().endswith(".lnk") or not os.path.isfile(lnk_path):
+        return ""
+    try:
+        bin_info = parse_windows_lnk_binary(Path(lnk_path).read_bytes())
+        tgt = (bin_info.get("target") or "").strip()
+        if tgt and os.path.isfile(tgt) and tgt.lower().endswith(".exe"):
+            return tgt
+    except OSError:
+        pass
+    if sys.platform != "win32":
         return ""
     try:
         escaped = lnk_path.replace("'", "''")
@@ -1365,6 +1494,7 @@ def launch_elevated_and_wait(
     cpu_affinity: str = "",
     on_pid=None,
     wait: bool = True,
+    working_dir: str = "",
 ) -> bool:
     if sys.platform != "win32":
         return False
@@ -1375,7 +1505,7 @@ def launch_elevated_and_wait(
     sei.lpVerb = "runas"
     sei.lpFile = exe_path
     sei.lpParameters = args_str or None
-    sei.lpDirectory = os.path.dirname(exe_path)
+    sei.lpDirectory = working_dir if (working_dir and os.path.isdir(working_dir)) else os.path.dirname(exe_path)
     sei.nShow = 1
 
     s32 = ctypes.windll.shell32
@@ -1398,6 +1528,390 @@ def launch_elevated_and_wait(
         finally:
             k32.CloseHandle(hproc)
     return True
+
+
+def create_win32_stop_event():
+    """Create a manual-reset Win32 Event handle for zero-polling wait wakeups (None on non-Windows)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        k32 = _get_win32_api("kernel32_job")
+        h = k32.CreateEventW(None, 1, 0, None)
+        return int(h) if h else None
+    except Exception:
+        return None
+
+
+def signal_win32_event(handle) -> bool:
+    if sys.platform != "win32" or not handle:
+        return False
+    try:
+        k32 = _get_win32_api("kernel32_job")
+        return bool(k32.SetEvent(ctypes.c_void_p(int(handle))))
+    except Exception:
+        return False
+
+
+def reset_win32_event(handle) -> bool:
+    if sys.platform != "win32" or not handle:
+        return False
+    try:
+        k32 = _get_win32_api("kernel32_job")
+        return bool(k32.ResetEvent(ctypes.c_void_p(int(handle))))
+    except Exception:
+        return False
+
+
+def close_win32_handle(handle) -> None:
+    if sys.platform != "win32" or not handle:
+        return
+    try:
+        k32 = _get_win32_api("kernel32_proc")
+        k32.CloseHandle(ctypes.c_void_p(int(handle)))
+    except Exception:
+        pass
+
+
+def open_win32_process_sync_handle(pid: int):
+    """Open a Windows process handle with SYNCHRONIZE right for event-driven WaitForMultipleObjects."""
+    if sys.platform != "win32" or not pid or int(pid) <= 0:
+        return None
+    SYNCHRONIZE = 0x00100000
+    try:
+        k32 = _get_win32_api("kernel32_proc")
+        h = k32.OpenProcess(SYNCHRONIZE, 0, int(pid))
+        return int(h) if h else None
+    except Exception:
+        return None
+
+
+def wait_for_handles_or_event(handles: list, timeout_ms: int = 0xFFFFFFFF) -> int:
+    """Wait on up to 64 Win32 handles using WaitForMultipleObjects.
+    Returns 0-based index of the signaled handle, -1 on timeout, or -2 on error/non-Windows.
+    """
+    if sys.platform != "win32" or not handles:
+        return -2
+    valid = [int(h) for h in handles[:64] if h]
+    if not valid:
+        return -2
+    try:
+        k32 = _get_win32_api("kernel32_job")
+        arr = (ctypes.c_void_p * len(valid))(*[ctypes.c_void_p(h) for h in valid])
+        rc = int(k32.WaitForMultipleObjects(len(valid), arr, 0, ctypes.c_uint32(timeout_ms)))
+        if 0 <= rc < len(valid):
+            return rc
+        if rc == 0x00000102:
+            return -1
+        return -2
+    except Exception:
+        return -2
+
+
+def wait_for_pid_exit_or_event(pid: int, stop_event=None, stop_check=None, poll_fallback_sec: float = 0.35) -> str:
+    """Block until Windows process `pid` exits or `stop_event` signals with 0% polling CPU.
+    Returns 'exited', 'stopped', or 'fallback' if SYNCHRONIZE handle could not be opened.
+    """
+    if sys.platform != "win32" or not pid or int(pid) <= 0:
+        return "fallback"
+    hproc = open_win32_process_sync_handle(pid)
+    if not hproc:
+        return "fallback"
+    try:
+        wait_list = [hproc]
+        if stop_event:
+            wait_list.append(int(stop_event))
+        while True:
+            if callable(stop_check) and stop_check():
+                return "stopped"
+            t_ms = 0xFFFFFFFF if stop_event else max(100, int(poll_fallback_sec * 1000))
+            idx = wait_for_handles_or_event(wait_list, timeout_ms=t_ms)
+            if idx == 0:
+                return "exited"
+            if idx == 1:
+                return "stopped"
+            if idx == -2:
+                return "fallback"
+    finally:
+        close_win32_handle(hproc)
+
+
+class Win32JobTracker:
+    """Win32 Job Object + I/O Completion Port tracker for kernel-driven child-process discovery & clean tree kill."""
+    JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO = 4
+    JOB_OBJECT_MSG_NEW_PROCESS = 6
+    JOB_OBJECT_MSG_EXIT_PROCESS = 7
+    JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS = 8
+
+    def __init__(self):
+        self._job = None
+        self._iocp = None
+        self._closed = False
+        if sys.platform != "win32":
+            return
+        try:
+            k32 = _get_win32_api("kernel32_job")
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return
+            iocp = k32.CreateIoCompletionPort(ctypes.c_void_p(-1), None, 0, 1)
+            if not iocp:
+                k32.CloseHandle(ctypes.c_void_p(int(job)))
+                return
+            ext = _WIN32_JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            ext.BasicLimitInformation.LimitFlags = 0x00000800
+            k32.SetInformationJobObject(ctypes.c_void_p(int(job)), 9, ctypes.byref(ext), ctypes.sizeof(ext))
+            assoc = _WIN32_JOBOBJECT_ASSOCIATE_COMPLETION_PORT(ctypes.c_void_p(int(job)), ctypes.c_void_p(int(iocp)))
+            if not k32.SetInformationJobObject(ctypes.c_void_p(int(job)), 7, ctypes.byref(assoc), ctypes.sizeof(assoc)):
+                k32.CloseHandle(ctypes.c_void_p(int(iocp)))
+                k32.CloseHandle(ctypes.c_void_p(int(job)))
+                return
+            self._job = int(job)
+            self._iocp = int(iocp)
+        except Exception:
+            self.close()
+
+    @property
+    def active(self) -> bool:
+        return bool(self._job and self._iocp and not self._closed)
+
+    def assign_process(self, pid: int = 0, process_handle=None) -> bool:
+        if not self.active:
+            return False
+        k32 = _get_win32_api("kernel32_job")
+        owned = None
+        hproc = process_handle
+        try:
+            if not hproc and pid and int(pid) > 0:
+                owned = k32.OpenProcess(0x0101, 0, int(pid))
+                hproc = owned
+            if not hproc:
+                return False
+            return bool(k32.AssignProcessToJobObject(ctypes.c_void_p(self._job), ctypes.c_void_p(int(hproc))))
+        except Exception:
+            return False
+        finally:
+            if owned:
+                k32.CloseHandle(ctypes.c_void_p(int(owned)))
+
+    def poll_event(self, timeout_ms: int = 250):
+        """Return (msg_id, pid) from IOCP or None on timeout/inactive."""
+        if not self.active:
+            return None
+        try:
+            k32 = _get_win32_api("kernel32_job")
+            msg_id = ctypes.c_uint32(0)
+            comp_key = ctypes.c_size_t(0)
+            overlapped = ctypes.c_void_p(0)
+            ok = k32.GetQueuedCompletionStatus(
+                ctypes.c_void_p(self._iocp),
+                ctypes.byref(msg_id),
+                ctypes.byref(comp_key),
+                ctypes.byref(overlapped),
+                ctypes.c_uint32(max(0, int(timeout_ms))),
+            )
+            if not ok:
+                return None
+            return int(msg_id.value), int(overlapped.value or 0)
+        except Exception:
+            return None
+
+    def wake(self):
+        if not self.active:
+            return
+        try:
+            k32 = _get_win32_api("kernel32_job")
+            k32.PostQueuedCompletionStatus(ctypes.c_void_p(self._iocp), 0, 0, None)
+        except Exception:
+            pass
+
+    def terminate_tree(self) -> bool:
+        if not self._job or self._closed:
+            return False
+        try:
+            k32 = _get_win32_api("kernel32_job")
+            return bool(k32.TerminateJobObject(ctypes.c_void_p(self._job), 1))
+        except Exception:
+            return False
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        if self._iocp:
+            close_win32_handle(self._iocp)
+            self._iocp = None
+        if self._job:
+            close_win32_handle(self._job)
+            self._job = None
+
+
+def parse_windows_lnk_binary(raw: bytes) -> dict:
+    """Pure-Python binary MS-SHLLINK (.lnk) parser (zero PowerShell spawn).
+    Extracts {'target', 'args', 'cwd', 'icon'} directly from the .lnk file bytes.
+    """
+    out = {"target": "", "args": "", "cwd": "", "icon": ""}
+    if not raw or len(raw) < 0x4C:
+        return out
+    hdr_sz = struct.unpack_from("<I", raw, 0)[0]
+    clsid = raw[4:20]
+    if hdr_sz != 0x4C or clsid != b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46":
+        return out
+    flags = struct.unpack_from("<I", raw, 0x14)[0]
+    has_idlist = bool(flags & 0x0001)
+    has_linkinfo = bool(flags & 0x0002)
+    has_name = bool(flags & 0x0004)
+    has_relpath = bool(flags & 0x0008)
+    has_workdir = bool(flags & 0x0010)
+    has_args = bool(flags & 0x0020)
+    has_icon = bool(flags & 0x0040)
+    is_unicode = bool(flags & 0x0080)
+
+    pos = 0x4C
+    n = len(raw)
+    if has_idlist:
+        if pos + 2 > n:
+            return out
+        id_sz = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2 + id_sz
+        if pos > n:
+            return out
+
+    if has_linkinfo:
+        if pos + 4 > n:
+            return out
+        li_start = pos
+        li_sz = struct.unpack_from("<I", raw, li_start)[0]
+        if li_sz >= 0x1C and li_start + li_sz <= n:
+            li_hdr_sz = struct.unpack_from("<I", raw, li_start + 4)[0]
+            li_flags = struct.unpack_from("<I", raw, li_start + 8)[0]
+            base_off = struct.unpack_from("<I", raw, li_start + 16)[0]
+            suffix_off = struct.unpack_from("<I", raw, li_start + 24)[0]
+
+            def _read_cstr(start_idx: int, encoding: str) -> str:
+                if start_idx <= li_start or start_idx >= li_start + li_sz:
+                    return ""
+                if encoding == "utf-16-le":
+                    end = start_idx
+                    while end + 1 < li_start + li_sz:
+                        if raw[end] == 0 and raw[end + 1] == 0:
+                            break
+                        end += 2
+                    return raw[start_idx:end].decode("utf-16-le", errors="ignore")
+                end = raw.find(b"\x00", start_idx, li_start + li_sz)
+                if end < 0:
+                    end = li_start + li_sz
+                return raw[start_idx:end].decode("mbcs" if sys.platform == "win32" else "latin-1", errors="ignore")
+
+            if li_flags & 0x01:
+                base_str = ""
+                suffix_str = ""
+                if li_hdr_sz >= 0x24 and li_start + 0x24 <= n:
+                    ubase_off = struct.unpack_from("<I", raw, li_start + 28)[0]
+                    usuffix_off = struct.unpack_from("<I", raw, li_start + 32)[0]
+                    if ubase_off:
+                        base_str = _read_cstr(li_start + ubase_off, "utf-16-le")
+                    if usuffix_off:
+                        suffix_str = _read_cstr(li_start + usuffix_off, "utf-16-le")
+                if not base_str and base_off:
+                    base_str = _read_cstr(li_start + base_off, "ansi")
+                if not suffix_str and suffix_off:
+                    suffix_str = _read_cstr(li_start + suffix_off, "ansi")
+                if base_str:
+                    out["target"] = (base_str + suffix_str).strip()
+        pos = li_start + li_sz
+        if pos > n:
+            return out
+
+    def _read_counted_str() -> str:
+        nonlocal pos
+        if pos + 2 > n:
+            return ""
+        cnt = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2
+        byte_len = cnt * (2 if is_unicode else 1)
+        if pos + byte_len > n:
+            pos = n
+            return ""
+        chunk = raw[pos : pos + byte_len]
+        pos += byte_len
+        return chunk.decode("utf-16-le" if is_unicode else "latin-1", errors="ignore").strip()
+
+    if has_name:
+        _read_counted_str()
+    rel_path = _read_counted_str() if has_relpath else ""
+    if has_workdir:
+        out["cwd"] = _read_counted_str()
+    if has_args:
+        out["args"] = _read_counted_str()
+    if has_icon:
+        out["icon"] = _read_counted_str()
+
+    if not out["target"]:
+        epos = pos
+        while epos + 8 <= n:
+            blk_sz = struct.unpack_from("<I", raw, epos)[0]
+            if blk_sz < 4 or epos + blk_sz > n:
+                break
+            blk_sig = struct.unpack_from("<I", raw, epos + 4)[0]
+            if blk_sig == 0xA0000001 and blk_sz >= 0x314:
+                u_raw = raw[epos + 8 + 260 : epos + 8 + 260 + 520]
+                u_str = u_raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].strip()
+                if u_str:
+                    out["target"] = os.path.expandvars(u_str)
+                    break
+                a_str = raw[epos + 8 : epos + 8 + 260].split(b"\x00", 1)[0].decode("latin-1", errors="ignore").strip()
+                if a_str:
+                    out["target"] = os.path.expandvars(a_str)
+                    break
+            epos += blk_sz
+
+    if not out["target"] and rel_path and out["cwd"]:
+        cand = os.path.normpath(os.path.join(out["cwd"], rel_path))
+        if cand.lower().endswith(".exe"):
+            out["target"] = cand
+
+    return out
+
+
+def _detect_windows_gpus_registry() -> list:
+    r"""Read GPU names and driver versions directly from Windows Display Class Registry (0 PowerShell spawn)."""
+    if winreg is None:
+        return []
+    base_key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002b2e158d}"
+    gpus = []
+    seen = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key, 0, winreg.KEY_READ) as root_k:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root_k, idx)
+                    idx += 1
+                except OSError:
+                    break
+                if not sub.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(root_k, sub, 0, winreg.KEY_READ) as gk:
+                        desc, _ = winreg.QueryValueEx(gk, "DriverDesc")
+                        desc_s = str(desc or "").strip()
+                        if not desc_s:
+                            continue
+                        try:
+                            ver, _ = winreg.QueryValueEx(gk, "DriverVersion")
+                            ver_s = str(ver or "N/A").strip() or "N/A"
+                        except OSError:
+                            ver_s = "N/A"
+                        label = f"{desc_s} (Driver {ver_s})"
+                        if label.lower() not in seen:
+                            seen.add(label.lower())
+                            gpus.append(label)
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    real = [g for g in gpus if "microsoft basic display" not in g.lower()]
+    return real or gpus
 
 
 def _win32_iter_process_names():
@@ -1495,6 +2009,9 @@ def is_process_running_by_name(exe_name: str) -> bool:
 def detect_windows_gpus():
     if sys.platform != "win32":
         return ["Non-Windows environment"]
+    reg_gpus = _detect_windows_gpus_registry()
+    if reg_gpus:
+        return reg_gpus
     try:
         out = subprocess.check_output(
             [
