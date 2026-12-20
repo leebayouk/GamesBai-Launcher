@@ -1550,12 +1550,13 @@ if HAS_PYSIDE6:
             self.brand_logo.clicked.connect(self.show_about_dialog)
             brand_row.addWidget(self.brand_logo)
             t1 = QPushButton(APP_DISPLAY_NAME)
+            self.brand_title_btn = t1
             t1.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t1.setCursor(Qt.CursorShape.PointingHandCursor)
             t1.setToolTip(f"About {APP_DISPLAY_NAME} & Credits")
             t1.setStyleSheet(
                 "QPushButton { color: #ffffff; font-size: 15px; font-weight: 700; border: none; background: transparent; text-align: left; padding: 0; outline: none; }"
-                "QPushButton:hover { color: #e9d5ff; }"
+                "QPushButton:hover { color: #cbd5e1; }"
             )
             t1.clicked.connect(self.show_about_dialog)
             brand_row.addWidget(t1, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1675,7 +1676,7 @@ if HAS_PYSIDE6:
             search_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             search_frame.setStyleSheet(
                 "QFrame#SearchBox { background: #141422; border: 1px solid #26253b; border-radius: 10px; }"
-                "QFrame#SearchBox:focus-within { border-color: #4b4775; }"
+                "QFrame#SearchBox:focus-within { border-color: #52527a; }"
             )
             sf_lay = QHBoxLayout(search_frame)
             sf_lay.setContentsMargins(12, 0, 8, 0)
@@ -1887,13 +1888,13 @@ if HAS_PYSIDE6:
             self.batch_bar.setObjectName("BatchBar")
             self.batch_bar.setFixedHeight(44)
             self.batch_bar.setStyleSheet(
-                "QFrame#BatchBar { background: #19152e; border-top: 1px solid #4c1d95; }"
+                "QFrame#BatchBar { background: #161524; border-top: 1px solid #2d2c44; }"
             )
             bb_lay = QHBoxLayout(self.batch_bar)
             bb_lay.setContentsMargins(18, 0, 18, 0)
             bb_lay.setSpacing(8)
             self.batch_lbl = QLabel("0 games selected")
-            self.batch_lbl.setStyleSheet("color: #e9d5ff; font-size: 13px; font-weight: 700; background: transparent; border: none;")
+            self.batch_lbl.setStyleSheet("color: #f3f4f6; font-size: 13px; font-weight: 700; background: transparent; border: none;")
             bb_lay.addWidget(self.batch_lbl)
             bb_lay.addStretch()
 
@@ -2037,6 +2038,11 @@ if HAS_PYSIDE6:
 
             self.brand_logo.accent = t["accent"]
             self.brand_logo.update()
+            if hasattr(self, "brand_title_btn"):
+                self.brand_title_btn.setStyleSheet(
+                    "QPushButton { color: #ffffff; font-size: 15px; font-weight: 700; border: none; background: transparent; text-align: left; padding: 0; outline: none; }"
+                    f"QPushButton:hover {{ color: {t['btn']}; }}"
+                )
             backdrop_mode = self.data["settings"].get("win11_backdrop", "off")
             win11_glass = (backdrop_mode != "off")
             if sys.platform == "win32":
@@ -2382,7 +2388,7 @@ if HAS_PYSIDE6:
 
         def _sync_inspector_after_mutation(self):
             if self._is_inspector_open() and self.inspector._gid:
-                still_exists = any(g["id"] == self.inspector._gid for g in self.data.get("games", []))
+                still_exists = self._get_game_by_id(self.inspector._gid) is not None
                 if not still_exists:
                     self.inspector._gid = ""
                     self.inspector.close_drawer()
@@ -2538,7 +2544,7 @@ if HAS_PYSIDE6:
             self.refresh_ui(f"Removed {removed} selected game(s)")
 
         def switch_variant_for_game(self, gid: str, variant_idx: int):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             if switch_game_variant(game, variant_idx):
@@ -2733,7 +2739,7 @@ if HAS_PYSIDE6:
                 self.render_games()
 
         def auto_fetch_cover_for_game(self, gid: str):
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             self.set_status(f"Searching online cover for {game['name']}...")
@@ -2760,21 +2766,20 @@ if HAS_PYSIDE6:
             changed = False
             gname = ""
             old_paths = []
-            for g in self.data.get("games", []):
-                if g["id"] == gid:
-                    gname = g["name"]
-                    if res.get("sgdb_id"):
-                        g["sgdb_id"] = res["sgdb_id"]
-                    if res.get("cover_path"):
-                        self._release_tile_cover_handle(gid)
-                    for k in ("cover_path", "hero_path", "icon_path"):
-                        if res.get(k):
-                            old_v = g.get(k, "")
-                            if old_v and old_v != res[k]:
-                                old_paths.append(old_v)
-                            g[k] = res[k]
-                            changed = True
-                    break
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                gname = g["name"]
+                if res.get("sgdb_id"):
+                    g["sgdb_id"] = res["sgdb_id"]
+                if res.get("cover_path"):
+                    self._release_tile_cover_handle(gid)
+                for k in ("cover_path", "hero_path", "icon_path"):
+                    if res.get(k):
+                        old_v = g.get(k, "")
+                        if old_v and old_v != res[k]:
+                            old_paths.append(old_v)
+                        g[k] = res[k]
+                        changed = True
             if changed:
                 for p_ev in old_paths:
                     evict_cached_cover_path(p_ev)
@@ -2801,17 +2806,16 @@ if HAS_PYSIDE6:
             if self._quitting or not path:
                 return
             evict_cached_cover_path(path)
-            for g in self.data.get("games", []):
-                if g["id"] == gid:
-                    old_p = g.get("cover_path", "")
-                    if old_p and old_p != path:
-                        self._release_tile_cover_handle(gid)
-                        evict_cached_cover_path(old_p)
-                    g["cover_path"] = path
-                    self._art_dirty_save = True
-                    self._art_dirty_gids.add(gid)
-                    self._art_render_timer.start(80)
-                    break
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                old_p = g.get("cover_path", "")
+                if old_p and old_p != path:
+                    self._release_tile_cover_handle(gid)
+                    evict_cached_cover_path(old_p)
+                g["cover_path"] = path
+                self._art_dirty_save = True
+                self._art_dirty_gids.add(gid)
+                self._art_render_timer.start(80)
 
         def _release_tile_cover_handle(self, gid: str):
             tile = self._tile_widgets.get(gid)
@@ -2825,23 +2829,22 @@ if HAS_PYSIDE6:
                 self.notify(error_msg, "#ea580c")
                 return
             key = "icon_path" if kind == "icon" else "cover_path"
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    old_p = g.get(key, "")
-                    if kind != "icon":
-                        self._release_tile_cover_handle(gid)
-                    g[key] = saved_path
-                    evict_cached_cover_path(old_p)
-                    evict_cached_cover_path(saved_path)
-                    evict_cached_icon_path(old_p)
-                    evict_cached_icon_path(saved_path)
-                    self._save_data_async()
-                    if not self.update_tile_in_place(gid):
-                        self.refresh_ui(f"Downloaded {kind} for {g['name']}")
-                    else:
-                        self.set_status(f"Downloaded {kind} for {g['name']}")
-                    QTimer.singleShot(0, self._sync_power_state)
-                    return
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                old_p = g.get(key, "")
+                if kind != "icon":
+                    self._release_tile_cover_handle(gid)
+                g[key] = saved_path
+                evict_cached_cover_path(old_p)
+                evict_cached_cover_path(saved_path)
+                evict_cached_icon_path(old_p)
+                evict_cached_icon_path(saved_path)
+                self._save_data_async()
+                if not self.update_tile_in_place(gid):
+                    self.refresh_ui(f"Downloaded {kind} for {g['name']}")
+                else:
+                    self.set_status(f"Downloaded {kind} for {g['name']}")
+                QTimer.singleShot(0, self._sync_power_state)
 
         # ---- Rendering Hero + Full-Cover Tiles ----
 
@@ -3600,15 +3603,14 @@ if HAS_PYSIDE6:
         # ---- Launch, Swoosh Sound, Hide-to-Tray, Now Playing & Break Reminders ----
 
         def toggle_run_as_admin(self, gid: str, enable: bool):
-            for g in self.data["games"]:
-                if g["id"] == gid and g.get("source") != "steam":
-                    g["run_as_admin"] = bool(enable)
-                    self._save_data_async()
-                    self.refresh_ui(f"Run as administrator {'enabled' if enable else 'disabled'} for {g['name']}")
-                    return
+            g = self._get_game_by_id(gid)
+            if g is not None and g.get("source") != "steam":
+                g["run_as_admin"] = bool(enable)
+                self._save_data_async()
+                self.refresh_ui(f"Run as administrator {'enabled' if enable else 'disabled'} for {g['name']}")
 
         def launch_game(self, gid: str):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             plan = build_launch_plan(game, set(self.running_sessions.keys()))
 
             if plan["action"] == "already_playing":
@@ -3682,6 +3684,7 @@ if HAS_PYSIDE6:
                         else:
                             os.startfile(plan["uri"])
                 except Exception as exc:
+                    self._cleanup_session_handles(gid)
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
@@ -3720,6 +3723,7 @@ if HAS_PYSIDE6:
                         if not open_path_in_os(plan["uri"]):
                             raise RuntimeError("Windows could not open the game URI")
                 except Exception as exc:
+                    self._cleanup_session_handles(gid)
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
@@ -3974,7 +3978,7 @@ if HAS_PYSIDE6:
                     threading.Thread(target=self.discord_rpc.clear_and_disconnect, daemon=True).start()
                 return
             gid, first = sessions[0]
-            game_rec = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game_rec = self._get_game_by_id(gid)
             src_name = game_rec.get("source", "") if game_rec else ""
             gname = first.get("name", "Game")
             start_ts = int(first.get("start", time.time()))
@@ -3996,7 +4000,7 @@ if HAS_PYSIDE6:
                     threading.Thread(target=run_action_command, args=(cmd, False, 12), daemon=True).start()
 
         def _run_post_exit_actions(self, gid: str, is_last_game: bool):
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             p_cmd = (game.get("post_exit_cmd") or "").strip() if game else ""
             g_cmd = (self.data["settings"].get("global_post_exit_cmd") or "").strip() if is_last_game else ""
             for cmd in (p_cmd, g_cmd):
@@ -4140,7 +4144,7 @@ if HAS_PYSIDE6:
             self._queue_missing_covers()
 
         def auto_detect_icon_for_game(self, gid: str):
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             found = auto_detect_game_icon(
@@ -4385,7 +4389,7 @@ if HAS_PYSIDE6:
                 self._queue_missing_covers()
 
         def backup_save_for_game(self, gid: str, auto: bool = False):
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             gname = game.get("name", "Game")
@@ -4436,9 +4440,11 @@ if HAS_PYSIDE6:
                 res = restore_library_backup_zip(Path(src), reg_path=self.reg_path)
                 self.data = res["data"]
                 self._invalidate_missing_cache()
+                self._rebuild_game_index()
                 _TILE_ICON_CACHE.clear()
                 _COVER_ART_CACHE.clear()
                 _COVER_DOM_COLOR_CACHE.clear()
+                clear_anim_image_cache()
                 self.apply_theme(self.data["settings"].get("theme", "purple"), persist=False, rerender=True)
                 self.notify(
                     f"Restored {res['games_count']} games & {res['restored_assets']} custom assets", "#22c55e"
@@ -4452,26 +4458,36 @@ if HAS_PYSIDE6:
                 w.start_edit()
 
         def rename_game(self, gid: str, new_name: str):
+            cleaned = (new_name or "").strip()
             g = self._get_game_by_id(gid)
-            if g is not None:
-                g["name"] = new_name
-                g["_search_key"] = new_name.lower()
+            if g is None or not cleaned or g.get("name") == cleaned:
+                return
+            g["name"] = cleaned
+            g["_search_key"] = cleaned.lower()
+            initials = "".join(word[0] for word in cleaned.split()[:2]).upper() or "G"
             tw = self._tile_widgets.get(gid)
             if tw is not None:
-                tw._initials = "".join(word[0] for word in new_name.split()[:2]).upper() or "G"
+                tw._initials = initials
                 tw.update()
+            row_w = self._list_row_widgets.get(gid)
+            if row_w is not None and hasattr(row_w, "_thumb"):
+                row_w._thumb.title = cleaned
+                row_w._thumb._initials = initials
+                row_w._thumb.update()
             self._save_data_async()
-            if self._is_inspector_open() and self.inspector._gid == gid:
+            if self.sort_combo.currentIndex() in (0, 1, 2):
+                if not self.update_tile_in_place(gid):
+                    self.render_games()
+            elif self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector.refresh_content()
-            self.set_status(f"Renamed to {new_name}")
+            self.set_status(f"Renamed to {cleaned}")
 
         def toggle_hidden(self, gid: str):
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    g["hidden"] = not g.get("hidden", False)
-                    self._save_data_async()
-                    self.refresh_ui(f"{'Hidden' if g['hidden'] else 'Unhidden'} {g['name']}")
-                    return
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                g["hidden"] = not g.get("hidden", False)
+                self._save_data_async()
+                self.refresh_ui(f"{'Hidden' if g['hidden'] else 'Unhidden'} {g['name']}")
 
         def relocate_game_exe(self, gid: str):
             exe_path, _ = QFileDialog.getOpenFileName(
@@ -4479,18 +4495,17 @@ if HAS_PYSIDE6:
             )
             if not exe_path:
                 return
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    g["exe_path"] = os.path.normpath(exe_path)
-                    g["install_dir"] = os.path.dirname(exe_path)
-                    g["install_size_bytes"] = 0
-                    configure_valorant_record(g)
-                    if self.data["settings"].get("force_high_gpu", True):
-                        self._apply_high_gpu_for_game(g)
-                    _TILE_ICON_CACHE.clear()
-                    self._save_data_async()
-                    self.refresh_ui(f"Relocated {g['name']}")
-                    return
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                g["exe_path"] = os.path.normpath(exe_path)
+                g["install_dir"] = os.path.dirname(exe_path)
+                g["install_size_bytes"] = 0
+                configure_valorant_record(g)
+                if self.data["settings"].get("force_high_gpu", True):
+                    self._apply_high_gpu_for_game(g)
+                _TILE_ICON_CACHE.clear()
+                self._save_data_async()
+                self.refresh_ui(f"Relocated {g['name']}")
 
         def change_local_artwork(self, gid: str, kind: str = "icon"):
             if kind == "icon":
@@ -4525,45 +4540,43 @@ if HAS_PYSIDE6:
                 except Exception:
                     saved_art = os.path.normpath(img_path)
             key = "icon_path" if kind == "icon" else "cover_path"
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    old_p = g.get(key, "")
-                    g[key] = saved_art
-                    evict_cached_cover_path(old_p)
-                    evict_cached_cover_path(saved_art)
-                    evict_cached_icon_path(old_p)
-                    evict_cached_icon_path(saved_art)
-                    self._save_data_async()
-                    if not self.update_tile_in_place(gid):
-                        self.refresh_ui(f"Updated {kind} for {g['name']}")
-                    else:
-                        self.set_status(f"Updated {kind} for {g['name']}")
-                    QTimer.singleShot(0, self._sync_power_state)
-                    return
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                old_p = g.get(key, "")
+                g[key] = saved_art
+                evict_cached_cover_path(old_p)
+                evict_cached_cover_path(saved_art)
+                evict_cached_icon_path(old_p)
+                evict_cached_icon_path(saved_art)
+                self._save_data_async()
+                if not self.update_tile_in_place(gid):
+                    self.refresh_ui(f"Updated {kind} for {g['name']}")
+                else:
+                    self.set_status(f"Updated {kind} for {g['name']}")
+                QTimer.singleShot(0, self._sync_power_state)
 
         def reset_cover_for_game(self, gid: str):
             """Clear a game's custom/cached cover art, stop any cover movie, and refresh the tile in place."""
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    old_p = g.get("cover_path", "")
-                    if not old_p:
-                        return
-                    self._release_tile_cover_handle(gid)
-                    g["cover_path"] = ""
-                    evict_cached_cover_path(old_p)
-                    self._save_data_async()
-                    if not self.update_tile_in_place(gid):
-                        self.refresh_ui(f"Reset cover for {g['name']}")
-                    else:
-                        self.set_status(f"Reset cover for {g['name']}")
+            g = self._get_game_by_id(gid)
+            if g is not None:
+                old_p = g.get("cover_path", "")
+                if not old_p:
                     return
+                self._release_tile_cover_handle(gid)
+                g["cover_path"] = ""
+                evict_cached_cover_path(old_p)
+                self._save_data_async()
+                if not self.update_tile_in_place(gid):
+                    self.refresh_ui(f"Reset cover for {g['name']}")
+                else:
+                    self.set_status(f"Reset cover for {g['name']}")
 
         def toggle_favorite(self, gid: str):
             self.sfx.play("click")
-            for g in self.data["games"]:
-                if g["id"] == gid:
-                    g["favorite"] = not g.get("favorite", False)
-                    break
+            g = self._get_game_by_id(gid)
+            if g is None:
+                return
+            g["favorite"] = not g.get("favorite", False)
             self._save_data_async()
             if not self.update_tile_in_place(gid):
                 self.render_games()
@@ -4574,7 +4587,7 @@ if HAS_PYSIDE6:
             if self._is_inspector_open() and self.inspector._gid == gid:
                 self.inspector._gid = ""
                 self.inspector.close_drawer()
-            removed_g = next((g for g in self.data["games"] if g["id"] == gid), None)
+            removed_g = self._get_game_by_id(gid)
             if removed_g is not None:
                 dkey = make_desktop_game_key(removed_g)
                 dismissed = self.data["settings"].setdefault("dismissed_desktop_keys", [])
@@ -4703,6 +4716,11 @@ def run_gui_smoke_test() -> int:
             win.set_view("list")
             app.processEvents()
             assert win.update_tile_in_place(g1["id"]) is True
+            win.rename_game(g1["id"], "   ")
+            assert g1["name"] == "Smoke Alpha"
+            win.rename_game(g1["id"], "Smoke Alpha Prime")
+            assert g1["name"] == "Smoke Alpha Prime" and g1["_search_key"] == "smoke alpha prime"
+            win.rename_game(g1["id"], "Smoke Alpha")
             win.set_view("grid")
             app.processEvents()
             set_active_motion_preset("fluid")

@@ -1,4 +1,5 @@
 """Modal dialogs mixin extracted from MainWindow for clean separation of concerns."""
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import html
 import os
@@ -876,7 +877,7 @@ if HAS_PYSIDE6:
             dlg.exec()
 
         def prompt_missing_game(self, gid: str):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             dlg = self._dark_dialog("Missing Game File", 450)
@@ -912,7 +913,7 @@ if HAS_PYSIDE6:
             dlg.exec()
 
         def download_artwork_dialog(self, gid: str):
-            game = next((g for g in self.data["games"] if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             t = self._cur_theme()
@@ -984,7 +985,7 @@ if HAS_PYSIDE6:
 
         def show_cover_picker_dialog(self, gid: str):
             """Visual Cover Picker modal showing 6-9 online & SteamGridDB (static + animated) cover candidates."""
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             self.sfx.play("click")
@@ -1044,6 +1045,8 @@ if HAS_PYSIDE6:
 
             thumb_labels = {}
             req_token = [0]
+            closed_flag = [False]
+            thumb_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gb_pick_thumb")
 
             def _clear_grid():
                 thumb_labels.clear()
@@ -1141,16 +1144,23 @@ if HAS_PYSIDE6:
                         thumb_labels[tkey] = img_lbl
                         t_url = cand.get("thumb_url") or cand.get("url") or ""
                         if t_url:
-                            def _load_thumb(tk=tkey, u=t_url):
+                            def _load_thumb(tk=tkey, u=t_url, expected_tok=cur_tok):
+                                if closed_flag[0] or req_token[0] != expected_tok:
+                                    return
                                 try:
                                     raw_b, _ = download_image_bytes(u, timeout=10, max_mb=15)
-                                    self.cover_thumb_ready.emit(tk, raw_b)
+                                    if not closed_flag[0] and req_token[0] == expected_tok:
+                                        self.cover_thumb_ready.emit(tk, raw_b)
                                 except Exception:
-                                    try:
-                                        self.cover_thumb_ready.emit(tk, b"")
-                                    except RuntimeError:
-                                        pass
-                            threading.Thread(target=_load_thumb, daemon=True).start()
+                                    if not closed_flag[0] and req_token[0] == expected_tok:
+                                        try:
+                                            self.cover_thumb_ready.emit(tk, b"")
+                                        except RuntimeError:
+                                            pass
+                            try:
+                                thumb_pool.submit(_load_thumb)
+                            except RuntimeError:
+                                pass
                 except RuntimeError:
                     pass
 
@@ -1178,6 +1188,12 @@ if HAS_PYSIDE6:
             self.cover_thumb_ready.connect(_on_thumb_ready)
 
             def _disc_picker(_r=None):
+                closed_flag[0] = True
+                req_token[0] += 1
+                try:
+                    thumb_pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
                 for sig, fn in ((self.cover_picker_results, _on_results_ready), (self.cover_thumb_ready, _on_thumb_ready)):
                     try:
                         sig.disconnect(fn)
@@ -1192,7 +1208,7 @@ if HAS_PYSIDE6:
 
         def show_save_restore_dialog(self, gid: str):
             """1-Click Save Backup Restore dialog (creates a safety snapshot of current saves before restoring)."""
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             self.sfx.play("click")
@@ -1345,9 +1361,9 @@ if HAS_PYSIDE6:
                 "QSlider::handle:horizontal:hover { background: #ffffff; }"
             )
             sec_btn_ss = (
-                "QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #353352; border-radius: 8px; "
+                f"QPushButton {{ background: #232238; color: {t['btn']}; border: 1px solid #353352; border-radius: 8px; "
                 "padding: 0 12px; font-size: 12px; font-weight: 600; }"
-                "QPushButton:hover { background: #312f4f; }"
+                f"QPushButton:hover {{ background: {t['soft']}; border-color: {t['accent']}; color: #ffffff; }}"
             )
             cb_w = 224
 
@@ -2211,7 +2227,10 @@ if HAS_PYSIDE6:
             b_csv.setFixedHeight(36)
             b_csv.setEnabled(bool(slog))
             b_csv.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_csv.setStyleSheet("QPushButton { background: #1c1b2e; color: #e9d5ff; border: 1px solid #353352; border-radius: 9px; padding: 0 14px; font-weight: 600; } QPushButton:hover { background: #292642; }")
+            b_csv.setStyleSheet(
+                f"QPushButton {{ background: #1c1b2e; color: {t['btn']}; border: 1px solid #353352; border-radius: 9px; padding: 0 14px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {t['soft']}; border-color: {t['accent']}; color: #ffffff; }}"
+            )
 
             def _export_csv():
                 stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
@@ -2239,7 +2258,7 @@ if HAS_PYSIDE6:
 
         def edit_game_playtime_dialog(self, gid: str):
             """Manual Playtime Editor dialog to set hours and minutes for any game."""
-            game = next((g for g in self.data.get("games", []) if g["id"] == gid), None)
+            game = self._get_game_by_id(gid)
             if not game:
                 return
             t = self._cur_theme()
@@ -2569,7 +2588,10 @@ if HAS_PYSIDE6:
             b_stor = QPushButton("Storage Analyzer...")
             b_stor.setFixedHeight(36)
             b_stor.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_stor.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 9px; padding: 0 12px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_stor.setStyleSheet(
+                f"QPushButton {{ background: #232238; color: {t['btn']}; border: 1px solid #353352; border-radius: 9px; padding: 0 12px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {t['soft']}; border-color: {t['accent']}; color: #ffffff; }}"
+            )
             b_stor.clicked.connect(lambda: (dlg.accept(), self.show_storage_analyzer_dialog()))
 
             b_miss = QPushButton("Missing Games...")
@@ -3113,7 +3135,7 @@ if HAS_PYSIDE6:
                 ),
                 (
                     "Useful Shortcuts & Hotkeys",
-                    "Ctrl+Alt+G: Summon/hide launcher  •  Ctrl+Alt+Backspace: Frozen-Game Rescue  •  Ctrl+F: Search  •  Ctrl+R / F5: Refresh  •  Ctrl+,: Settings  •  Ctrl+Scroll: Zoom tiles  •  Middle-Click: Game Inspector  •  Double-Click Title: Rename."
+                    "Ctrl+Alt+G: Summon/hide launcher  •  Ctrl+Alt+Backspace: Frozen-Game Rescue  •  Ctrl+F / Ctrl+K / /: Search (supports multi-word queries)  •  Arrows / Home / End / PgUp / PgDn: Navigate  •  Enter: Launch  •  I / Space: Game Inspector  •  F: Favorite  •  Esc: Clear selection / search  •  Ctrl+R / F5: Refresh  •  Ctrl+,: Settings  •  Ctrl+Scroll: Zoom tiles  •  Double-Click Title: Rename."
                 ),
             ]
             for heading, desc in sections:
@@ -3210,7 +3232,10 @@ if HAS_PYSIDE6:
             b_gh = QPushButton("Open GitHub")
             b_gh.setFixedHeight(36)
             b_gh.setCursor(Qt.CursorShape.PointingHandCursor)
-            b_gh.setStyleSheet("QPushButton { background: #232238; color: #e9d5ff; border: 1px solid #3b3363; border-radius: 9px; padding: 0 14px; font-weight: 600; } QPushButton:hover { background: #312f4f; }")
+            b_gh.setStyleSheet(
+                f"QPushButton {{ background: #232238; color: {t['btn']}; border: 1px solid #353352; border-radius: 9px; padding: 0 14px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {t['soft']}; border-color: {t['accent']}; color: #ffffff; }}"
+            )
             b_gh.clicked.connect(lambda: webbrowser.open(f"https://github.com/{GITHUB_REPO}"))
 
             b_upd = QPushButton("Check Updates")

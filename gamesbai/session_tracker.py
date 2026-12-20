@@ -78,12 +78,20 @@ class _SharedSessionMonitor:
             self._running = False
             items = list(self._entries.values())
             self._entries.clear()
+            thr = self._thread
+            self._thread = None
+            wake_evt = self._wake_evt
+        if wake_evt:
+            signal_win32_event(wake_evt)
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=0.5)
         for it in items:
             close_win32_handle(it["handle"])
-        if self._wake_evt:
-            signal_win32_event(self._wake_evt)
-            close_win32_handle(self._wake_evt)
+        with self._lock:
+            wake_close = self._wake_evt
             self._wake_evt = None
+        if wake_close:
+            close_win32_handle(wake_close)
 
     def _loop(self):
         while True:
@@ -448,7 +456,7 @@ class SessionTrackerMixin:
                     working_dir=working_dir,
                 )
                 if not ok:
-                    if gid in self.running_sessions:
+                    if not self._quitting and gid in self.running_sessions:
                         self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
                     return
                 if use_watch and not self._is_session_stopped(gid):
@@ -459,13 +467,19 @@ class SessionTrackerMixin:
                     if found:
                         if close_wrapper_on_exit and launched_pid[0] > 0 and not self._is_session_stopped(gid):
                             terminate_wrapper_pid_gracefully(launched_pid[0], exe_path)
-                        if gid in self.running_sessions:
+                        if not self._quitting and gid in self.running_sessions:
                             self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                         return
+                    sess_ev = (self.running_sessions.get(gid) or {}).get("stop_event")
+                    if launched_pid[0] > 0 and not self._is_session_stopped(gid):
+                        wait_for_pid_exit_or_event(
+                            launched_pid[0],
+                            stop_event=sess_ev,
+                            stop_check=lambda: self._is_session_stopped(gid),
+                            poll_fallback_sec=0.35,
+                        )
                     wrapper_name = os.path.basename(exe_path)
-                    while wrapper_name and is_process_running_by_name(wrapper_name):
-                        if self._is_session_stopped(gid):
-                            break
+                    while wrapper_name and not self._is_session_stopped(gid) and is_process_running_by_name(wrapper_name):
                         time.sleep(0.35)
                 else:
                     found_c, c_el = self._monitor_wrapper_and_auto_child(
@@ -473,7 +487,7 @@ class SessionTrackerMixin:
                         cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=None,
                     )
                     if found_c:
-                        if gid in self.running_sessions:
+                        if not self._quitting and gid in self.running_sessions:
                             self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
                         return
             else:
@@ -507,9 +521,17 @@ class SessionTrackerMixin:
                     if found:
                         if close_wrapper_on_exit and not self._is_session_stopped(gid):
                             terminate_wrapper_pid_gracefully(proc.pid, norm_exe)
-                        if gid in self.running_sessions:
+                        if not self._quitting and gid in self.running_sessions:
                             self.game_finished.emit(gid, gname, w_el, self._is_session_rescued(gid))
                         return
+                    if sys.platform == "win32" and proc.poll() is None and not self._is_session_stopped(gid):
+                        sess_ev = (self.running_sessions.get(gid) or {}).get("stop_event")
+                        wait_for_pid_exit_or_event(
+                            proc.pid,
+                            stop_event=sess_ev,
+                            stop_check=lambda: self._is_session_stopped(gid),
+                            poll_fallback_sec=0.35,
+                        )
                     while proc.poll() is None and not self._is_session_stopped(gid):
                         time.sleep(0.35)
                 elif sys.platform == "win32":
@@ -518,17 +540,17 @@ class SessionTrackerMixin:
                         cpu_priority, cpu_affinity, close_wrapper_on_exit, wrapper_proc=proc,
                     )
                     if found_c:
-                        if gid in self.running_sessions:
+                        if not self._quitting and gid in self.running_sessions:
                             self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
                         return
                 else:
                     while proc.poll() is None and not self._is_session_stopped(gid):
                         time.sleep(0.35)
         except Exception:
-            if gid in self.running_sessions:
+            if not self._quitting and gid in self.running_sessions:
                 self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
             return
-        if gid in self.running_sessions:
+        if not self._quitting and gid in self.running_sessions:
             self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
 
     def _watch_steam_game(

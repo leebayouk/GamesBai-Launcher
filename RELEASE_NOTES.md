@@ -1,3 +1,24 @@
+### What's New in v7.8.0
+
+* **Process Safety, Handle-Leak Fixes & Event-Driven Cleanup**
+  - **Shutdown & Quitting Guards (`_run_local_game`):** Added `not self._quitting` guards on all `game_finished.emit()` exits inside `_run_local_game()` so closing GamesBai while a local game is tracked never fires late Qt signals.
+  - **Zero Handle Leaks on Failed Launches:** Failed Steam and URI launch paths in `launch_game()` now call `_cleanup_session_handles(gid)` before popping the session entry, preventing leaked Win32 `stop_event` handles.
+  - **Thread-Safe `_SharedSessionMonitor.shutdown()`:** Signals the wake event and briefly joins the hub thread before closing Win32 handles so `WaitForMultipleObjects` never races with handle teardown.
+  - **Event-Driven Wrapper Timeout Wait:** Replaced the 0.35s polling loop after a `use_watch` timeout in `_run_local_game()` with `wait_for_pid_exit_or_event()` on Windows.
+* **O(1) Library Lookups, Rename & Backup Fixes**
+  - **O(1) Game Index Everywhere:** Replaced remaining linear `self.data["games"]` scans across `MainWindow`, `DialogsMixin`, and `GameInspectorDrawer` (`_get_game()`) with O(1) `_get_game_by_id()` lookups.
+  - **Clean Inline Rename (`rename_game`):** Now ignores blank or unchanged names, syncs List View thumbnail initials in place, and re-sorts automatically when an alphabetical sort mode is active.
+  - **Complete Backup Restore Cache Reset:** `restore_library_backup_dialog()` now rebuilds `_games_by_id` and clears the memoized animated-image header cache alongside icon/cover/color caches.
+  - **Bounded Cover Picker Worker Pool:** Replaced per-thumbnail daemon thread bursts in `show_cover_picker_dialog()` with a bounded 4-worker `ThreadPoolExecutor` that cancels pending futures immediately on dialog close or re-search.
+* **UI Theme Cohesion, Docs & CI Modernization**
+  - **Zero Hardcoded Purple Leaks:** Synced the sidebar brand title hover color, initial search/batch bar styles, and secondary action buttons in Settings, Playtime, Diagnose, and About to the active theme palette.
+  - **Updated Feature Guide Hotkeys:** Documented `/`, `Ctrl+K`, `Home`/`End`/`PageUp`/`PageDown`, `I`/`Space`, `F`, and `Esc` inside the in-app Feature Guide.
+  - **GitHub Actions v7 + Pip Caching:** Upgraded `.github/workflows/release.yml` to `actions/checkout@v7` and `actions/setup-python@v7` with `cache: 'pip'` for faster, modern Node 24 Windows release builds.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **160 groups** (`#156`–`#160`), added rename validation checks to `--gui-smoke-test`, and eliminated broken-pipe stderr noise in test `#122` without weakening any test.
+
+---
+
 ### What's New in v7.7.0
 
 * **Persistent Virtualization & Rendering Pipeline**

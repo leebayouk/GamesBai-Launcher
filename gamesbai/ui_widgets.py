@@ -4228,8 +4228,15 @@ if HAS_PYSIDE6:
             self.update()
             return True
 
+        def _get_game(self):
+            if not self._gid:
+                return None
+            if hasattr(self._win, "_get_game_by_id"):
+                return self._win._get_game_by_id(self._gid)
+            return next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+
         def refresh_content(self):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             if not g:
                 return
             t = self._win._cur_theme()
@@ -4437,7 +4444,7 @@ if HAS_PYSIDE6:
                 self.refresh_content()
 
         def _on_auto_save_bak_toggled(self, val: bool):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             if g:
                 g["auto_backup_saves"] = bool(val)
                 self._win._save_data_async()
@@ -4477,7 +4484,7 @@ if HAS_PYSIDE6:
         def _browse_working_dir(self):
             start_dir = os.path.expandvars(self._cwd_edit.text().strip())
             if not start_dir or not os.path.isdir(start_dir):
-                g = self._win._get_game_by_id(self._gid) if hasattr(self._win, "_get_game_by_id") else None
+                g = self._get_game()
                 start_dir = (g.get("install_dir") or os.path.dirname(g.get("exe_path", ""))) if g else ""
             folder = QFileDialog.getExistingDirectory(self, "Select Working Directory", start_dir or "")
             if folder:
@@ -4501,9 +4508,7 @@ if HAS_PYSIDE6:
             prio_val = str(self._prio_combo.currentData() or "above_normal")
             aff_val = self._current_affinity_spec()
             self._aff_hint_lbl.setText(f"Active affinity: {format_cpu_affinity_summary(aff_val)}")
-            g = self._win._get_game_by_id(self._gid) if hasattr(self._win, "_get_game_by_id") else next(
-                (x for x in self._win.data.get("games", []) if x["id"] == self._gid), None
-            )
+            g = self._get_game()
             if g is not None:
                 changed = (
                     g.get("launch_args", "") != txt
@@ -4530,14 +4535,14 @@ if HAS_PYSIDE6:
                     self._win.notify("Saved launch & CPU settings")
 
         def _on_gpu_toggled(self, val: bool):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             gfx_exe = resolve_graphics_target_exe(g) if g else ""
             if g and gfx_exe:
                 set_app_graphics_pref(gfx_exe, "high_perf_gpu", val)
                 self._win.notify(f"High-Perf GPU {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_hdr_toggled(self, val: bool):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             gfx_exe = resolve_graphics_target_exe(g) if g else ""
             if g and gfx_exe:
                 set_app_graphics_pref(gfx_exe, "auto_hdr", val)
@@ -4546,7 +4551,7 @@ if HAS_PYSIDE6:
                 self._win.notify(f"Win11 Auto HDR {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _on_wopt_toggled(self, val: bool):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             gfx_exe = resolve_graphics_target_exe(g) if g else ""
             if g and gfx_exe:
                 set_app_graphics_pref(gfx_exe, "windowed_opt", val)
@@ -4557,14 +4562,14 @@ if HAS_PYSIDE6:
                 self._win.toggle_run_as_admin(self._gid, val)
 
         def _on_wrap_toggled(self, val: bool):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             if g:
                 g["close_wrapper_on_exit"] = bool(val)
                 self._win._save_data_async()
                 self._win.notify(f"Close launcher on exit {'enabled' if val else 'disabled'} for {g['name']}")
 
         def _open_folder(self):
-            g = next((x for x in self._win.data.get("games", []) if x["id"] == self._gid), None)
+            g = self._get_game()
             if not g:
                 return
             idir = (g.get("install_dir") or "").strip()

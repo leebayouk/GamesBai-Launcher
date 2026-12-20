@@ -1,4 +1,4 @@
-"""Automated 155-group self-test suite for GamesBai Launcher."""
+"""Automated 160-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -218,7 +218,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.7.0 GamesBai Launcher test suite (155 groups)...")
+    print("Running v7.8.0 GamesBai Launcher test suite (160 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1584,7 +1584,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.7.0"
+        assert APP_VERSION == "7.8.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -2248,7 +2248,10 @@ def run_self_tests() -> int:
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(big_webp_18mb)))
                 self.end_headers()
-                self.wfile.write(big_webp_18mb)
+                try:
+                    self.wfile.write(big_webp_18mb)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
         with socketserver.TCPServer(("127.0.0.1", 0), _MockBigWebp) as srv_bw:
             port_bw = srv_bw.server_address[1]
             t_bw = threading.Thread(target=srv_bw.serve_forever, daemon=True)
@@ -3010,11 +3013,57 @@ def run_self_tests() -> int:
         assert 'QKeySequence("Ctrl+K")' in _mw_txt and "compute_store_filter_counts(" in _mw_txt
         assert "QSlider::sub-page:horizontal" in _mw_txt and "self._virtual_grid.rebalance_anim_budget(" in _mw_txt
 
+        # 156. _SharedSessionMonitor Safe Shutdown Join & _run_local_game Quitting Guards / Event-Driven Wait
+        from .session_tracker import _SharedSessionMonitor
+        sm_test = _SharedSessionMonitor()
+        assert sm_test.register("g1", 0, lambda: None) is False
+        sm_test.unregister("g1")
+        sm_test.shutdown()
+        sm_test.shutdown()  # Idempotent double shutdown
+        assert "thr.join(timeout=0.5)" in _st_txt
+        assert _st_txt.count("if not self._quitting and gid in self.running_sessions:") >= 11
+        assert _st_txt.count("wait_for_pid_exit_or_event(") >= 3
+
+        # 157. Launch Failure Handle Cleanup & Backup Restore Cache/Index Integrity
+        assert _mw_txt.count("self._cleanup_session_handles(") >= 4 and _mw_txt.count("self._cleanup_session_handles(gid)") >= 3
+        assert "clear_anim_image_cache()" in _mw_txt and _mw_txt.count("clear_anim_image_cache()") >= 3
+        restore_blk_start = _mw_txt.index("def restore_library_backup_dialog(self):")
+        restore_blk = _mw_txt[restore_blk_start : restore_blk_start + 1200]
+        assert "self._rebuild_game_index()" in restore_blk and "clear_anim_image_cache()" in restore_blk
+
+        # 158. O(1) _get_game_by_id Adoption Across MainWindow, DialogsMixin & GameInspectorDrawer
+        assert "def _get_game(self):" in _ui_txt
+        assert 'next((x for x in self._win.data.get("games"' in _ui_txt and _ui_txt.count('next((x for x in self._win.data.get("games"') == 1
+        assert _mw_txt.count("self._get_game_by_id(") >= 18
+        assert _dlg_txt.count("self._get_game_by_id(") >= 5
+        assert 'next((g for g in self.data' not in _mw_txt
+        assert 'next((g for g in self.data' not in _dlg_txt
+
+        # 159. rename_game Validation / List Sync / Re-Sort & Bounded Cover Picker Pool Cancellation
+        rename_start = _mw_txt.index("def rename_game(self, gid: str, new_name: str):")
+        rename_blk = _mw_txt[rename_start : rename_start + 1000]
+        assert 'cleaned = (new_name or "").strip()' in rename_blk
+        assert "row_w._thumb._initials = initials" in rename_blk
+        assert "if self.sort_combo.currentIndex() in (0, 1, 2):" in rename_blk
+        assert "ThreadPoolExecutor(max_workers=4, thread_name_prefix=" in _dlg_txt
+        assert "thumb_pool.shutdown(wait=False, cancel_futures=True)" in _dlg_txt
+
+        # 160. Full Theme Consistency (Zero Hardcoded Purple Leaks), Feature Guide Hotkeys & CI v7 Workflow
+        assert "#e9d5ff" not in _mw_txt and "#e9d5ff" not in _dlg_txt
+        assert "#4b4775" not in _mw_txt and "#4c1d95" not in _mw_txt
+        assert "self.brand_title_btn" in _mw_txt
+        assert "Ctrl+K / /" in _dlg_txt and "I / Space: Game Inspector" in _dlg_txt
+        _wf_p = _pkg_dir.parent / ".github" / "workflows" / "release.yml"
+        if _wf_p.is_file():
+            _wf_txt = _wf_p.read_text(encoding="utf-8")
+            assert "actions/checkout@v7" in _wf_txt and "actions/setup-python@v7" in _wf_txt
+            assert "cache: 'pip'" in _wf_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 155 v7.7.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 160 v7.8.0 AUTOMATED TEST GROUPS PASSED!")
     return 0
