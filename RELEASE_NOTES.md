@@ -1,3 +1,27 @@
+### What's New in v7.9.1
+
+* **Gacha Launcher Detector Bug Fixes & Hardening**
+  - **Desktop Auto-Scan Detection & Dismiss Keys:** Added `detect_gacha_profile()` recognition to `classify_desktop_entry_as_game()` and `gacha:{profile}` keys to `make_desktop_game_key()`, plus passed `gacha_profile` inside `scan_desktop_for_games()` so Desktop Scan reliably finds Silver Palace, Wuthering Waves, Arknights: Endfield, and multiple HoYoPlay shortcuts without collapsing or cross-dismissing them.
+  - **Runtime Launch Auto-Redirect for Existing Library Entries:** Added gacha profile auto-redirect fallback to `build_launch_plan()` and legacy-entry matching to `is_duplicate_game()`, so games added before v7.9.0 automatically launch via their official launcher, track `watch_exe`, and avoid duplicates when re-scanned.
+  - **True Shipping GPU Target Over Stub Wrappers:** Fixed `find_gacha_shipping_exe()` so adding stub wrappers like `Wuthering Waves.exe` or `SilverPalaceClient.exe` still resolves `Client-Win64-Shipping.exe` / `SilverPalaceClient-Win64-Shipping.exe` for Windows High-Perf GPU and Auto HDR rules.
+  - **Safe Generic Launcher Parent Guard:** Prevented `find_gacha_launcher_exe()` from picking up an unrelated game's generic `launcher.exe` in a shared parent directory (e.g., `D:\Games\launcher.exe`) while still supporting versioned subfolders and unique launcher binaries.
+  - **Clean Profile Paths:** Removed duplicate path entries in `GACHA_LAUNCHER_PROFILES["arknights_endfield"]` and expanded `GAME_PATH_HINTS` with Silver Palace, GRYPHLINK, and HoYoPlay folders.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **166 groups** (`#164`–`#166`) verifying Desktop Scan gacha classification/deduplication, stub-to-shipping GPU resolution, unrelated parent `launcher.exe` isolation, and runtime `build_launch_plan()` redirect.
+
+---
+
+### What's New in v7.9.0
+
+* **Gacha Game Launcher Auto-Detector (Riot/VALORANT-Style Integration)**
+  - **Automatic Official Launcher Linking (`configure_gacha_launcher_record`):** Adding either the game/shipping `.exe` or the launcher shortcut for **Silver Palace** (`SilverPalaceClient-Win64-Shipping.exe` -> `SilverPalaceLauncherGlobal.exe`, including versioned subfolders like `1.2.x.x`), **Wuthering Waves** (`Client-Win64-Shipping.exe` -> `launcher.exe` / `launcher_main.exe`), **Arknights: Endfield** (`Endfield.exe` -> `Gryphlink.exe`), **Genshin Impact**, **Honkai: Star Rail**, or **Zenless Zone Zero** (`HoYoPlay/launcher.exe`) automatically links the official launcher while preserving the game's real icon, clean display name, install folder, and accurate `watch_exe` playtime tracking.
+  - **True Rendering GPU Target (`resolve_graphics_target_exe`):** Windows High-Performance GPU, Auto HDR, and Windowed Game Optimizations automatically target the real rendering binary (`SilverPalaceClient-Win64-Shipping.exe`, `Client-Win64-Shipping.exe`, `Endfield.exe`, etc.) instead of the launcher wrapper.
+  - **IPC Handoff-Safe Session Tracking & Smart Deduplication:** Added gacha launcher keep-alive process lists to `SessionTrackerMixin._build_wrapper_alive_exes()`, allowed distinct games sharing a multi-game launcher like HoYoPlay (`launcher.exe`) to coexist cleanly via `gacha_profile`, and guarded generic filenames (`Client-Win64-Shipping.exe`, `launcher.exe`) with path/name keyword checks for zero false positives.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **163 groups** (`#161`–`#163`) covering Silver Palace versioned launcher discovery, Wuthering Waves, Arknights: Endfield, HoYoPlay shared-launcher deduplication, GPU target resolution, wrapper-alive tracking, and zero false positives on unrelated Unreal Engine games.
+
+---
+
 ### What's New in v7.8.0
 
 * **Process Safety, Handle-Leak Fixes & Event-Driven Cleanup**

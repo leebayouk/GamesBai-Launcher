@@ -163,6 +163,7 @@ def normalize_data_schema(raw: dict) -> dict:
         g.setdefault("env_vars", "")
         g.setdefault("launch_uri", "")
         g.setdefault("riot_product", "")
+        g.setdefault("gacha_profile", "")
         g.setdefault("watch_exe", "")
         g.setdefault("close_wrapper_on_exit", False)
         g.setdefault("save_dir", "")

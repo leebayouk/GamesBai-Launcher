@@ -9,6 +9,7 @@ import time
 from .constants import (
     ABOVE_NORMAL_PRIORITY_CLASS,
     CPU_PRIORITY_FLAGS,
+    GACHA_LAUNCHER_PROFILES,
 )
 from .win32_api import (
     Win32JobTracker,
@@ -177,6 +178,13 @@ class SessionTrackerMixin:
             for extra in ("RiotClientServices.exe", "RiotClientUx.exe", "VALORANT.exe"):
                 if extra.lower() not in {x.lower() for x in out}:
                     out.append(extra)
+        for _gcfg in GACHA_LAUNCHER_PROFILES.values():
+            w_match = low_watch and low_watch == _gcfg["watch_exe"].lower()
+            l_match = low_base in _gcfg.get("unique_launcher_exes", ())
+            if w_match or l_match:
+                for extra in _gcfg.get("wrapper_alive_exes", ()):
+                    if extra.lower() not in {x.lower() for x in out}:
+                        out.append(extra)
         return tuple(out)
 
     def _wait_for_watch_exe(

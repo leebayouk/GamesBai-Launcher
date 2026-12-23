@@ -9,6 +9,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .constants import GACHA_LAUNCHER_PROFILES
+
 from .constants import RIOT_PRODUCT_WATCH_MAP, winreg
 from .win32_api import get_steam_path, norm_path_key
 
@@ -1083,3 +1085,272 @@ def apply_steam_playtime_map(games: list, playtime_map: dict) -> int:
             updated += 1
     return updated
 
+
+def _find_case_insensitive_file(directory: Path, lower_names: tuple) -> str:
+    """Find a file matching any lowercase name in `lower_names` case-insensitively."""
+    if not directory.is_dir():
+        return ""
+    try:
+        entries = {p.name.lower(): p for p in directory.iterdir() if p.is_file()}
+    except OSError:
+        return ""
+    for lname in lower_names:
+        hit = entries.get(lname)
+        if hit is not None:
+            return os.path.normpath(str(hit))
+    return ""
+
+
+def detect_gacha_profile(exe_path: str = "", game_name: str = "", install_dir: str = "") -> str:
+    """Identify a known gacha game profile (Silver Palace, Wuthering Waves, Arknights: Endfield, HoYoPlay titles).
+    Requires path/name keyword confirmation for generic binaries like launcher.exe or Client-Win64-Shipping.exe
+    to guarantee zero false positives on unrelated UE4/UE5 titles.
+    """
+    exe_s = str(exe_path or "").replace("\\", "/")
+    base = os.path.basename(exe_s).lower()
+    ctx = f"{exe_s} {install_dir or ''} {game_name or ''}".replace("\\", "/").lower()
+    for pkey, cfg in GACHA_LAUNCHER_PROFILES.items():
+        if base in cfg.get("unique_launcher_exes", ()):
+            return pkey
+        unique_g = cfg.get("unique_game_exes")
+        if unique_g is None:
+            unique_g = tuple(e for e in cfg.get("game_exes", ()) if e != "client-win64-shipping.exe")
+        if base in unique_g:
+            return pkey
+    for pkey, cfg in GACHA_LAUNCHER_PROFILES.items():
+        kws = cfg.get("path_keywords", ())
+        if not any(kw in ctx for kw in kws):
+            continue
+        if base in cfg.get("game_exes", ()) or base in cfg.get("launcher_exes", ()):
+            return pkey
+    return ""
+
+
+def find_gacha_install_dir(profile_key: str, hint_exe_path: str = "", install_dir: str = "") -> str:
+    """Resolve the game's root installation directory for a gacha profile."""
+    cfg = GACHA_LAUNCHER_PROFILES.get(profile_key)
+    if not cfg:
+        return ""
+    if hint_exe_path:
+        try:
+            p = Path(os.path.abspath(hint_exe_path))
+            for par in (p.parent, *p.parents[:5]):
+                for rel in cfg.get("shipping_rel_paths", ()):
+                    if (par / Path(rel)).is_file():
+                        return str(par)
+                if _find_case_insensitive_file(par, cfg.get("launcher_exes", ())):
+                    return str(par)
+            return str(p.parent)
+        except Exception:
+            pass
+    if install_dir and os.path.isdir(install_dir):
+        return os.path.normpath(install_dir)
+    return ""
+
+
+def find_gacha_shipping_exe(profile_key: str, install_dir: str = "", hint_exe_path: str = "") -> str:
+    """Locate the true game rendering/shipping executable for GPU rules and crisp icon extraction."""
+    cfg = GACHA_LAUNCHER_PROFILES.get(profile_key)
+    if not cfg:
+        return ""
+    game_exes = set(cfg.get("game_exes", ()))
+    watch_low = (cfg.get("watch_exe") or "").strip().lower()
+    hint_is_game = False
+    if hint_exe_path and os.path.isfile(hint_exe_path):
+        h_base = os.path.basename(hint_exe_path.replace("\\", "/")).lower()
+        if watch_low and h_base == watch_low:
+            return os.path.normpath(hint_exe_path)
+        hint_is_game = h_base in game_exes
+    roots = []
+    if install_dir and os.path.isdir(install_dir):
+        roots.append(Path(install_dir))
+    if hint_exe_path:
+        try:
+            hp = Path(os.path.abspath(hint_exe_path)).parent
+            roots.extend([hp, *hp.parents[:4]])
+        except Exception:
+            pass
+    seen = set()
+    for root in roots:
+        rk = norm_path_key(str(root))
+        if not rk or rk in seen:
+            continue
+        seen.add(rk)
+        for rel in cfg.get("shipping_rel_paths", ()):
+            cand = root / Path(rel)
+            if cand.is_file():
+                return os.path.normpath(str(cand))
+    if hint_is_game:
+        return os.path.normpath(hint_exe_path)
+    return ""
+
+
+def _scan_versioned_launcher_in_dir(root: Path, launcher_names: tuple) -> str:
+    """Check root and versioned subdirectories (e.g. 1.2.8.2345/) for an official gacha launcher executable."""
+    if not root.is_dir():
+        return ""
+    direct = _find_case_insensitive_file(root, launcher_names)
+    if direct:
+        return direct
+    try:
+        subdirs = [d for d in root.iterdir() if d.is_dir() and re.match(r"^\d+\.\d+", d.name)]
+    except OSError:
+        subdirs = []
+    def _ver_key(d: Path):
+        return tuple(int(x) for x in re.findall(r"\d+", d.name))
+    for sub in sorted(subdirs, key=_ver_key, reverse=True):
+        found = _find_case_insensitive_file(sub, launcher_names)
+        if found:
+            return found
+    return ""
+
+
+def find_gacha_launcher_exe(
+    profile_key: str,
+    hint_exe_path: str = "",
+    install_dir: str = "",
+    extra_search_roots: list = None,
+) -> str:
+    """Locate the official launcher executable for a gacha game (Silver Palace, Wuthering Waves, Endfield, HoYoPlay)."""
+    cfg = GACHA_LAUNCHER_PROFILES.get(profile_key)
+    if not cfg:
+        return ""
+    launcher_names = cfg.get("launcher_exes", ())
+    subfolders = cfg.get("launcher_subfolders", ())
+
+    if hint_exe_path and os.path.isfile(hint_exe_path):
+        if os.path.basename(hint_exe_path.replace("\\", "/")).lower() in launcher_names:
+            return os.path.normpath(hint_exe_path)
+
+    search_dirs = []
+    seen = set()
+
+    def _push_dir(d: Path):
+        try:
+            s = os.path.normpath(str(d))
+            k = norm_path_key(s)
+            if k and k not in seen:
+                seen.add(k)
+                search_dirs.append(Path(s))
+        except Exception:
+            pass
+
+    if hint_exe_path:
+        try:
+            cur = Path(os.path.abspath(hint_exe_path)).parent
+            for _ in range(6):
+                _push_dir(cur)
+                for sf in subfolders:
+                    _push_dir(cur / sf)
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+        except Exception:
+            pass
+
+    if install_dir:
+        try:
+            cur = Path(os.path.abspath(install_dir))
+            for _ in range(4):
+                _push_dir(cur)
+                for sf in subfolders:
+                    _push_dir(cur / sf)
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+        except Exception:
+            pass
+
+    for root in (extra_search_roots or ()):
+        r = Path(root)
+        _push_dir(r)
+        for sf in subfolders:
+            _push_dir(r / sf)
+
+    if extra_search_roots is None and sys.platform == "win32":
+        for drv in ("C:", "D:", "E:", "F:", "G:"):
+            for rel_root in cfg.get("common_roots", ()):
+                _push_dir(Path(f"{drv}\\{rel_root}"))
+
+    unique_launchers = tuple(cfg.get("unique_launcher_exes", ()))
+    generic_launchers = tuple(n for n in launcher_names if n not in unique_launchers)
+    trusted_kws = tuple(k.lower() for k in cfg.get("path_keywords", ())) + tuple(
+        sf.lower() for sf in subfolders
+    )
+    explicit_keys = {norm_path_key(os.path.normpath(str(r))) for r in (extra_search_roots or ())}
+
+    def _dir_allows_generic(d: Path) -> bool:
+        dk = norm_path_key(str(d))
+        if dk in explicit_keys:
+            return True
+        if any(kw and kw in dk for kw in trusted_kws):
+            return True
+        return False
+
+    for d in search_dirs:
+        if unique_launchers:
+            hit_u = _scan_versioned_launcher_in_dir(d, unique_launchers)
+            if hit_u:
+                return hit_u
+        if generic_launchers and _dir_allows_generic(d):
+            hit_g = _scan_versioned_launcher_in_dir(d, generic_launchers)
+            if hit_g:
+                return hit_g
+    return ""
+
+
+def configure_gacha_launcher_record(
+    rec: dict,
+    launcher_override: str = "",
+    extra_search_roots: list = None,
+) -> bool:
+    """Detect gacha games (Silver Palace, Wuthering Waves, Arknights: Endfield, HoYoPlay titles),
+    redirect launch to their official launcher when installed, preserve their real game icon and
+    install folder, and configure watch_exe to track the true game binary.
+    Returns True if the record was recognized and configured.
+    """
+    if not isinstance(rec, dict):
+        return False
+    if (rec.get("source") or "").strip().lower() in ("steam", "epic", "xbox"):
+        return False
+    exe_p = (rec.get("exe_path") or "").strip()
+    idir = (rec.get("install_dir") or "").strip()
+    pkey = (rec.get("gacha_profile") or "").strip().lower() or detect_gacha_profile(
+        exe_p, game_name=rec.get("name", ""), install_dir=idir
+    )
+    if pkey not in GACHA_LAUNCHER_PROFILES:
+        return False
+    cfg = GACHA_LAUNCHER_PROFILES[pkey]
+
+    orig_exe = exe_p
+    root_dir = find_gacha_install_dir(pkey, orig_exe, install_dir=idir)
+    if root_dir:
+        rec["install_dir"] = root_dir
+    ship_exe = find_gacha_shipping_exe(pkey, install_dir=root_dir or idir, hint_exe_path=orig_exe)
+
+    if not rec.get("icon_path") or not os.path.isfile(rec["icon_path"]):
+        icon_cands = []
+        if ship_exe:
+            icon_cands.append(ship_exe)
+        if orig_exe and os.path.isfile(orig_exe):
+            icon_cands.append(orig_exe)
+        for ic in icon_cands:
+            if os.path.isfile(ic):
+                rec["icon_path"] = os.path.normpath(ic)
+                break
+
+    low_name = (rec.get("name") or "").strip().lower()
+    if low_name in cfg.get("raw_names", ()):
+        rec["name"] = cfg["display_name"]
+        rec["_search_key"] = cfg["display_name"].lower()
+
+    launcher_exe = launcher_override or find_gacha_launcher_exe(
+        pkey, hint_exe_path=orig_exe, install_dir=root_dir or idir, extra_search_roots=extra_search_roots
+    )
+    if launcher_exe and os.path.isfile(launcher_exe):
+        rec["exe_path"] = os.path.normpath(launcher_exe)
+
+    rec["gacha_profile"] = pkey
+    if not (rec.get("watch_exe") or "").strip():
+        rec["watch_exe"] = cfg["watch_exe"]
+    return True

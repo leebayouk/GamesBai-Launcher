@@ -3114,8 +3114,8 @@ if HAS_PYSIDE6:
                     "If a game opens its own launcher first (like HoYoverse, Minecraft, or Riot Client), GamesBai automatically detects the real game spawned inside it and clears the ● PLAYING status the moment the game closes — even if the launcher window stays open. You can also click 'Stop Tracking' on the green Now Playing bar anytime, or enable 'Close launcher window when game exits' in Game Inspector / Settings."
                 ),
                 (
-                    "VALORANT / Riot Client Auto-Launcher",
-                    "Adding VALORANT.exe, VALORANT-Win64-Shipping.exe, or a VALORANT shortcut automatically launches through RiotClientServices.exe with live VALORANT arguments while keeping VALORANT's real icon, install folder, High-Perf GPU boost, and playtime tracking."
+                    "VALORANT & Gacha Launcher Auto-Detector",
+                    "Adding VALORANT, Silver Palace, Wuthering Waves, Arknights: Endfield, Genshin Impact, Honkai: Star Rail, or Zenless Zone Zero (either the shipping .exe or launcher shortcut) automatically links its official launcher (Riot Client, SilverPalaceLauncherGlobal, Kuro launcher, GRYPHLINK, HoYoPlay) while preserving the game's real icon, High-Perf GPU target, and playtime tracking on the real game binary."
                 ),
                 (
                     "Auto Icon Detector & Desktop Auto-Scan",

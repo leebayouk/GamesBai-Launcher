@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.8.0"
+APP_VERSION = "7.9.1"
 
 TARGET_FPS = 100
 
@@ -224,6 +224,154 @@ RIOT_PRODUCT_WATCH_MAP = {
     "lion": ("2XKO", "Lion-Win64-Shipping.exe"),
 }
 
+GACHA_LAUNCHER_PROFILES = {
+    "silver_palace": {
+        "display_name": "Silver Palace",
+        "watch_exe": "SilverPalaceClient-Win64-Shipping.exe",
+        "game_exes": ("silverpalaceclient-win64-shipping.exe", "silverpalaceclient.exe"),
+        "launcher_exes": ("silverpalacelauncherglobal.exe", "silverpalacelauncher.exe", "launcher.exe"),
+        "unique_launcher_exes": ("silverpalacelauncherglobal.exe", "silverpalacelauncher.exe"),
+        "path_keywords": ("silver palace", "silverpalace", "silverpalacelauncherglobal"),
+        "raw_names": (
+            "", "silverpalace", "silver palace", "silverpalaceclient",
+            "silverpalaceclient win64 shipping", "silverpalacelauncherglobal",
+            "silverpalacelauncher", "launcher",
+        ),
+        "shipping_rel_paths": (
+            "Silver Palace/SilverPalace/Binaries/Win64/SilverPalaceClient-Win64-Shipping.exe",
+            "SilverPalace/Binaries/Win64/SilverPalaceClient-Win64-Shipping.exe",
+            "Silver Palace/SilverPalaceClient.exe",
+            "SilverPalaceClient.exe",
+        ),
+        "launcher_subfolders": ("SilverPalaceLauncherGlobal", "Silver Palace"),
+        "wrapper_alive_exes": (
+            "SilverPalaceLauncherGlobal.exe", "SilverPalaceLauncher.exe",
+            "SilverPalaceClient.exe", "Launcher.exe",
+        ),
+        "common_roots": (
+            "SilverPalaceLauncherGlobal",
+            r"Program Files\SilverPalaceLauncherGlobal",
+            r"Games\SilverPalaceLauncherGlobal",
+        ),
+    },
+    "wuthering_waves": {
+        "display_name": "Wuthering Waves",
+        "watch_exe": "Client-Win64-Shipping.exe",
+        "game_exes": ("client-win64-shipping.exe", "wuthering waves.exe"),
+        "unique_game_exes": ("wuthering waves.exe",),
+        "launcher_exes": ("launcher.exe", "launcher_main.exe"),
+        "unique_launcher_exes": (),
+        "path_keywords": ("wuthering waves", "wutheringwaves", "wuwa", "krlauncher"),
+        "raw_names": (
+            "", "wuthering waves", "client win64 shipping", "launcher",
+            "launcher main", "wuthering waves game",
+        ),
+        "shipping_rel_paths": (
+            "Wuthering Waves Game/Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "Wuthering Waves Game/Wuthering Waves.exe",
+            "Wuthering Waves.exe",
+        ),
+        "launcher_subfolders": ("Wuthering Waves",),
+        "wrapper_alive_exes": (
+            "launcher.exe", "launcher_main.exe", "launcher_updater.exe", "Wuthering Waves.exe",
+        ),
+        "common_roots": (
+            "Wuthering Waves",
+            r"Program Files\Wuthering Waves",
+            r"Games\Wuthering Waves",
+        ),
+    },
+    "arknights_endfield": {
+        "display_name": "Arknights: Endfield",
+        "watch_exe": "Endfield.exe",
+        "game_exes": ("endfield.exe",),
+        "launcher_exes": ("gryphlink.exe", "launcher.exe"),
+        "unique_launcher_exes": ("gryphlink.exe",),
+        "path_keywords": ("endfield", "gryphlink", "arknights"),
+        "raw_names": (
+            "", "endfield", "endfield game", "arknights endfield", "gryphlink", "launcher",
+        ),
+        "shipping_rel_paths": (
+            "games/EndField Game/Endfield.exe",
+            "games/Endfield Game/Endfield.exe",
+            "EndField Game/Endfield.exe",
+            "Endfield.exe",
+        ),
+        "launcher_subfolders": ("GRYPHLINK", "Gryphlink", "Arknights Endfield"),
+        "wrapper_alive_exes": ("Gryphlink.exe", "Launcher.exe"),
+        "common_roots": (
+            "GRYPHLINK",
+            r"Program Files\GRYPHLINK",
+            r"Games\GRYPHLINK",
+        ),
+    },
+    "genshin_impact": {
+        "display_name": "Genshin Impact",
+        "watch_exe": "GenshinImpact.exe",
+        "game_exes": ("genshinimpact.exe", "yuanshen.exe"),
+        "launcher_exes": ("launcher.exe",),
+        "unique_launcher_exes": (),
+        "path_keywords": ("genshin impact", "genshinimpact", "yuanshen"),
+        "raw_names": ("", "genshinimpact", "genshin impact", "yuanshen", "launcher"),
+        "shipping_rel_paths": (
+            "Genshin Impact game/GenshinImpact.exe",
+            "Genshin Impact Game/GenshinImpact.exe",
+            "GenshinImpact.exe",
+            "YuanShen.exe",
+        ),
+        "launcher_subfolders": ("HoYoPlay", "Genshin Impact"),
+        "wrapper_alive_exes": ("launcher.exe", "HYP.exe", "HYPHelper.exe"),
+        "common_roots": (
+            r"Program Files\HoYoPlay",
+            "HoYoPlay",
+            r"Program Files\Genshin Impact",
+            "Genshin Impact",
+        ),
+    },
+    "honkai_star_rail": {
+        "display_name": "Honkai: Star Rail",
+        "watch_exe": "StarRail.exe",
+        "game_exes": ("starrail.exe",),
+        "launcher_exes": ("launcher.exe",),
+        "unique_launcher_exes": (),
+        "path_keywords": ("star rail", "starrail", "honkai"),
+        "raw_names": ("", "starrail", "honkai star rail", "launcher"),
+        "shipping_rel_paths": (
+            "Games/StarRail.exe",
+            "Star Rail Games/StarRail.exe",
+            "StarRail.exe",
+        ),
+        "launcher_subfolders": ("HoYoPlay", "Star Rail"),
+        "wrapper_alive_exes": ("launcher.exe", "HYP.exe", "HYPHelper.exe"),
+        "common_roots": (
+            r"Program Files\HoYoPlay",
+            "HoYoPlay",
+            r"Program Files\Star Rail",
+        ),
+    },
+    "zenless_zone_zero": {
+        "display_name": "Zenless Zone Zero",
+        "watch_exe": "ZenlessZoneZero.exe",
+        "game_exes": ("zenlesszonezero.exe",),
+        "launcher_exes": ("launcher.exe",),
+        "unique_launcher_exes": (),
+        "path_keywords": ("zenless", "zzz"),
+        "raw_names": ("", "zenlesszonezero", "zenless zone zero", "launcher"),
+        "shipping_rel_paths": (
+            "ZenlessZoneZero Game/ZenlessZoneZero.exe",
+            "ZenlessZoneZero.exe",
+        ),
+        "launcher_subfolders": ("HoYoPlay", "ZenlessZoneZero"),
+        "wrapper_alive_exes": ("launcher.exe", "HYP.exe", "HYPHelper.exe"),
+        "common_roots": (
+            r"Program Files\HoYoPlay",
+            "HoYoPlay",
+            r"Program Files\ZenlessZoneZero",
+        ),
+    },
+}
+
 STEAM_APPID_KNOWN_EXES = {
     # Valve / Source & Source 2
     "570": ("dota2.exe", ("game/bin/win64/dota2.exe", "game/bin/win32/dota2.exe")),
@@ -331,7 +479,8 @@ GAME_PATH_HINTS = (
     "/steamapps/common/", "/riot games/", "/epic games/", "/gog games/",
     "/gog galaxy/games/", "/ubisoft game launcher/games/", "/ea games/",
     "/origin games/", "/xboxgames/", "/windowsapps/", "/hoyoverse/",
-    "/mihoyo/", "/wuthering waves/", "/games/", "/binaries/win64/",
+    "/mihoyo/", "/hoyoplay/", "/wuthering waves/", "/silver palace/",
+    "/silverpalacelauncherglobal/", "/gryphlink/", "/games/", "/binaries/win64/",
     "/binaries/win32/", "/itch/apps/", "/minecraft", "/roblox",
 )
 

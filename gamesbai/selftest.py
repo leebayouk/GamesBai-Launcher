@@ -1,4 +1,4 @@
-"""Automated 160-group self-test suite for GamesBai Launcher."""
+"""Automated 166-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -24,6 +24,7 @@ from .constants import (
     DISCORD_IPC_OP_FRAME,
     DWMWA_SYSTEMBACKDROP_TYPE,
     FRAME_INTERVAL_MS,
+    GACHA_LAUNCHER_PROFILES,
     LEGACY_APP_REG_PATH,
     LIGHT_INTERVAL_MS,
     MAX_IMAGE_DOWNLOAD_MB,
@@ -104,6 +105,7 @@ from .core import (
     check_break_reminder,
     check_github_latest_release,
     clamp_window_geometry,
+    classify_desktop_entry_as_game,
     clean_maintenance_targets,
     clear_anim_image_cache,
     close_http_pool,
@@ -119,14 +121,17 @@ from .core import (
     compute_window_popup_frame,
     compute_virtual_grid_layout,
     compute_virtual_list_layout,
+    configure_gacha_launcher_record,
     configure_valorant_record,
     default_data,
+    detect_gacha_profile,
     detect_resize_edges,
     download_image_bytes,
     download_update_installer,
     ease_in_out_sine,
     ease_out_back,
     ease_out_cubic,
+    enrich_new_game_record,
     evict_disk_thumb_cache,
     exp_damp,
     export_library_backup_zip,
@@ -137,6 +142,8 @@ from .core import (
     filter_and_sort_games,
     find_duplicate_game_groups,
     find_main_exe,
+    find_gacha_launcher_exe,
+    find_gacha_shipping_exe,
     find_missing_games,
     find_riot_client_exe,
     find_spawned_child_game,
@@ -161,6 +168,7 @@ from .core import (
     list_game_save_backups,
     load_data,
     log_event,
+    make_desktop_game_key,
     make_game_record,
     merge_game_records,
     normalize_data_schema,
@@ -218,7 +226,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.8.0 GamesBai Launcher test suite (160 groups)...")
+    print("Running v7.9.1 GamesBai Launcher test suite (166 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1584,7 +1592,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.8.0"
+        assert APP_VERSION == "7.9.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3059,11 +3067,154 @@ def run_self_tests() -> int:
             assert "actions/checkout@v7" in _wf_txt and "actions/setup-python@v7" in _wf_txt
             assert "cache: 'pip'" in _wf_txt
 
+        # 161. Gacha Launcher Detector: Silver Palace (Versioned Launcher Subfolder + Shipping GPU Target)
+        sp_root = tmp_dir / "SilverPalaceLauncherGlobal"
+        sp_ver_old = sp_root / "1.2.7.1000"
+        sp_ver_new = sp_root / "1.2.8.2345"
+        sp_ship_dir = sp_root / "Silver Palace" / "SilverPalace" / "Binaries" / "Win64"
+        sp_ver_old.mkdir(parents=True)
+        sp_ver_new.mkdir(parents=True)
+        sp_ship_dir.mkdir(parents=True)
+        sp_l_old = sp_ver_old / "SilverPalaceLauncherGlobal.exe"
+        sp_l_new = sp_ver_new / "SilverPalaceLauncherGlobal.exe"
+        sp_ship = sp_ship_dir / "SilverPalaceClient-Win64-Shipping.exe"
+        for fp in (sp_l_old, sp_l_new, sp_ship):
+            fp.write_bytes(b"MZ" + b"\x00" * 512)
+        assert detect_gacha_profile(str(sp_ship)) == "silver_palace"
+        assert detect_gacha_profile(str(sp_l_new)) == "silver_palace"
+        sp_rec = make_game_record("SilverPalaceClient Win64 Shipping", str(sp_ship), "local", install_dir=str(sp_ship_dir))
+        enrich_new_game_record(sp_rec, gacha_search_roots=[str(sp_root)])
+        assert sp_rec["gacha_profile"] == "silver_palace"
+        assert sp_rec["name"] == "Silver Palace"
+        assert norm_path_key(sp_rec["exe_path"]) == norm_path_key(str(sp_l_new))
+        assert sp_rec["watch_exe"] == "SilverPalaceClient-Win64-Shipping.exe"
+        assert norm_path_key(sp_rec["icon_path"]) == norm_path_key(str(sp_ship))
+        assert norm_path_key(resolve_graphics_target_exe(sp_rec)) == norm_path_key(str(sp_ship))
+
+        # 162. Gacha Launcher Detector: Wuthering Waves & Arknights: Endfield + Zero False Positives on Generic UE4
+        ww_root = tmp_dir / "Wuthering Waves"
+        ww_ship_dir = ww_root / "Wuthering Waves Game" / "Client" / "Binaries" / "Win64"
+        ww_ship_dir.mkdir(parents=True)
+        ww_launcher = ww_root / "launcher.exe"
+        ww_ship = ww_ship_dir / "Client-Win64-Shipping.exe"
+        ww_launcher.write_bytes(b"MZ" + b"\x00" * 512)
+        ww_ship.write_bytes(b"MZ" + b"\x00" * 512)
+        ww_rec = make_game_record("Client Win64 Shipping", str(ww_ship), "local", install_dir=str(ww_ship_dir))
+        assert configure_gacha_launcher_record(ww_rec, extra_search_roots=[str(ww_root)]) is True
+        assert ww_rec["gacha_profile"] == "wuthering_waves"
+        assert ww_rec["name"] == "Wuthering Waves"
+        assert norm_path_key(ww_rec["exe_path"]) == norm_path_key(str(ww_launcher))
+        assert ww_rec["watch_exe"] == "Client-Win64-Shipping.exe"
+        assert norm_path_key(resolve_graphics_target_exe(ww_rec)) == norm_path_key(str(ww_ship))
+
+        ef_root = tmp_dir / "GRYPHLINK"
+        ef_game_dir = ef_root / "games" / "EndField Game"
+        ef_game_dir.mkdir(parents=True)
+        ef_launcher = ef_root / "Gryphlink.exe"
+        ef_exe = ef_game_dir / "Endfield.exe"
+        ef_launcher.write_bytes(b"MZ" + b"\x00" * 512)
+        ef_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        ef_rec = make_game_record("Endfield", str(ef_exe), "local", install_dir=str(ef_game_dir))
+        assert configure_gacha_launcher_record(ef_rec, extra_search_roots=[str(ef_root)]) is True
+        assert ef_rec["gacha_profile"] == "arknights_endfield"
+        assert ef_rec["name"] == "Arknights: Endfield"
+        assert norm_path_key(ef_rec["exe_path"]) == norm_path_key(str(ef_launcher))
+        assert ef_rec["watch_exe"] == "Endfield.exe"
+        assert norm_path_key(resolve_graphics_target_exe(ef_rec)) == norm_path_key(str(ef_exe))
+
+        # Generic UE4 Client-Win64-Shipping.exe outside Wuthering Waves must NOT be misclassified
+        gen_ue_dir = tmp_dir / "SomeOtherUEGame" / "Binaries" / "Win64"
+        gen_ue_dir.mkdir(parents=True)
+        gen_ue_exe = gen_ue_dir / "Client-Win64-Shipping.exe"
+        gen_ue_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        assert detect_gacha_profile(str(gen_ue_exe), game_name="Some Other UE Game") == ""
+
+        # 163. Gacha Deduplication (Shared HoYoPlay Launcher Allowed for Distinct Games) & Wrapper-Alive Exes
+        hoyo_root = tmp_dir / "HoYoPlay"
+        (hoyo_root / "Genshin Impact game").mkdir(parents=True)
+        (hoyo_root / "Games").mkdir(parents=True)
+        hoyo_l = hoyo_root / "launcher.exe"
+        gi_exe = hoyo_root / "Genshin Impact game" / "GenshinImpact.exe"
+        hsr_exe = hoyo_root / "Games" / "StarRail.exe"
+        for fp in (hoyo_l, gi_exe, hsr_exe):
+            fp.write_bytes(b"MZ" + b"\x00" * 512)
+        g_gi = make_game_record("GenshinImpact", str(gi_exe), "local")
+        g_hsr = make_game_record("StarRail", str(hsr_exe), "local")
+        assert configure_gacha_launcher_record(g_gi, extra_search_roots=[str(hoyo_root)]) is True
+        assert configure_gacha_launcher_record(g_hsr, extra_search_roots=[str(hoyo_root)]) is True
+        assert norm_path_key(g_gi["exe_path"]) == norm_path_key(str(hoyo_l))
+        assert norm_path_key(g_hsr["exe_path"]) == norm_path_key(str(hoyo_l))
+        hoyo_data = default_data()
+        assert add_game_if_unique(hoyo_data, g_gi) is True
+        assert add_game_if_unique(hoyo_data, g_hsr) is True  # Distinct gacha_profile sharing launcher.exe
+        assert add_game_if_unique(hoyo_data, dict(g_gi)) is False  # Same gacha_profile deduplicated
+        from .session_tracker import SessionTrackerMixin
+        _dummy_st = SessionTrackerMixin()
+        sp_alive = _dummy_st._build_wrapper_alive_exes(str(sp_l_new), "SilverPalaceClient-Win64-Shipping.exe")
+        assert "SilverPalaceLauncherGlobal.exe" in sp_alive and "SilverPalaceClient.exe" in sp_alive
+        ef_alive = _dummy_st._build_wrapper_alive_exes(str(ef_launcher), "Endfield.exe")
+        assert "Gryphlink.exe" in ef_alive
+        assert len(GACHA_LAUNCHER_PROFILES) >= 6
+
+        # 164. Gacha Desktop Scan Classification, Dismiss Keys & Multi-HoYoPlay Desktop Deduplication
+        ok_sp_d, plat_sp_d = classify_desktop_entry_as_game("Silver Palace", exe_path=str(sp_l_new), cwd=str(sp_ver_new))
+        assert ok_sp_d is True and plat_sp_d == "Gacha Launcher"
+        ok_ww_d, plat_ww_d = classify_desktop_entry_as_game("Wuthering Waves", exe_path=str(ww_launcher), cwd=str(ww_root))
+        assert ok_ww_d is True and plat_ww_d == "Gacha Launcher"
+        ok_ef_d, plat_ef_d = classify_desktop_entry_as_game("Arknights Endfield", exe_path=str(ef_launcher), cwd=str(ef_root))
+        assert ok_ef_d is True and plat_ef_d == "Gacha Launcher"
+        assert make_desktop_game_key(g_gi) == "gacha:genshin_impact"
+        assert make_desktop_game_key(g_hsr) == "gacha:honkai_star_rail"
+        assert make_desktop_game_key(g_gi) != make_desktop_game_key(g_hsr)
+
+        g_desk = tmp_dir / "gacha_desktop"
+        g_desk.mkdir(exist_ok=True)
+        lnk_gi = g_desk / "Genshin Impact.lnk"
+        lnk_hsr = g_desk / "Honkai Star Rail.lnk"
+        lnk_sp = g_desk / "Silver Palace.lnk"
+        for lf in (lnk_gi, lnk_hsr, lnk_sp):
+            lf.write_bytes(b"LNK")
+        g_lnk_map = {
+            norm_path_key(str(lnk_gi)): {"target": str(hoyo_l), "args": "", "icon": "", "cwd": str(hoyo_root)},
+            norm_path_key(str(lnk_hsr)): {"target": str(hoyo_l), "args": "", "icon": "", "cwd": str(hoyo_root)},
+            norm_path_key(str(lnk_sp)): {"target": str(sp_l_new), "args": "", "icon": "", "cwd": str(sp_ver_new)},
+        }
+        g_desk_found = scan_desktop_for_games(desktop_dirs=[g_desk], lnk_resolver=lambda _ps: g_lnk_map, steam_dir=tmp_dir / "no_st")
+        g_desk_profs = {r.get("gacha_profile") for r in g_desk_found}
+        assert {"genshin_impact", "honkai_star_rail", "silver_palace"}.issubset(g_desk_profs)
+
+        # 165. Gacha Stub -> True Shipping GPU Target & Guard Against Unrelated Parent launcher.exe
+        ww_stub = ww_root / "Wuthering Waves Game" / "Wuthering Waves.exe"
+        ww_stub.write_bytes(b"MZ" + b"\x00" * 512)
+        assert norm_path_key(find_gacha_shipping_exe("wuthering_waves", install_dir=str(ww_root), hint_exe_path=str(ww_stub))) == norm_path_key(str(ww_ship))
+        sp_stub = sp_root / "Silver Palace" / "SilverPalaceClient.exe"
+        sp_stub.write_bytes(b"MZ" + b"\x00" * 512)
+        assert norm_path_key(find_gacha_shipping_exe("silver_palace", install_dir=str(sp_root), hint_exe_path=str(sp_stub))) == norm_path_key(str(sp_ship))
+        # Unrelated launcher.exe in shared parent folder must NOT be picked up for Endfield
+        with tempfile.TemporaryDirectory() as iso_tmp:
+            shared_parent = Path(iso_tmp) / "SharedGamesRoot"
+            ef_iso_dir = shared_parent / "EndField Game"
+            ef_iso_dir.mkdir(parents=True)
+            unrelated_l = shared_parent / "launcher.exe"
+            ef_iso_exe = ef_iso_dir / "Endfield.exe"
+            unrelated_l.write_bytes(b"MZ" + b"\x00" * 512)
+            ef_iso_exe.write_bytes(b"MZ" + b"\x00" * 512)
+            assert find_gacha_launcher_exe("arknights_endfield", hint_exe_path=str(ef_iso_exe), install_dir=str(ef_iso_dir), extra_search_roots=[]) == ""
+
+        # 166. Runtime build_launch_plan Auto-Redirect & Legacy Pre-v7.9.0 Deduplication for Gacha Games
+        legacy_sp = make_game_record("Silver Palace", str(sp_ship), "local", install_dir=str(sp_root))
+        assert legacy_sp["gacha_profile"] == "" and legacy_sp["watch_exe"] == ""
+        lp_sp = build_launch_plan(legacy_sp, set())
+        assert lp_sp["action"] == "local"
+        assert norm_path_key(lp_sp["exe_path"]) == norm_path_key(str(sp_l_new))
+        assert lp_sp["watch_exe"] == "SilverPalaceClient-Win64-Shipping.exe"
+        assert is_duplicate_game([legacy_sp], str(sp_l_new), gacha_profile="silver_palace") is True
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 160 v7.8.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 166 v7.9.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

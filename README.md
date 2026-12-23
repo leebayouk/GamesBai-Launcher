@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.8.0-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.9.1-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-160%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-166%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v780) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v791) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,12 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.8.0
+## 🆕 What's New in v7.9.1
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| 🔧 **Gacha Detector Hardening & Desktop Scan Fixes (v7.9.1)** | Fixed Desktop Auto-Scan detection, `gacha:{profile}` dismiss keys, and multi-HoYoPlay deduplication for Silver Palace, Wuthering Waves, Arknights: Endfield, and HoYoPlay shortcuts; added runtime `build_launch_plan()` launcher redirect & legacy deduplication for pre-existing library entries; fixed `find_gacha_shipping_exe()` to target the real shipping renderer even when stub `.exe` wrappers are added; and guarded `find_gacha_launcher_exe()` against picking up unrelated generic `launcher.exe` files in shared parent folders (**166 automated test groups**). |
+| 🎯 **Gacha Game Launcher Auto-Detector (v7.9.0)** | Added Riot/VALORANT-style automatic launcher detection and tracking for **Silver Palace** (`SilverPalaceLauncherGlobal.exe` including versioned subfolders -> `SilverPalaceClient-Win64-Shipping.exe`), **Wuthering Waves** (`launcher.exe` / `launcher_main.exe` -> `Client-Win64-Shipping.exe`), **Arknights: Endfield** (`Gryphlink.exe` -> `Endfield.exe`), and **HoYoPlay** titles (**Genshin Impact**, **Honkai: Star Rail**, **Zenless Zone Zero**), automatically preserving real game icons, targeting the true shipping binary for High-Perf GPU/HDR rules, keeping session watchers alive across launcher IPC handoffs, and deduplicating cleanly even when multiple games share a launcher (**163 automated test groups**). |
 | 🛡️ **Handle-Leak & Shutdown Fixes, O(1) Lookups Everywhere, Bounded Cover Pool & CI v7 (v7.8.0)** | Added `not self._quitting` guards and event-driven `wait_for_pid_exit_or_event()` timeout fallback to `_run_local_game()`, fixed Win32 `stop_event` handle leaks on failed Steam/URI launches, made `_SharedSessionMonitor.shutdown()` thread-safe with join-before-close, replaced remaining O(N) single-game scans across `MainWindow`, `DialogsMixin`, and `GameInspectorDrawer` with O(1) `_get_game_by_id()`, fixed `rename_game()` blank validation + List View initials + alphabetical re-sorting, fixed `restore_library_backup_dialog()` cache/index refresh, bounded Cover Picker thumbnail downloads to a cancellable 4-worker pool, eliminated remaining hardcoded purple button colors across dialogs/sidebar, updated Feature Guide shortcuts, and upgraded GitHub Actions to `actions/checkout@v7` + `actions/setup-python@v7` with pip caching (**160 automated test groups**). |
 | ⚡ **Persistent Virtualization, Priority Decode Stack, Native List Rows & UI Cohesion (v7.7.0)** | Kept `VirtualizedTileGrid` and `VirtualizedListView` persistent across search/filter/sort with in-place widget pool reuse, upgraded `_AsyncThumbBridge` to a 3-worker LIFO priority stack + 192-entry LRU cache, converted `GameListRow` to native `QPainter` rendering with List-View `update_tile_in_place()`, added hover animated-cover budget rebalancing and memoized `is_animated_image_file()` header detection, upgraded `MomentumScrollArea` for precision touchpads, synced search/slider/batch-bar accents to all themes, added dynamic store filter pills with live counts, added multi-token search + `Ctrl+K` / `Home` / `End` / `PageUp` / `PageDown` / `I` / `Space` / `F` navigation, removed double JSON serialization in `AsyncDataSaver`, and upgraded `_HttpKeepAlivePool` to true LRU eviction (**155 automated test groups**). |
 | 🚀 **Full Engine & UI Architecture Overhaul (v7.6.0)** | Upgraded the process engine with event-driven Win32 `WaitForMultipleObjects`, `Win32JobTracker` (Job Object + IOCP child-process discovery & clean tree kill), and `_SharedSessionMonitor`; upgraded rendering with DPI-aware pre-baked rounded/gradient cover thumbnails, direct `QPixmap.fromImageReader()` disk cache fast path, async `.exe` icon extraction, cached `QMovie` dimensions, an 8-tile viewport-center animated-cover concurrency budget, and widget recycling pools in both `VirtualizedTileGrid` and `VirtualizedListView`; upgraded storage/networking with a thread-local HTTP/HTTPS keep-alive connection pool, split `telemetry.json` storage with selective serialization, pre-indexed `_search_key`, and O(1) `_games_by_id` lookup; upgraded Windows reliability with a pure-Python binary MS-SHLLINK `.lnk` parser and direct Registry GPU detection (zero PowerShell startup lag), parallel storefront scanning, live `QFileSystemWatcher` + startup manifest sync, per-game Working Directory & Environment Variables in Game Inspector, Tray **Recent games** quick-launch submenu, and a rotating 256 KB crash/diagnostics log viewer in Diagnose (**150 automated test groups**). |
@@ -153,7 +155,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **160 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **166 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -163,7 +165,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.8.0 && git push origin v7.8.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **160 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.9.1 && git push origin v7.9.1`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **166 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

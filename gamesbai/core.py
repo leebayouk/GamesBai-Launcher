@@ -25,6 +25,7 @@ from .constants import (
     DATA_DIR,
     FORGOTTEN_SECONDS,
     FRAME_INTERVAL_MS,
+    GACHA_LAUNCHER_PROFILES,
     GAME_ENGINE_MARKERS,
     GAME_PATH_HINTS,
     HEROES_DIR,
@@ -118,6 +119,11 @@ from .updater import (  # noqa: F401
 )
 from .importers import (  # noqa: F401
     apply_steam_playtime_map,
+    configure_gacha_launcher_record,
+    detect_gacha_profile,
+    find_gacha_install_dir,
+    find_gacha_launcher_exe,
+    find_gacha_shipping_exe,
     compute_store_manifest_fingerprint,
     get_store_watch_dirs,
     parse_epic_item_manifest,
@@ -785,6 +791,7 @@ def make_game_record(
         "env_vars": "",
         "launch_uri": "",
         "riot_product": "",
+        "gacha_profile": "",
         "watch_exe": "",
         "close_wrapper_on_exit": False,
         "save_dir": "",
@@ -827,11 +834,13 @@ def is_duplicate_game(
     launch_args: str = "",
     launch_uri: str = "",
     riot_product: str = "",
+    gacha_profile: str = "",
 ) -> bool:
     exe_key = norm_path_key(exe_path) if exe_path else ""
     sid = str(steam_appid).strip() if steam_appid else ""
     uri_key = (launch_uri or "").strip().lower()
     rp_key = (riot_product or "").strip().lower()
+    gp_key = (gacha_profile or "").strip().lower() or detect_gacha_profile(exe_path)
     args_key = " ".join((launch_args or "").strip().lower().split())
     is_multi = _is_multi_game_client_exe(exe_path)
     is_val_cand = (rp_key == "valorant") or is_valorant_exe(exe_path, launch_args)
@@ -844,9 +853,16 @@ def is_duplicate_game(
         g_rp = (g.get("riot_product") or "").strip().lower()
         if rp_key and g_rp == rp_key:
             return True
+        g_gp = (g.get("gacha_profile") or "").strip().lower() or detect_gacha_profile(
+            g.get("exe_path", ""), game_name=g.get("name", ""), install_dir=g.get("install_dir", "")
+        )
+        if gp_key and g_gp == gp_key:
+            return True
         if is_val_cand and (g_rp == "valorant" or is_valorant_exe(g.get("exe_path", ""), g.get("launch_args", ""))):
             return True
         if exe_key and g.get("exe_path") and norm_path_key(g["exe_path"]) == exe_key:
+            if gp_key and g_gp and gp_key != g_gp:
+                continue
             if is_multi:
                 g_args = " ".join((g.get("launch_args") or "").strip().lower().split())
                 if args_key == g_args:
@@ -874,6 +890,7 @@ def add_game_if_unique(data: dict, candidate: dict) -> bool:
         launch_args=candidate.get("launch_args", ""),
         launch_uri=candidate.get("launch_uri", ""),
         riot_product=candidate.get("riot_product", ""),
+        gacha_profile=candidate.get("gacha_profile", ""),
     ):
         return False
     max_ord = max((int(g.get("custom_order", i)) for i, g in enumerate(data["games"])), default=-1)
@@ -1367,6 +1384,17 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
                 args_s = f"{VALORANT_LAUNCH_ARGS} {args_s}".strip()
         if not watch_exe:
             watch_exe = VALORANT_WATCH_EXE
+    elif src_low not in ("steam", "epic", "xbox"):
+        g_prof = (game.get("gacha_profile") or "").strip().lower() or detect_gacha_profile(
+            exe_p, game_name=game.get("name", ""), install_dir=game.get("install_dir", "")
+        )
+        if g_prof in GACHA_LAUNCHER_PROFILES:
+            g_cfg = GACHA_LAUNCHER_PROFILES[g_prof]
+            g_launcher = find_gacha_launcher_exe(g_prof, hint_exe_path=exe_p, install_dir=game.get("install_dir", ""))
+            if g_launcher and os.path.isfile(g_launcher):
+                exe_p = g_launcher
+            if not watch_exe:
+                watch_exe = g_cfg["watch_exe"]
 
     custom_cwd = os.path.expandvars((game.get("working_dir") or "").strip())
     custom_env = parse_env_vars_text(game.get("env_vars", ""))
@@ -2324,6 +2352,13 @@ def resolve_graphics_target_exe(game: dict) -> str:
         if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
             return os.path.normpath(exe)
         return ""
+    gp_key = (game.get("gacha_profile") or "").strip().lower() or detect_gacha_profile(
+        exe, game_name=game.get("name", ""), install_dir=idir
+    )
+    if gp_key:
+        gship = find_gacha_shipping_exe(gp_key, install_dir=idir, hint_exe_path=exe)
+        if gship and os.path.isfile(gship):
+            return os.path.normpath(gship)
     if exe and os.path.isfile(exe) and not _is_multi_game_client_exe(exe):
         return os.path.normpath(exe)
     return ""
@@ -2893,13 +2928,22 @@ def enrich_new_game_record(
     steam_dir: Path = None,
     riot_client_override: str = "",
     programdata_dir: Path = None,
+    gacha_launcher_override: str = "",
+    gacha_search_roots: list = None,
 ) -> dict:
-    """Apply special game integrations (VALORANT -> Riot Client) and auto-detect the sharpest icon."""
+    """Apply special game integrations (VALORANT -> Riot Client, Gacha games -> official launcher) and auto-detect the sharpest icon."""
     is_val = configure_valorant_record(
         rec,
         riot_client_override=riot_client_override,
         programdata_dir=programdata_dir,
     )
+    is_gacha = False
+    if not is_val:
+        is_gacha = configure_gacha_launcher_record(
+            rec,
+            launcher_override=gacha_launcher_override,
+            extra_search_roots=gacha_search_roots,
+        )
     if not (rec.get("icon_path") and os.path.isfile(rec["icon_path"])):
         detected_icon = auto_detect_game_icon(
             exe_path=rec.get("exe_path", ""),
@@ -2911,8 +2955,8 @@ def enrich_new_game_record(
         )
         if detected_icon:
             rec["icon_path"] = detected_icon
-    elif is_val and shortcut_icon:
-        # If a dedicated .ico came from the VALORANT desktop shortcut, prefer it over an exe fallback
+    elif (is_val or is_gacha) and shortcut_icon:
+        # If a dedicated .ico came from the desktop shortcut, prefer it over an exe fallback
         sc_ic = _clean_shortcut_icon_path(shortcut_icon)
         if sc_ic and sc_ic.lower().endswith((".ico", ".png")):
             rec["icon_path"] = sc_ic
@@ -3004,6 +3048,10 @@ def classify_desktop_entry_as_game(
     if low_exe in ("valorant.exe", "valorant-win64-shipping.exe"):
         return True, "Riot Games"
 
+    # 3b) Known Gacha game launchers & shipping binaries (Silver Palace, Wuthering Waves, Arknights: Endfield, HoYoPlay)
+    if detect_gacha_profile(exe_path, game_name=name, install_dir=cwd):
+        return True, "Gacha Launcher"
+
     # 4) Exclude known non-game executables & installers
     if not low_exe or low_exe in NON_GAME_DESKTOP_EXES or is_ignored_exe(low_exe):
         return False, ""
@@ -3048,6 +3096,8 @@ def make_desktop_game_key(rec: dict) -> str:
         return f"steam:{rec['steam_appid']}"
     if rec.get("riot_product"):
         return f"riot:{rec['riot_product'].lower()}"
+    if rec.get("gacha_profile"):
+        return f"gacha:{rec['gacha_profile'].lower()}"
     if rec.get("launch_uri"):
         return f"uri:{rec['launch_uri'].strip().lower()}"
     if rec.get("exe_path"):
@@ -3103,6 +3153,7 @@ def scan_desktop_for_games(
             launch_args=rec.get("launch_args", ""),
             launch_uri=rec.get("launch_uri", ""),
             riot_product=rec.get("riot_product", ""),
+            gacha_profile=rec.get("gacha_profile", ""),
         ):
             return
         rec["_platform_tag"] = platform_tag

@@ -87,6 +87,7 @@ from .core import (
     compute_store_manifest_fingerprint,
     compute_tile_dimensions,
     compute_window_popup_frame,
+    configure_gacha_launcher_record,
     configure_valorant_record,
     default_data,
     detect_resize_edges,
@@ -4137,6 +4138,13 @@ if HAS_PYSIDE6:
                 msg = "Added VALORANT (configured to launch via Riot Client)"
             elif rec.get("riot_product") == "valorant":
                 msg = "Added VALORANT (install Riot Client so it can launch)"
+            elif rec.get("gacha_profile"):
+                l_base = os.path.basename((rec.get("exe_path") or "").replace("\\", "/"))
+                w_base = rec.get("watch_exe", "")
+                if l_base and w_base and l_base.lower() != w_base.lower():
+                    msg = f"Added {rec['name']} (via {l_base}, tracking {w_base})"
+                else:
+                    msg = f"Added {rec['name']}"
             else:
                 msg = f"Added {rec['name']}"
             self.refresh_ui(msg)
@@ -4500,7 +4508,8 @@ if HAS_PYSIDE6:
                 g["exe_path"] = os.path.normpath(exe_path)
                 g["install_dir"] = os.path.dirname(exe_path)
                 g["install_size_bytes"] = 0
-                configure_valorant_record(g)
+                if not configure_valorant_record(g):
+                    configure_gacha_launcher_record(g)
                 if self.data["settings"].get("force_high_gpu", True):
                     self._apply_high_gpu_for_game(g)
                 _TILE_ICON_CACHE.clear()
