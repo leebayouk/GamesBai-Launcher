@@ -1,3 +1,14 @@
+### What's New in v7.9.2
+
+* **VALORANT Desktop Auto-Detection Fix**
+  - **Riot Shortcut Fallback & Name Recognition (`detect_riot_product_from_name`):** Fixed Desktop Auto-Scan missing `VALORANT` shortcuts when the `.lnk` omits `--launch-product=valorant`, uses quoted/space-separated flags, targets `RiotClientUx.exe`, or uses a `riotclient://` URL. `apply_riot_shortcut_metadata()` and `configure_valorant_record()` now restore full Riot Client launch arguments and `VALORANT-Win64-Shipping.exe` tracking automatically.
+  - **`.lnk` Arguments Fallback & Result Preservation (`resolve_windows_lnk_batch`):** Fixed a bug where binary `.lnk` parsing skipped the `WScript.Shell` fallback if `TargetPath` was found but `Arguments` were empty on a shortcut with `HasArguments` or targeting Riot Client, and fixed an early `return {}` that could drop already-parsed desktop shortcuts if the fallback returned empty.
+  - **Desktop Scan Gacha Deduplication:** Passed `gacha_profile` into `is_duplicate_game()` inside the manual **Scan desktop** dialog.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **168 groups** (`#167`–`#168`) covering no-arg VALORANT shortcuts, `RiotClientUx.exe`, quoted/space args, `riotclient://` URLs, and `resolve_windows_lnk_batch()` safety checks.
+
+---
+
 ### What's New in v7.9.1
 
 * **Gacha Launcher Detector Bug Fixes & Hardening**

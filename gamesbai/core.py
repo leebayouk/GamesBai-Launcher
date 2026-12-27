@@ -121,6 +121,8 @@ from .importers import (  # noqa: F401
     apply_steam_playtime_map,
     configure_gacha_launcher_record,
     detect_gacha_profile,
+    detect_riot_product_from_args,
+    detect_riot_product_from_name,
     find_gacha_install_dir,
     find_gacha_launcher_exe,
     find_gacha_shipping_exe,
@@ -2468,19 +2470,17 @@ def find_spawned_child_game(
     return best_proc
 
 
-def is_valorant_exe(exe_path: str, launch_args: str = "") -> bool:
+def is_valorant_exe(exe_path: str, launch_args: str = "", game_name: str = "") -> bool:
     """Detect VALORANT executables or Riot Client shortcuts configured to launch VALORANT."""
     base = os.path.basename(str(exe_path or "").replace("\\", "/")).lower()
     if base in ("valorant.exe", "valorant-win64-shipping.exe"):
         return True
-    if base == RIOT_CLIENT_EXE_NAME and "--launch-product=valorant" in (launch_args or "").lower():
-        return True
+    if base in (RIOT_CLIENT_EXE_NAME, "riotclientux.exe"):
+        if detect_riot_product_from_args(launch_args) == "valorant":
+            return True
+        if detect_riot_product_from_name(game_name) == "valorant":
+            return True
     return False
-
-
-def detect_riot_product_from_args(launch_args: str) -> str:
-    m = re.search(r"--launch-product=([a-zA-Z0-9_\-]+)", launch_args or "", flags=re.I)
-    return m.group(1).strip().lower() if m else ""
 
 
 def apply_riot_shortcut_metadata(rec: dict, launch_args: str = "") -> bool:
@@ -2488,12 +2488,16 @@ def apply_riot_shortcut_metadata(rec: dict, launch_args: str = "") -> bool:
     if not isinstance(rec, dict):
         return False
     prod = detect_riot_product_from_args(launch_args or rec.get("launch_args", ""))
+    if not prod:
+        base = os.path.basename((rec.get("exe_path") or "").replace("\\", "/")).lower()
+        if base in (RIOT_CLIENT_EXE_NAME, "riotclientux.exe"):
+            prod = detect_riot_product_from_name(rec.get("name", ""))
     if prod in RIOT_PRODUCT_WATCH_MAP:
         nice_name, w_exe = RIOT_PRODUCT_WATCH_MAP[prod]
         rec["riot_product"] = prod
         if not (rec.get("watch_exe") or "").strip():
             rec["watch_exe"] = w_exe
-        if (rec.get("name") or "").strip().lower() in ("", "riot client", "riotclientservices", "riot client services"):
+        if (rec.get("name") or "").strip().lower() in ("", "riot client", "riotclientservices", "riot client services", "riotclientux"):
             rec["name"] = nice_name
         return True
     return False
@@ -2675,7 +2679,7 @@ def configure_valorant_record(
     """
     exe_p = (rec.get("exe_path") or "").strip()
     args_s = (rec.get("launch_args") or "").strip()
-    if not is_valorant_exe(exe_p, args_s) and (rec.get("riot_product") or "").strip().lower() != "valorant":
+    if not is_valorant_exe(exe_p, args_s, game_name=rec.get("name", "")) and (rec.get("riot_product") or "").strip().lower() != "valorant":
         return False
 
     orig_exe = exe_p
@@ -3035,11 +3039,13 @@ def classify_desktop_entry_as_game(
             return True, "Roblox"
         if low_uri.startswith("xbox://"):
             return True, "Xbox"
+        if low_uri.startswith("riotclient://"):
+            return True, "Riot Games"
         return False, ""
 
     # 2) Riot Client product shortcuts (VALORANT, League of Legends, etc.)
-    if low_exe == RIOT_CLIENT_EXE_NAME:
-        prod = detect_riot_product_from_args(low_args)
+    if low_exe in (RIOT_CLIENT_EXE_NAME, "riotclientux.exe"):
+        prod = detect_riot_product_from_args(low_args) or detect_riot_product_from_name(low_name)
         if prod:
             return True, "Riot Games"
         return False, ""

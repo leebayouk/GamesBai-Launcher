@@ -651,6 +651,7 @@ if HAS_PYSIDE6:
                     launch_args=raw_rec.get("launch_args", ""),
                     launch_uri=raw_rec.get("launch_uri", ""),
                     riot_product=raw_rec.get("riot_product", ""),
+                    gacha_profile=raw_rec.get("gacha_profile", ""),
                 )
                 if is_dup:
                     already_cnt += 1

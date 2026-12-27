@@ -1117,13 +1117,23 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
     result = {}
     fallback_paths = []
     for p in clean_paths:
+        raw_bytes = b""
         try:
-            parsed_bin = parse_windows_lnk_binary(Path(p).read_bytes())
+            raw_bytes = Path(p).read_bytes()
+            parsed_bin = parse_windows_lnk_binary(raw_bytes)
         except OSError:
             parsed_bin = {"target": "", "args": "", "cwd": "", "icon": ""}
-        if parsed_bin.get("target"):
+        tgt = parsed_bin.get("target", "")
+        has_args_flag = bool(len(raw_bytes) >= 0x18 and (struct.unpack_from("<I", raw_bytes, 0x14)[0] & 0x0020))
+        tgt_low = os.path.basename(tgt.replace("\\", "/")).lower() if tgt else ""
+        needs_ps = (
+            (not tgt)
+            or (has_args_flag and not parsed_bin.get("args"))
+            or (tgt_low in ("riotclientservices.exe", "riotclientux.exe") and not parsed_bin.get("args"))
+        )
+        if tgt:
             result[norm_path_key(p)] = parsed_bin
-        else:
+        if needs_ps:
             fallback_paths.append(p)
     if not fallback_paths or sys.platform != "win32":
         return result
@@ -1146,7 +1156,7 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
             timeout=10,
         ).strip()
         if not raw:
-            return {}
+            return result
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
             parsed = [parsed]

@@ -1354,3 +1354,21 @@ def configure_gacha_launcher_record(
     if not (rec.get("watch_exe") or "").strip():
         rec["watch_exe"] = cfg["watch_exe"]
     return True
+
+def detect_riot_product_from_args(launch_args: str) -> str:
+    m = re.search(r'--launch-product(?:=|\s+)"?([a-zA-Z0-9_\-]+)"?', launch_args or "", flags=re.I)
+    return m.group(1).strip().lower() if m else ""
+
+
+def detect_riot_product_from_name(name: str) -> str:
+    """Infer a Riot product key from a Desktop shortcut name when launch args are omitted."""
+    low = re.sub(r"\s+", " ", (name or "").strip().lower())
+    if low in ("valorant", "valorant live"):
+        return "valorant"
+    if low in ("league of legends", "lol"):
+        return "league_of_legends"
+    if low == "legends of runeterra":
+        return "bacon"
+    if low == "2xko":
+        return "lion"
+    return ""

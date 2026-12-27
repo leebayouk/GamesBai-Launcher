@@ -1,4 +1,4 @@
-"""Automated 166-group self-test suite for GamesBai Launcher."""
+"""Automated 168-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -126,6 +126,8 @@ from .core import (
     default_data,
     detect_gacha_profile,
     detect_resize_edges,
+    detect_riot_product_from_args,
+    detect_riot_product_from_name,
     download_image_bytes,
     download_update_installer,
     ease_in_out_sine,
@@ -226,7 +228,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.9.1 GamesBai Launcher test suite (166 groups)...")
+    print("Running v7.9.2 GamesBai Launcher test suite (168 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1592,7 +1594,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.9.1"
+        assert APP_VERSION == "7.9.2"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3210,11 +3212,62 @@ def run_self_tests() -> int:
         assert lp_sp["watch_exe"] == "SilverPalaceClient-Win64-Shipping.exe"
         assert is_duplicate_game([legacy_sp], str(sp_l_new), gacha_profile="silver_palace") is True
 
+        # 167. VALORANT Desktop Shortcut Detection Edge Cases (No-Arg Riot Shortcut, RiotClientUx, Space/Quoted Args, riotclient://)
+        assert detect_riot_product_from_args('--launch-product="valorant" --launch-patchline=live') == "valorant"
+        assert detect_riot_product_from_args("--launch-product valorant") == "valorant"
+        assert detect_riot_product_from_name("VALORANT") == "valorant"
+        assert detect_riot_product_from_name("Riot Client") == ""
+        ok_v_noarg, plat_v_noarg = classify_desktop_entry_as_game(
+            "VALORANT", exe_path=r"C:\Riot Games\Riot Client\RiotClientServices.exe", launch_args=""
+        )
+        assert ok_v_noarg is True and plat_v_noarg == "Riot Games"
+        ok_v_ux, plat_v_ux = classify_desktop_entry_as_game(
+            "VALORANT", exe_path=r"C:\Riot Games\Riot Client\RiotClientUx.exe", launch_args=""
+        )
+        assert ok_v_ux is True and plat_v_ux == "Riot Games"
+        ok_rc_plain, _ = classify_desktop_entry_as_game(
+            "Riot Client", exe_path=r"C:\Riot Games\Riot Client\RiotClientServices.exe", launch_args=""
+        )
+        assert ok_rc_plain is False
+        ok_v_uri, plat_v_uri = classify_desktop_entry_as_game("VALORANT", launch_uri="riotclient://launch/valorant")
+        assert ok_v_uri is True and plat_v_uri == "Riot Games"
+
+        # 168. End-to-End Desktop Scan of No-Arg VALORANT .lnk + resolve_windows_lnk_batch Safety Checks
+        v_desk = tmp_dir / "val_desktop_fix"
+        v_rc_dir = tmp_dir / "ValFixRiot" / "Riot Client"
+        v_live_dir = tmp_dir / "ValFixRiot" / "VALORANT" / "live"
+        v_desk.mkdir(exist_ok=True)
+        v_rc_dir.mkdir(parents=True)
+        v_live_dir.mkdir(parents=True)
+        v_rc_exe = v_rc_dir / "RiotClientServices.exe"
+        v_val_exe = v_live_dir / "VALORANT.exe"
+        v_rc_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        v_val_exe.write_bytes(b"MZ" + b"\x00" * 512)
+        v_lnk = v_desk / "VALORANT.lnk"
+        v_lnk.write_bytes(b"LNK")
+        v_lnk_map = {
+            norm_path_key(str(v_lnk)): {"target": str(v_rc_exe), "args": "", "cwd": str(v_rc_dir), "icon": ""}
+        }
+        v_found = scan_desktop_for_games(
+            desktop_dirs=[v_desk],
+            lnk_resolver=lambda _ps: v_lnk_map,
+            steam_dir=tmp_dir / "no_st",
+            riot_client_override=str(v_rc_exe),
+        )
+        assert len(v_found) == 1
+        assert v_found[0]["name"] == "VALORANT"
+        assert v_found[0]["riot_product"] == "valorant"
+        assert v_found[0]["watch_exe"] == VALORANT_WATCH_EXE
+        assert "--launch-product=valorant" in v_found[0]["launch_args"].lower()
+        _w32_txt = (_pkg_dir / "win32_api.py").read_text(encoding="utf-8")
+        assert 'has_args_flag and not parsed_bin.get("args")' in _w32_txt
+        assert "if not raw:\n            return result" in _w32_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 166 v7.9.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 168 v7.9.2 AUTOMATED TEST GROUPS PASSED!")
     return 0
