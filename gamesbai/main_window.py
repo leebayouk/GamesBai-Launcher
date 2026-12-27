@@ -4181,7 +4181,8 @@ if HAS_PYSIDE6:
             def _worker():
                 try:
                     found = scan_desktop_for_games()
-                except Exception:
+                except Exception as exc:
+                    log_event("WARN", f"Desktop scan error: {exc}")
                     found = []
                 self.desktop_scan_done.emit(found, bool(auto_mode))
 

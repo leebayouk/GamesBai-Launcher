@@ -1,3 +1,13 @@
+### What's New in v7.9.3
+
+* **Desktop `.lnk` Resolver & Public Desktop VALORANT Fix**
+  - **Automatic `WScript.Shell` Fallback on Invalid Binary Targets:** `resolve_windows_lnk_batch()` now falls back to `WScript.Shell` on Windows whenever the binary MS-SHLLINK parser returns a target path that does not exist on disk (e.g., stale `LinkInfo` or IDList-only shortcuts), ensuring `C:\Users\Public\Desktop\VALORANT.lnk` always resolves cleanly.
+  - **Safe `CommonPathSuffix` Joining & UTF-8 Fallback Output:** Fixed `parse_windows_lnk_binary()` to insert a backslash separator between `LocalBasePath` and `CommonPathSuffix` when needed, forced UTF-8 output in the PowerShell fallback so non-ASCII desktop shortcut names never break JSON parsing, and logged any unexpected desktop scan errors to `launcher.log`.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **169 groups** (`#169`) verifying `CommonPathSuffix` joining, non-existent binary target fallback, UTF-8 PowerShell fallback encoding, and desktop scan error logging.
+
+---
+
 ### What's New in v7.9.2
 
 * **VALORANT Desktop Auto-Detection Fix**

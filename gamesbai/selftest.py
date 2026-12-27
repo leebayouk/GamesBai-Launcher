@@ -1,4 +1,4 @@
-"""Automated 168-group self-test suite for GamesBai Launcher."""
+"""Automated 169-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -228,7 +228,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.9.2 GamesBai Launcher test suite (168 groups)...")
+    print("Running v7.9.3 GamesBai Launcher test suite (169 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1594,7 +1594,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.9.2"
+        assert APP_VERSION == "7.9.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3263,11 +3263,27 @@ def run_self_tests() -> int:
         assert 'has_args_flag and not parsed_bin.get("args")' in _w32_txt
         assert "if not raw:\n            return result" in _w32_txt
 
+        # 169. Binary .lnk CommonPathSuffix Separator & Non-Existent Target WScript.Shell UTF-8 Fallback
+        assert 'sys.platform == "win32" and not os.path.isfile(tgt)' in _w32_txt
+        assert "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;" in _w32_txt
+        assert 'encoding="utf-8"' in _w32_txt
+        assert 'log_event("WARN", f"Desktop scan error: {exc}")' in _mw_txt
+        # Build synthetic .lnk with non-empty CommonPathSuffix lacking leading backslash
+        _clsid = b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46"
+        _hdr = struct.pack("<I", 0x4C) + _clsid + struct.pack("<I", 0x0002) + (b"\x00" * (0x4C - 24))
+        _vol = struct.pack("<IIII", 0x10, 3, 0, 0)
+        _b_part = b"C:\\GAMES\\Riot Games\\Riot Client\x00"
+        _s_part = b"RiotClientServices.exe\x00"
+        _li_body = _vol + _b_part + _s_part
+        _li = struct.pack("<IIIIIII", 0x1C + len(_li_body), 0x1C, 0x01, 0x1C, 0x1C + len(_vol), 0, 0x1C + len(_vol) + len(_b_part)) + _li_body
+        _parsed_suf = parse_windows_lnk_binary(_hdr + _li + struct.pack("<I", 0))
+        assert _parsed_suf["target"] == r"C:\GAMES\Riot Games\Riot Client\RiotClientServices.exe"
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 168 v7.9.2 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 169 v7.9.3 AUTOMATED TEST GROUPS PASSED!")
     return 0

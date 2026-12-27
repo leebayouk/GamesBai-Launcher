@@ -1128,6 +1128,7 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
         tgt_low = os.path.basename(tgt.replace("\\", "/")).lower() if tgt else ""
         needs_ps = (
             (not tgt)
+            or (sys.platform == "win32" and not os.path.isfile(tgt))
             or (has_args_flag and not parsed_bin.get("args"))
             or (tgt_low in ("riotclientservices.exe", "riotclientux.exe") and not parsed_bin.get("args"))
         )
@@ -1141,6 +1142,7 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
     try:
         items_ps = ",".join("'" + p.replace("'", "''") + "'" for p in clean_paths)
         ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             "$sh = New-Object -ComObject WScript.Shell; "
             f"$paths = @({items_ps}); "
             "$out = @(); "
@@ -1151,7 +1153,8 @@ def resolve_windows_lnk_batch(lnk_paths: list) -> dict:
         )
         raw = subprocess.check_output(
             ["powershell", "-NoProfile", "-Command", ps_script],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=10,
         ).strip()
@@ -1827,7 +1830,11 @@ def parse_windows_lnk_binary(raw: bytes) -> dict:
                 if not suffix_str and suffix_off:
                     suffix_str = _read_cstr(li_start + suffix_off, "ansi")
                 if base_str:
-                    out["target"] = (base_str + suffix_str).strip()
+                    if suffix_str:
+                        sep = "" if (base_str.endswith(("\\", "/")) or suffix_str.startswith(("\\", "/"))) else "\\"
+                        out["target"] = (base_str + sep + suffix_str).strip()
+                    else:
+                        out["target"] = base_str.strip()
         pos = li_start + li_sz
         if pos > n:
             return out

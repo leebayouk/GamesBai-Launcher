@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "7.9.2"
+APP_VERSION = "7.9.3"
 
 TARGET_FPS = 100
 
