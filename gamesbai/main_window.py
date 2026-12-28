@@ -98,6 +98,7 @@ from .core import (
     export_library_backup_zip,
     fetch_online_cover_for_game,
     filter_and_sort_games,
+    find_duplicate_game,
     find_local_steam_cover,
     find_main_exe,
     fmt_bytes,
@@ -1366,12 +1367,13 @@ if HAS_PYSIDE6:
                     if force_terminate_game_process(pid=pid, exe_names=exes):
                         any_killed = True
                     # Idempotent finish emit ensures PLAYING clears immediately even if watcher had no exe/PID
-                    if r_gid in self.running_sessions:
+                    if not self._quitting and r_gid in self.running_sessions:
                         self.game_finished.emit(r_gid, r_name, r_el, True)
-                if any_killed:
-                    self.booster_done.emit(f"Frozen-Game Rescue closed: {', '.join(names)}")
-                else:
-                    self.booster_done.emit(f"Frozen-Game Rescue cleared session: {', '.join(names)}")
+                if not self._quitting:
+                    if any_killed:
+                        self.booster_done.emit(f"Frozen-Game Rescue closed: {', '.join(names)}")
+                    else:
+                        self.booster_done.emit(f"Frozen-Game Rescue cleared session: {', '.join(names)}")
 
             threading.Thread(target=_worker, daemon=True).start()
             self.restore_from_tray()
@@ -1426,7 +1428,7 @@ if HAS_PYSIDE6:
             self.drop_overlay.hide()
             if not event.mimeData().hasUrls():
                 return
-            added, skipped = 0, 0
+            added, skipped, unhid = 0, 0, 0
             force_gpu = self.data["settings"].get("force_high_gpu", True)
 
             steam_root = get_steam_path()
@@ -1434,7 +1436,7 @@ if HAS_PYSIDE6:
             dismissed = self.data["settings"].get("dismissed_desktop_keys", [])
 
             def _accept_dropped_rec(rec_item: dict):
-                nonlocal added, skipped
+                nonlocal added, skipped, unhid
                 if add_game_if_unique(self.data, rec_item):
                     if force_gpu:
                         self._apply_high_gpu_for_game(rec_item)
@@ -1443,7 +1445,20 @@ if HAS_PYSIDE6:
                         dismissed.remove(dk)
                     added += 1
                 else:
-                    skipped += 1
+                    dup = find_duplicate_game(
+                        self.data["games"],
+                        rec_item.get("exe_path", ""),
+                        rec_item.get("steam_appid"),
+                        launch_args=rec_item.get("launch_args", ""),
+                        launch_uri=rec_item.get("launch_uri", ""),
+                        riot_product=rec_item.get("riot_product", ""),
+                        gacha_profile=rec_item.get("gacha_profile", ""),
+                    )
+                    if dup is not None and dup.get("hidden"):
+                        dup["hidden"] = False
+                        unhid += 1
+                    else:
+                        skipped += 1
 
             for url in event.mimeData().urls():
                 local = url.toLocalFile()
@@ -1505,13 +1520,18 @@ if HAS_PYSIDE6:
                         enrich_new_game_record(rec, steam_dir=steam_root)
                         _accept_dropped_rec(rec)
 
-            if added > 0:
+            if added > 0 or unhid > 0:
                 self._save_data_async()
-            msg = f"Dropped: added {added} game(s)"
-            if skipped:
-                msg += f", skipped {skipped} duplicate(s)"
+            parts = []
+            if added:
+                parts.append(f"added {added} game(s)")
+            if unhid:
+                parts.append(f"unhid {unhid} hidden game(s)")
+            if skipped or not parts:
+                parts.append(f"skipped {skipped} duplicate(s)")
+            msg = "Dropped: " + ", ".join(parts)
             self.refresh_ui(msg)
-            if added > 0:
+            if added > 0 or unhid > 0:
                 self._queue_missing_covers()
             event.acceptProposedAction()
 
@@ -2287,9 +2307,8 @@ if HAS_PYSIDE6:
             for skey, pb in self._store_pill_btns.items():
                 cnt = int(counts.get(skey, 0))
                 active = (self.store_filter == skey)
-                want_vis = (skey == "all") or active or (cnt > 0)
-                if pb.isVisible() != want_vis:
-                    pb.setVisible(want_vis)
+                if not pb.isVisible():
+                    pb.setVisible(True)
                     vis_changed = True
                 ic_name, _tip, tint = self._store_pill_meta[skey]
                 pb.setToolTip(f"{_tip} ({cnt})")
@@ -4125,6 +4144,22 @@ if HAS_PYSIDE6:
                 and os.path.basename((rec.get("exe_path") or "").replace("\\", "/")).lower() == RIOT_CLIENT_EXE_NAME
             )
             if not add_game_if_unique(self.data, rec):
+                dup = find_duplicate_game(
+                    self.data["games"],
+                    rec.get("exe_path", ""),
+                    rec.get("steam_appid"),
+                    launch_args=rec.get("launch_args", ""),
+                    launch_uri=rec.get("launch_uri", ""),
+                    riot_product=rec.get("riot_product", ""),
+                    gacha_profile=rec.get("gacha_profile", ""),
+                )
+                if dup is not None and dup.get("hidden"):
+                    dup["hidden"] = False
+                    self._save_data_async()
+                    msg = f"Restored {dup['name']} from Hidden"
+                    self.refresh_ui(msg)
+                    self.notify(msg, "#22c55e")
+                    return
                 self.status_lbl.setText("Skipped duplicate: game is already in your library")
                 return
             dkey = make_desktop_game_key(rec)
@@ -4201,7 +4236,7 @@ if HAS_PYSIDE6:
             force_gpu = bool(self.data["settings"].get("force_high_gpu", True))
             added_names = []
             for raw_rec in found:
-                rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                rec = {k: v for k, v in raw_rec.items() if not k.startswith("_") or k == "_search_key"}
                 if make_desktop_game_key(rec) in dismissed:
                     continue
                 if add_game_if_unique(self.data, rec):
@@ -4719,7 +4754,7 @@ def run_gui_smoke_test() -> int:
             app.processEvents()
             assert len(win._visible_order_ids) == 1
             assert win._virtual_grid is vgrid_before, "Expected persistent VirtualizedTileGrid across filter changes"
-            assert win._store_pill_btns["steam"].isVisible() and not win._store_pill_btns["epic"].isVisible()
+            assert win._store_pill_btns["steam"].isVisible() and win._store_pill_btns["epic"].isVisible()
             win.reset_library_filters()
             app.processEvents()
             assert len(win._visible_order_ids) == 3

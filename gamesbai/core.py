@@ -152,10 +152,8 @@ _LOG_LOCK = threading.Lock()
 _LOG_RING = _deque(maxlen=200)
 _LOG_HOOKS_INSTALLED = False
 
-
 def get_log_file_path(data_dir: Path = DATA_DIR) -> Path:
     return Path(data_dir) / "launcher.log"
-
 
 def log_event(level: str, message: str, log_file: Path = None, max_bytes: int = 256 * 1024) -> str:
     """Append a timestamped entry to the in-memory 200-line ring buffer and 256 KB rotating launcher.log."""
@@ -180,7 +178,6 @@ def log_event(level: str, message: str, log_file: Path = None, max_bytes: int = 
             pass
     return line
 
-
 def read_recent_log_lines(limit: int = 30, log_file: Path = None) -> list:
     """Return the most recent `limit` lines from the diagnostics ring buffer or rotating log file."""
     lim = max(1, int(limit))
@@ -196,7 +193,6 @@ def read_recent_log_lines(limit: int = 30, log_file: Path = None) -> list:
         return lines[-lim:]
     except OSError:
         return []
-
 
 def install_crash_log_hooks(log_file: Path = None):
     """Wire sys.excepthook and threading.excepthook to record uncaught errors in the rotating crash log."""
@@ -231,7 +227,6 @@ def install_crash_log_hooks(log_file: Path = None):
     if log_file is None:
         _LOG_HOOKS_INSTALLED = True
 
-
 def ensure_data_dirs():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,7 +235,6 @@ def ensure_data_dirs():
     SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
     SAVE_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
     THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
 
 def resource_path(relative_name: str) -> Path:
     """Resolve bundled assets (like icon.ico) in both PyInstaller builds and dev runs."""
@@ -257,7 +251,6 @@ def resource_path(relative_name: str) -> Path:
         if p.exists():
             return p
     return candidates[-1]
-
 
 def synthesize_wav_bytes(kind: str, sample_rate: int = 44100) -> bytes:
     """Generates crisp 44.1 kHz PCM WAV sound bytes in memory for click, nav, swoosh, and intro cues."""
@@ -384,22 +377,18 @@ def synthesize_wav_bytes(kind: str, sample_rate: int = 44100) -> bytes:
             wf.writeframes(bytes(frames))
     return buf.getvalue()
 
-
 def ease_out_cubic(t: float) -> float:
     x = max(0.0, min(1.0, float(t)))
     return 1.0 - (1.0 - x) ** 3
-
 
 def ease_out_back(t: float, overshoot: float = 1.45) -> float:
     x = max(0.0, min(1.0, float(t)))
     c3 = overshoot + 1.0
     return 1.0 + c3 * ((x - 1.0) ** 3) + overshoot * ((x - 1.0) ** 2)
 
-
 def ease_in_out_sine(t: float) -> float:
     x = max(0.0, min(1.0, float(t)))
     return -(math.cos(math.pi * x) - 1.0) / 2.0
-
 
 def get_motion_profile(preset: str = "balanced") -> dict:
     """Return tuned 60+ FPS animation physics parameters for the selected motion feel preset."""
@@ -464,13 +453,11 @@ def get_motion_profile(preset: str = "balanced") -> dict:
         "reduced": False,
     }
 
-
 def exp_damp(current: float, target: float, speed: float, dt: float) -> float:
     """Framerate-independent exponential smoothing for 60+ FPS rendering."""
     clamped_dt = max(0.0, min(0.05, float(dt)))
     factor = 1.0 - math.exp(-float(speed) * clamped_dt)
     return current + (target - current) * factor
-
 
 def spring_step(value: float, velocity: float, target: float, stiffness: float, damping: float, dt: float) -> tuple:
     """Critically/under-damped spring integrator for silky 60+ FPS hover & slide physics."""
@@ -479,7 +466,6 @@ def spring_step(value: float, velocity: float, target: float, stiffness: float, 
     new_vel = velocity + accel * clamped_dt
     new_val = value + new_vel * clamped_dt
     return new_val, new_vel
-
 
 def compute_window_popup_frame(
     progress: float,
@@ -494,7 +480,6 @@ def compute_window_popup_frame(
         return min(1.0, opacity), int(target_y)
     cur_y = int(round(float(target_y) + float(slide_px) * (1.0 - eased)))
     return min(1.0, opacity), cur_y
-
 
 def scale_wav_bytes(raw_wav: bytes, volume: float) -> bytes:
     """Scale 16-bit PCM WAV bytes by volume (0.0..1.0) using pure stdlib."""
@@ -521,7 +506,6 @@ def scale_wav_bytes(raw_wav: bytes, volume: float) -> bytes:
         return out_buf.getvalue()
     except Exception:
         return raw_wav
-
 
 class SoundEffectsManager:
     """Lazy, non-blocking Windows WAV sound player with 0-100% volume & Custom Sound Packs.
@@ -720,13 +704,11 @@ class SoundEffectsManager:
         except Exception:
             pass
 
-
 def steam_header_url(appid) -> str:
     sid = str(appid).strip() if appid is not None else ""
     if not sid:
         return ""
     return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{sid}/header.jpg"
-
 
 def steam_portrait_cover_url(appid) -> str:
     sid = str(appid).strip() if appid is not None else ""
@@ -734,12 +716,10 @@ def steam_portrait_cover_url(appid) -> str:
         return ""
     return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{sid}/library_600x900_2x.jpg"
 
-
 def pretty_name_from_exe(exe_path: str) -> str:
     stem = Path(exe_path).stem
     cleaned = re.sub(r"[_\-]+", " ", stem).strip()
     return cleaned.title() if cleaned else "Untitled Game"
-
 
 def resolve_theme_palette(settings: dict) -> dict:
     key = settings.get("theme", "purple")
@@ -771,7 +751,6 @@ def resolve_theme_palette(settings: dict) -> dict:
         r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
         base["soft"] = f"rgba({r}, {g}, {b}, 44)"
     return base
-
 
 def make_game_record(
     name: str,
@@ -823,13 +802,11 @@ def make_game_record(
         "_search_key": ((name or "").strip() or "Untitled Game").lower(),
     }
 
-
 def _is_multi_game_client_exe(exe_path: str) -> bool:
     base = os.path.basename(str(exe_path or "").replace("\\", "/")).lower()
     return base in (RIOT_CLIENT_EXE_NAME, "riotclientux.exe", "epicgameslauncher.exe", "steam.exe")
 
-
-def is_duplicate_game(
+def find_duplicate_game(
     games: list,
     exe_path: str = "",
     steam_appid=None,
@@ -837,7 +814,8 @@ def is_duplicate_game(
     launch_uri: str = "",
     riot_product: str = "",
     gacha_profile: str = "",
-) -> bool:
+):
+    """Return the existing matching game dict if candidate is already in `games`, else None."""
     exe_key = norm_path_key(exe_path) if exe_path else ""
     sid = str(steam_appid).strip() if steam_appid else ""
     uri_key = (launch_uri or "").strip().lower()
@@ -849,40 +827,46 @@ def is_duplicate_game(
 
     for g in games:
         if sid and str(g.get("steam_appid") or "").strip() == sid:
-            return True
+            return g
         if uri_key and (g.get("launch_uri") or "").strip().lower() == uri_key:
-            return True
+            return g
         g_rp = (g.get("riot_product") or "").strip().lower()
         if rp_key and g_rp == rp_key:
-            return True
+            return g
         g_gp = (g.get("gacha_profile") or "").strip().lower() or detect_gacha_profile(
             g.get("exe_path", ""), game_name=g.get("name", ""), install_dir=g.get("install_dir", "")
         )
         if gp_key and g_gp == gp_key:
-            return True
+            return g
         if is_val_cand and (g_rp == "valorant" or is_valorant_exe(g.get("exe_path", ""), g.get("launch_args", ""))):
-            return True
+            return g
         if exe_key and g.get("exe_path") and norm_path_key(g["exe_path"]) == exe_key:
             if gp_key and g_gp and gp_key != g_gp:
                 continue
             if is_multi:
-                g_args = " ".join((g.get("launch_args") or "").strip().lower().split())
-                if args_key == g_args:
-                    return True
+                if args_key == " ".join((g.get("launch_args") or "").strip().lower().split()):
+                    return g
             else:
-                return True
+                return g
         for v in (g.get("variants") or []):
             if sid and str(v.get("steam_appid") or "").strip() == sid:
-                return True
+                return g
+            if uri_key and (v.get("launch_uri") or "").strip().lower() == uri_key:
+                return g
+            if rp_key and (v.get("riot_product") or "").strip().lower() == rp_key:
+                return g
+            if gp_key and (v.get("gacha_profile") or "").strip().lower() == gp_key:
+                return g
             if exe_key and v.get("exe_path") and norm_path_key(v["exe_path"]) == exe_key:
-                if is_multi:
-                    v_args = " ".join((v.get("launch_args") or "").strip().lower().split())
-                    if args_key == v_args:
-                        return True
-                else:
-                    return True
-    return False
+                if not is_multi or args_key == " ".join((v.get("launch_args") or "").strip().lower().split()):
+                    return g
+    return None
 
+def is_duplicate_game(
+    games: list, exe_path: str = "", steam_appid=None, launch_args: str = "",
+    launch_uri: str = "", riot_product: str = "", gacha_profile: str = "",
+) -> bool:
+    return find_duplicate_game(games, exe_path, steam_appid, launch_args, launch_uri, riot_product, gacha_profile) is not None
 
 def add_game_if_unique(data: dict, candidate: dict) -> bool:
     if is_duplicate_game(
@@ -900,13 +884,11 @@ def add_game_if_unique(data: dict, candidate: dict) -> bool:
     data["games"].append(candidate)
     return True
 
-
 def is_ignored_exe(filename: str) -> bool:
     low = (filename or "").lower()
     if not low.endswith(".exe"):
         return True
     return any(k in low for k in IGNORE_EXE_KEYWORDS)
-
 
 def find_main_exe(folder: Path, max_depth: int = 3) -> str:
     """Fast os.scandir() DFS to pick the primary game executable (avoids extra Windows stat syscalls)."""
@@ -941,7 +923,6 @@ def find_main_exe(folder: Path, max_depth: int = 3) -> str:
             continue
     return best_path
 
-
 def scan_folder_for_games(folder_path: Path) -> list:
     base = Path(folder_path)
     if not base.exists() or not base.is_dir():
@@ -971,7 +952,6 @@ def scan_folder_for_games(folder_path: Path) -> list:
             found.append((base.name, exe, str(base)))
     return found
 
-
 def parse_steam_libraries(steam_dir: Path) -> list:
     libs = []
     if not steam_dir or not steam_dir.exists():
@@ -989,7 +969,6 @@ def parse_steam_libraries(steam_dir: Path) -> list:
                 libs.append(p)
     return libs
 
-
 def parse_steam_acf(acf_text: str):
     appid_m = re.search(r'"appid"\s+"(\d+)"', acf_text)
     name_m = re.search(r'"name"\s+"([^"]+)"', acf_text)
@@ -1002,7 +981,6 @@ def parse_steam_acf(acf_text: str):
     if appid == "228980" or any(s in name for s in skip):
         return None
     return (appid, name, installdir)
-
 
 def resolve_known_steam_exe(steam_appid, install_dir: str = "") -> tuple:
     """Return (exe_path, watch_exe) for Steam titles whose primary binary is a small Source 2 stub or launcher-wrapped."""
@@ -1018,7 +996,6 @@ def resolve_known_steam_exe(steam_appid, install_dir: str = "") -> tuple:
             if cand.is_file():
                 return os.path.normpath(str(cand)), watch_name
     return "", watch_name
-
 
 def get_steam_watch_candidates(steam_appid, primary_watch: str = "") -> list:
     """Return ordered, deduplicated executable names to watch for multi-API / launcher-wrapped Steam games."""
@@ -1040,7 +1017,6 @@ def get_steam_watch_candidates(steam_appid, primary_watch: str = "") -> list:
         for alias in STEAM_APPID_WATCH_ALIASES.get(sid, ()):
             _add(alias)
     return out
-
 
 def resolve_steam_acf_details(appid: str, steam_libs: list = None, fallback_title: str = "") -> tuple:
     """Resolve (title, install_dir, exe_path) for a Steam AppID from local appmanifest_<appid>.acf."""
@@ -1066,7 +1042,6 @@ def resolve_steam_acf_details(appid: str, steam_libs: list = None, fallback_titl
                 pass
             break
     return title, "", ""
-
 
 def is_game_missing(game: dict, steam_libs: list = None) -> bool:
     exe = (game.get("exe_path") or "").strip()
@@ -1095,14 +1070,12 @@ def is_game_missing(game: dict, steam_libs: list = None) -> bool:
         return False
     return not exe or not os.path.isfile(exe)
 
-
 def is_game_forgotten(game: dict, now_ts: float = None) -> bool:
     now = now_ts if now_ts is not None else time.time()
     lp = game.get("last_played")
     if not lp:
         return True
     return (now - float(lp)) >= FORGOTTEN_SECONDS
-
 
 def reorder_games_custom(games: list, source_gid: str, target_gid: str) -> bool:
     if not source_gid or not target_gid or source_gid == target_gid:
@@ -1117,7 +1090,6 @@ def reorder_games_custom(games: list, source_gid: str, target_gid: str) -> bool:
     for idx, g in enumerate(ordered):
         g["custom_order"] = idx
     return True
-
 
 def record_play_session(
     data: dict,
@@ -1170,7 +1142,6 @@ def record_play_session(
     for k in [k for k in hist.keys() if k < cutoff]:
         del hist[k]
 
-
 def set_game_playtime(data: dict, gid: str, new_seconds: int, when_ts: float = None, log_adjustment: bool = True) -> tuple:
     """Manually set a game's total playtime in seconds and optionally record the edit in session_log."""
     target_sec = max(0, int(new_seconds))
@@ -1197,7 +1168,6 @@ def set_game_playtime(data: dict, gid: str, new_seconds: int, when_ts: float = N
             return True, delta
     return False, 0
 
-
 def export_session_log_csv(session_log: list, dest_path: Path) -> int:
     """Export play session history to a clean UTF-8 CSV file. Returns number of rows written."""
     dest = Path(dest_path)
@@ -1222,7 +1192,6 @@ def export_session_log_csv(session_log: list, dest_path: Path) -> int:
                 "Manual Edit" if rec.get("manual") else "Session",
             ])
     return len(rows)
-
 
 def compute_play_stats(data: dict, today: datetime.date = None) -> dict:
     ref_day = today or datetime.date.today()
@@ -1280,7 +1249,6 @@ def compute_play_stats(data: dict, today: datetime.date = None) -> dict:
         "achievements": achievements,
     }
 
-
 def write_artwork_file_safe(
     target_dir: Path,
     stem: str,
@@ -1316,7 +1284,6 @@ def write_artwork_file_safe(
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
-
 
 def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = "") -> dict:
     if not game:
@@ -1414,7 +1381,6 @@ def build_launch_plan(game: dict, running_ids: set, riot_client_override: str = 
         "cpu_affinity": cpu_aff,
     }
 
-
 def select_tray_recent_games(games: list, limit: int = 5) -> list:
     """Return up to `limit` non-hidden, non-missing recently played games sorted by last_played descending."""
     played = [
@@ -1423,7 +1389,6 @@ def select_tray_recent_games(games: list, limit: int = 5) -> list:
     ]
     played.sort(key=lambda g: (float(g.get("last_played") or 0), g.get("name", "").lower()), reverse=True)
     return played[: max(1, int(limit))]
-
 
 def check_break_reminder(elapsed_sec: int, interval_hours: int, alerts_sent: int) -> tuple:
     if not interval_hours or interval_hours <= 0:
@@ -1434,12 +1399,9 @@ def check_break_reminder(elapsed_sec: int, interval_hours: int, alerts_sent: int
         return True, due_count, due_count * interval_hours
     return False, alerts_sent, 0
 
-
 DEFAULT_WINDOW_W = 1300
 
-
 DEFAULT_WINDOW_H = 836
-
 
 def clamp_window_geometry(x, y, w: int, h: int, screens: list) -> tuple:
     w = max(820, int(w or DEFAULT_WINDOW_W))
@@ -1458,7 +1420,6 @@ def clamp_window_geometry(x, y, w: int, h: int, screens: list) -> tuple:
     cw, ch = min(w, sw), min(h, sh)
     return sx + max(0, (sw - cw) // 2), sy + max(0, (sh - ch) // 2), cw, ch
 
-
 def fmt_playtime(sec: int) -> str:
     if not sec or sec < 60:
         return "< 1 min"
@@ -1466,13 +1427,11 @@ def fmt_playtime(sec: int) -> str:
     mins = (sec % 3600) // 60
     return f"{hrs}h {mins}m" if hrs > 0 else f"{mins}m"
 
-
 def fmt_elapsed(sec: int) -> str:
     sec = max(0, int(sec))
     hrs, rem = divmod(sec, 3600)
     mins, secs = divmod(rem, 60)
     return f"{hrs:02d}:{mins:02d}:{secs:02d}"
-
 
 def fmt_last_played(ts) -> str:
     if not ts:
@@ -1484,7 +1443,6 @@ def fmt_last_played(ts) -> str:
     if delta == 1:
         return "Yesterday"
     return f"{delta}d ago"
-
 
 def compute_store_filter_counts(games: list, current_filter: str = "all", now_ts: float = None) -> dict:
     """Count visible games per store pill for the active sidebar filter."""
@@ -1520,7 +1478,6 @@ def compute_store_filter_counts(games: list, current_filter: str = "all", now_ts
         else:
             counts["local"] += 1
     return counts
-
 
 def filter_and_sort_games(
     games: list,
@@ -1583,13 +1540,11 @@ def filter_and_sort_games(
         result.sort(key=lambda x: (int(x.get("install_size_bytes") or 0), x["_search_key"]), reverse=True)
     return result
 
-
 def normalize_title_for_merge(name: str) -> str:
     """Normalize a game title for duplicate detection (strips trademarks, punctuation & extra spaces)."""
     cleaned = re.sub(r"[™®©]", "", (name or ""))
     cleaned = re.sub(r"[^a-zA-Z0-9]+", " ", cleaned).strip().lower()
     return re.sub(r"\s+", " ", cleaned)
-
 
 def make_variant_label(source: str, exe_path: str = "", steam_appid=None) -> str:
     src = (source or "local").strip().lower()
@@ -1614,7 +1569,6 @@ def make_variant_label(source: str, exe_path: str = "", steam_appid=None) -> str
         return f"Folder ({exe_name})" if exe_name else "Folder"
     return f"Local ({exe_name})" if exe_name else "Local"
 
-
 def _game_to_variant_dict(game: dict) -> dict:
     lbl = (game.get("variant_label") or "").strip() or make_variant_label(
         game.get("source", "local"), game.get("exe_path", ""), game.get("steam_appid")
@@ -1625,6 +1579,9 @@ def _game_to_variant_dict(game: dict) -> dict:
         "exe_path": game.get("exe_path", ""),
         "install_dir": game.get("install_dir", ""),
         "steam_appid": game.get("steam_appid"),
+        "launch_uri": game.get("launch_uri", ""),
+        "riot_product": game.get("riot_product", ""),
+        "gacha_profile": game.get("gacha_profile", ""),
         "launch_args": game.get("launch_args", ""),
         "working_dir": game.get("working_dir", ""),
         "env_vars": game.get("env_vars", ""),
@@ -1634,14 +1591,13 @@ def _game_to_variant_dict(game: dict) -> dict:
         "run_as_admin": bool(game.get("run_as_admin", False)) if game.get("source") != "steam" else False,
     }
 
-
 def _variant_sig(v: dict) -> tuple:
     return (
         (v.get("source") or "local").lower(),
         norm_path_key(v.get("exe_path", "")),
         str(v.get("steam_appid") or "").strip(),
+        (v.get("launch_uri") or "").strip().lower(),
     )
-
 
 def find_duplicate_game_groups(games: list) -> list:
     """Return groups of 2+ non-hidden games that share the same normalized title."""
@@ -1654,7 +1610,6 @@ def find_duplicate_game_groups(games: list) -> list:
             continue
         buckets.setdefault(key, []).append(g)
     return [grp for grp in buckets.values() if len(grp) >= 2]
-
 
 def merge_game_records(games: list, target_ids: list, primary_id: str = ""):
     """Merge 2+ game records into a single tile with switchable variants. Mutates `games` in place."""
@@ -1729,7 +1684,6 @@ def merge_game_records(games: list, target_ids: list, primary_id: str = ""):
     games[:] = [g for g in games if g["id"] not in remove_ids]
     return primary
 
-
 def switch_game_variant(game: dict, variant_idx: int) -> bool:
     """Swap active launch version of a merged game with `game['variants'][variant_idx]`."""
     variants = game.get("variants")
@@ -1745,6 +1699,9 @@ def switch_game_variant(game: dict, variant_idx: int) -> bool:
     game["exe_path"] = chosen.get("exe_path", "")
     game["install_dir"] = chosen.get("install_dir", "")
     game["steam_appid"] = chosen.get("steam_appid")
+    game["launch_uri"] = chosen.get("launch_uri", "")
+    game["riot_product"] = chosen.get("riot_product", "")
+    game["gacha_profile"] = chosen.get("gacha_profile", "")
     game["launch_args"] = chosen.get("launch_args", "")
     game["working_dir"] = chosen.get("working_dir", "")
     game["env_vars"] = chosen.get("env_vars", "")
@@ -1758,7 +1715,6 @@ def switch_game_variant(game: dict, variant_idx: int) -> bool:
 
     variants[variant_idx] = prev_primary
     return True
-
 
 def unmerge_game_variants(games: list, gid: str) -> list:
     """Split all merged variants of a game back out into separate standalone library tiles."""
@@ -1778,6 +1734,9 @@ def unmerge_game_variants(games: list, gid: str) -> list:
             cover_path=primary.get("cover_path", ""),
             custom_order=max_ord,
         )
+        rec["launch_uri"] = v.get("launch_uri", "")
+        rec["riot_product"] = v.get("riot_product", "")
+        rec["gacha_profile"] = v.get("gacha_profile", "")
         rec["launch_args"] = v.get("launch_args", "")
         rec["working_dir"] = v.get("working_dir", "")
         rec["env_vars"] = v.get("env_vars", "")
@@ -1793,7 +1752,6 @@ def unmerge_game_variants(games: list, gid: str) -> list:
     primary["variants"] = []
     primary["variant_label"] = ""
     return created
-
 
 def parse_process_list(raw) -> list:
     """Parse a comma/newline list of process names, normalize .exe, and strip protected Windows processes."""
@@ -1814,7 +1772,6 @@ def parse_process_list(raw) -> list:
         seen.add(name)
         out.append(name)
     return out
-
 
 def prepare_action_argv(cmd_str: str, platform_name: str = None) -> tuple:
     """Build (argv, cwd, is_script) for pre-launch / post-exit actions, handling .bat, .cmd, and .ps1."""
@@ -1848,7 +1805,6 @@ def prepare_action_argv(cmd_str: str, platform_name: str = None) -> tuple:
             argv = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] + argv
     return argv, cwd, (is_bat or is_ps1)
 
-
 def run_action_command(cmd_str: str, wait: bool = False, timeout: int = 12) -> bool:
     """Run a user-configured pre-launch or post-exit executable/script safely."""
     argv, cwd, is_script = prepare_action_argv(cmd_str)
@@ -1866,7 +1822,6 @@ def run_action_command(cmd_str: str, wait: bool = False, timeout: int = 12) -> b
         return True
     except Exception:
         return False
-
 
 def boost_close_apps(process_names: list, snapshot_fn=None) -> list:
     """Close configured background apps on Windows via native Win32 process snapshot (zero PowerShell spawn)."""
@@ -1922,7 +1877,6 @@ def boost_close_apps(process_names: list, snapshot_fn=None) -> list:
             continue
     return captured
 
-
 def boost_restore_apps(saved_apps: list) -> int:
     """Relaunch background apps that were closed by App Booster once gameplay ends."""
     if sys.platform != "win32" or not saved_apps:
@@ -1940,7 +1894,6 @@ def boost_restore_apps(saved_apps: list) -> int:
         except Exception:
             continue
     return restored
-
 
 def parse_storefront_list(raw) -> list:
     """Parse storefront client process names (allows steam.exe while still blocking OS system processes)."""
@@ -1961,7 +1914,6 @@ def parse_storefront_list(raw) -> list:
         seen.add(name)
         out.append(name)
     return out
-
 
 def close_storefront_clients(client_names: list, steam_dir: Path = None, grace_wait_sec: float = 4.0) -> list:
     """Politely close running storefront clients after gaming (uses `steam.exe -shutdown` for Steam Cloud safety)."""
@@ -2034,7 +1986,6 @@ def close_storefront_clients(client_names: list, steam_dir: Path = None, grace_w
             continue
     return closed
 
-
 def parse_steam_loginusers(vdf_text: str) -> list:
     """Parse Steam config/loginusers.vdf into a sorted list of saved local Steam accounts."""
     if not vdf_text:
@@ -2098,7 +2049,6 @@ def parse_steam_loginusers(vdf_text: str) -> list:
     accounts.sort(key=lambda a: (bool(a["most_recent"]), int(a["timestamp"]), a["account_name"].lower()), reverse=True)
     return accounts
 
-
 def update_steam_loginusers_most_recent(vdf_text: str, target_account: str) -> str:
     """Update MostRecent flags inside loginusers.vdf so target_account has '1' and all others '0'."""
     target_low = (target_account or "").strip().lower()
@@ -2118,7 +2068,6 @@ def update_steam_loginusers_most_recent(vdf_text: str, target_account: str) -> s
 
     return re.sub(r'"\d{10,20}"\s*\{[^{}]*\}', _rewrite_block, vdf_text)
 
-
 def get_steam_login_accounts(steam_dir: Path = None) -> list:
     sdir = steam_dir if steam_dir is not None else get_steam_path()
     if not sdir:
@@ -2131,7 +2080,6 @@ def get_steam_login_accounts(steam_dir: Path = None) -> list:
     except Exception:
         return []
 
-
 def get_steam_autologin_user() -> str:
     if winreg is None:
         return ""
@@ -2141,7 +2089,6 @@ def get_steam_autologin_user() -> str:
         return str(val or "").strip()
     except Exception:
         return ""
-
 
 def set_steam_autologin_user(account_name: str, steam_dir: Path = None) -> bool:
     r"""Write HKCU\Software\Valve\Steam AutoLoginUser & RememberPassword and update loginusers.vdf."""
@@ -2176,7 +2123,6 @@ def set_steam_autologin_user(account_name: str, steam_dir: Path = None) -> bool:
             except Exception:
                 pass
     return reg_ok
-
 
 def switch_steam_account(account_name: str, steam_dir: Path = None, relaunch: bool = True) -> tuple:
     """Close Steam cleanly, set AutoLoginUser to `account_name`, and restart Steam."""
@@ -2214,7 +2160,6 @@ def switch_steam_account(account_name: str, steam_dir: Path = None, relaunch: bo
     label = account_name.strip() or "Steam Login Prompt"
     return True, f"Switched Steam account to {label}"
 
-
 def fmt_bytes(n_bytes: int) -> str:
     n = max(0, int(n_bytes or 0))
     if n < 1024:
@@ -2224,7 +2169,6 @@ def fmt_bytes(n_bytes: int) -> str:
     if n < 1024 * 1024 * 1024:
         return f"{n / (1024.0 * 1024.0):.1f} MB"
     return f"{n / (1024.0 * 1024.0 * 1024.0):.2f} GB"
-
 
 def get_maintenance_targets(local_appdata: Path = None, roaming_appdata: Path = None, local_low: Path = None) -> list:
     """Return safe, user-scoped Windows GPU shader cache and crash dump target directories."""
@@ -2245,7 +2189,6 @@ def get_maintenance_targets(local_appdata: Path = None, roaming_appdata: Path = 
         {"id": "wer_archive", "category": "crash", "label": "WER Crash Archives", "path": loc / "Microsoft" / "Windows" / "WER" / "ReportArchive"},
         {"id": "wer_queue", "category": "crash", "label": "WER Crash Queue", "path": loc / "Microsoft" / "Windows" / "WER" / "ReportQueue"},
     ]
-
 
 def scan_maintenance_targets(targets: list = None) -> dict:
     """Measure file counts and total disk bytes for shader caches and crash dumps."""
@@ -2282,7 +2225,6 @@ def scan_maintenance_targets(targets: list = None) -> dict:
             out["crash_bytes"] += b_cnt
             out["crash_files"] += f_cnt
     return out
-
 
 def clean_maintenance_targets(categories=("shader", "crash"), targets: list = None) -> dict:
     """Safely delete unlocked files inside selected maintenance target folders without deleting root folders."""
@@ -2332,7 +2274,6 @@ def clean_maintenance_targets(categories=("shader", "crash"), targets: list = No
         "details": details,
     }
 
-
 def resolve_graphics_target_exe(game: dict) -> str:
     """Resolve the true rendering .exe for Windows High-Perf GPU / Auto HDR / Windowed Optimizations.
     Never targets multi-game launchers like RiotClientServices.exe; for VALORANT resolves VALORANT-Win64-Shipping.exe.
@@ -2365,7 +2306,6 @@ def resolve_graphics_target_exe(game: dict) -> str:
         return os.path.normpath(exe)
     return ""
 
-
 def should_supersede_toast(old_msg: str, new_msg: str) -> bool:
     """Return True when `new_msg` makes an older toast obsolete or contradictory so toasts stay accurate."""
     o = (old_msg or "").strip()
@@ -2388,7 +2328,6 @@ def should_supersede_toast(old_msg: str, new_msg: str) -> bool:
         if o.startswith(group_pref) and n.startswith(group_pref):
             return True
     return False
-
 
 def find_spawned_child_game(
     wrapper_pid: int,
@@ -2469,7 +2408,6 @@ def find_spawned_child_game(
 
     return best_proc
 
-
 def is_valorant_exe(exe_path: str, launch_args: str = "", game_name: str = "") -> bool:
     """Detect VALORANT executables or Riot Client shortcuts configured to launch VALORANT."""
     base = os.path.basename(str(exe_path or "").replace("\\", "/")).lower()
@@ -2481,7 +2419,6 @@ def is_valorant_exe(exe_path: str, launch_args: str = "", game_name: str = "") -
         if detect_riot_product_from_name(game_name) == "valorant":
             return True
     return False
-
 
 def apply_riot_shortcut_metadata(rec: dict, launch_args: str = "") -> bool:
     """Populate riot_product, watch_exe, and clean display name for Riot Client product shortcuts."""
@@ -2501,7 +2438,6 @@ def apply_riot_shortcut_metadata(rec: dict, launch_args: str = "") -> bool:
             rec["name"] = nice_name
         return True
     return False
-
 
 def parse_riot_client_installs_json(raw_text: str) -> list:
     """Extract ordered candidate paths to RiotClientServices.exe from RiotClientInstalls.json."""
@@ -2530,7 +2466,6 @@ def parse_riot_client_installs_json(raw_text: str) -> list:
         for _k, v in assoc.items():
             _add(v)
     return out
-
 
 def find_riot_client_exe(hint_exe_path: str = "", programdata_dir: Path = None, extra_search_roots: list = None) -> str:
     """Locate RiotClientServices.exe via RiotClientInstalls.json, parent Riot Games folder, Registry, or common drives."""
@@ -2613,7 +2548,6 @@ def find_riot_client_exe(hint_exe_path: str = "", programdata_dir: Path = None, 
             return cand
     return ""
 
-
 def find_valorant_install_dir(hint_exe_path: str = "", programdata_dir: Path = None) -> str:
     """Resolve VALORANT's live installation directory (e.g. C:\\Riot Games\\VALORANT\\live)."""
     if hint_exe_path:
@@ -2649,7 +2583,6 @@ def find_valorant_install_dir(hint_exe_path: str = "", programdata_dir: Path = N
             pass
     return ""
 
-
 def find_valorant_shipping_exe(install_dir: str = "", hint_exe_path: str = "") -> str:
     """Locate VALORANT-Win64-Shipping.exe for GPU High-Perf rules & crisp icon extraction."""
     if hint_exe_path and os.path.basename(hint_exe_path.replace("\\", "/")).lower() == "valorant-win64-shipping.exe":
@@ -2664,7 +2597,6 @@ def find_valorant_shipping_exe(install_dir: str = "", hint_exe_path: str = "") -
             if cand.is_file():
                 return str(cand)
     return ""
-
 
 def configure_valorant_record(
     rec: dict,
@@ -2724,7 +2656,6 @@ def configure_valorant_record(
         rec["watch_exe"] = VALORANT_WATCH_EXE
     return True
 
-
 def _clean_shortcut_icon_path(raw_icon: str) -> str:
     """Strip Windows ',index' suffix from IconLocation strings and filter out generic Windows DLLs."""
     s = (raw_icon or "").strip().strip('"')
@@ -2742,7 +2673,6 @@ def _clean_shortcut_icon_path(raw_icon: str) -> str:
         return ""
     return os.path.normpath(s) if os.path.isfile(s) else ""
 
-
 def _png_dimensions(path: Path) -> tuple:
     try:
         with path.open("rb") as fh:
@@ -2753,7 +2683,6 @@ def _png_dimensions(path: Path) -> tuple:
     except OSError:
         pass
     return 0, 0
-
 
 def find_local_steam_icon(appid: str, steam_dir: Path = None) -> str:
     """Check Steam's local cache for a game's icon image."""
@@ -2770,7 +2699,6 @@ def find_local_steam_icon(appid: str, steam_dir: Path = None) -> str:
         if cand.is_file():
             return str(cand)
     return ""
-
 
 def auto_detect_game_icon(
     exe_path: str = "",
@@ -2925,7 +2853,6 @@ def auto_detect_game_icon(
 
     return ""
 
-
 def enrich_new_game_record(
     rec: dict,
     shortcut_icon: str = "",
@@ -2966,7 +2893,6 @@ def enrich_new_game_record(
             rec["icon_path"] = sc_ic
     return rec
 
-
 def parse_windows_url_shortcut(url_text: str) -> dict:
     """Parse a Windows .url Internet Shortcut file into {'url', 'icon', 'steam_appid'}."""
     out = {"url": "", "icon": "", "steam_appid": None}
@@ -2986,7 +2912,6 @@ def parse_windows_url_shortcut(url_text: str) -> dict:
         out["steam_appid"] = m.group(1)
     return out
 
-
 def _dir_has_game_engine_marker(folder_path: str) -> bool:
     if not folder_path or not os.path.isdir(folder_path) or not _is_safe_game_install_dir(folder_path):
         return False
@@ -3003,7 +2928,6 @@ def _dir_has_game_engine_marker(folder_path: str) -> bool:
             if low.endswith("_data") or low in ("engine", "shootergame"):
                 return True
     return False
-
 
 def classify_desktop_entry_as_game(
     name: str,
@@ -3095,7 +3019,6 @@ def classify_desktop_entry_as_game(
 
     return False, ""
 
-
 def make_desktop_game_key(rec: dict) -> str:
     """Stable identifier for tracking dismissed Desktop auto-detected games."""
     if rec.get("steam_appid"):
@@ -3109,7 +3032,6 @@ def make_desktop_game_key(rec: dict) -> str:
     if rec.get("exe_path"):
         return f"exe:{norm_path_key(rec['exe_path'])}"
     return f"name:{normalize_title_for_merge(rec.get('name', ''))}"
-
 
 def scan_desktop_for_games(
     desktop_dirs: list = None,
@@ -3239,7 +3161,6 @@ def scan_desktop_for_games(
 
     return detected
 
-
 def get_game_install_dir(game: dict) -> str:
     """Resolve the safest directory representing a game's installation folder."""
     idir = (game.get("install_dir") or "").strip()
@@ -3251,7 +3172,6 @@ def get_game_install_dir(game: dict) -> str:
         if _is_safe_game_install_dir(parent):
             return parent
     return ""
-
 
 def compute_directory_size_bytes(folder_path: str, max_files: int = 250000) -> int:
     """Fast recursive os.scandir directory size calculation (skips symlinks, tolerates locked files)."""
@@ -3280,7 +3200,6 @@ def compute_directory_size_bytes(folder_path: str, max_files: int = 250000) -> i
         except OSError:
             continue
     return total
-
 
 def analyze_library_storage(games: list) -> dict:
     """Compute per-game install footprint and per-drive disk usage across the library."""
@@ -3348,10 +3267,8 @@ def analyze_library_storage(games: list) -> dict:
         "drives": drives,
     }
 
-
 def get_steam_libraries() -> list:
     return parse_steam_libraries(get_steam_path())
-
 
 def fetch_online_cover_for_game(
     game: dict,
@@ -3409,7 +3326,6 @@ def fetch_online_cover_for_game(
             continue
     return ""
 
-
 def sgdb_fetch_and_save_game_art(
     game: dict,
     api_key: str,
@@ -3455,13 +3371,11 @@ def sgdb_fetch_and_save_game_art(
 
     return result
 
-
 def compute_tile_dimensions(scale_pct, aspect: str = "landscape") -> tuple:
     """Compute (width, height) for FullCoverTile from live density slider (80..125%) & aspect mode."""
     s = max(80.0, min(125.0, float(scale_pct if scale_pct else 100))) / 100.0
     bw, bh = TILE_ASPECT_BASE_DIMS.get(aspect, TILE_ASPECT_BASE_DIMS["landscape"])
     return int(round(bw * s)), int(round(bh * s))
-
 
 def compute_virtual_grid_layout(
     item_count: int,
@@ -3531,7 +3445,6 @@ def compute_virtual_grid_layout(
         "x_offset": x_off,
     }
 
-
 def compute_virtual_list_layout(
     item_count: int,
     viewport_height: int,
@@ -3559,7 +3472,6 @@ def compute_virtual_list_layout(
         "end_idx": end_idx,
         "row_step": row_step,
     }
-
 
 def detect_resize_edges(px: int, py: int, w: int, h: int, margin: int = 8) -> str:
     """Return edge/corner resize tag for a frameless window ('top_left', 'right', '', etc.)."""
@@ -3591,7 +3503,6 @@ def detect_resize_edges(px: int, py: int, w: int, h: int, margin: int = 8) -> st
         return "bottom"
     return ""
 
-
 def compute_adaptive_frame_interval(is_visible: bool, is_minimized: bool, is_active: bool, idle_sec: float, has_burst: bool = False) -> int:
     """Return optimal timer interval in ms (0=paused, 10=100fps, 33=30fps, 60=16fps) to save CPU/GPU without losing features."""
     if not is_visible or is_minimized:
@@ -3603,7 +3514,6 @@ def compute_adaptive_frame_interval(is_visible: bool, is_minimized: bool, is_act
     if idle_sec < 1.5:
         return FRAME_INTERVAL_MS
     return 33
-
 
 def build_scrollbar_qss(accent_hex: str = "#a855f7", hover_hex: str = "#b482ff") -> str:
     """Return complete Qt QScrollBar stylesheet with explicit add-page/sub-page/arrow overrides to prevent Windows white checkerboard glitches."""
@@ -3681,7 +3591,6 @@ def build_scrollbar_qss(accent_hex: str = "#a855f7", hover_hex: str = "#b482ff")
             border: none;
         }}
     """
-
 
 def find_missing_games(games: list, steam_libs: list = None) -> list:
     """Return all games whose executable or install folder is currently missing on disk."""

@@ -597,6 +597,7 @@ if HAS_PYSIDE6:
             self._cover_stack = []   # LIFO stack of (ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked)
             self._icon_stack = []    # LIFO stack of (cache_key, icon_path, exe_path, is_missing)
             self._active_workers = 0
+            self._pool_gen = 0
             self._pending = {}       # ckey -> [callbacks]
             self._pending_icons = {} # ikey -> [callbacks]
             self.cover_decoded.connect(self._on_cover_decoded)
@@ -614,40 +615,54 @@ if HAS_PYSIDE6:
                 if not self._cover_stack and not self._icon_stack:
                     return
                 self._active_workers += 1
+                gen = self._pool_gen
             try:
-                self._ensure_pool().submit(self._drain_loop)
+                self._ensure_pool().submit(self._drain_loop, gen)
             except RuntimeError:
                 with self._queue_lock:
-                    self._active_workers = max(0, self._active_workers - 1)
-
-        def _drain_loop(self):
-            while True:
-                job = None
-                kind = ""
-                with self._queue_lock:
-                    if self._cover_stack:
-                        job = self._cover_stack.pop()
-                        kind = "cover"
-                    elif self._icon_stack:
-                        job = self._icon_stack.pop()
-                        kind = "icon"
-                    else:
+                    if self._pool_gen == gen:
                         self._active_workers = max(0, self._active_workers - 1)
-                        return
-                if kind == "cover":
-                    ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked = job
-                    im = _decode_cover_qimage(cover_path, mt, tw_i, th_i, is_missing=is_missing, dpr=eff_dpr, baked=baked)
-                    try:
-                        self.cover_decoded.emit(ckey, im)
-                    except RuntimeError:
-                        return
-                elif kind == "icon":
-                    cache_key, icon_path, exe_path, is_missing = job
-                    im = _decode_tile_icon_qimage(icon_path, exe_path, is_missing=is_missing)
-                    try:
-                        self.icon_decoded.emit(cache_key, im)
-                    except RuntimeError:
-                        return
+
+        def _drain_loop(self, gen: int):
+            try:
+                while True:
+                    job = None
+                    kind = ""
+                    with self._queue_lock:
+                        if self._pool_gen != gen:
+                            return
+                        if self._cover_stack:
+                            job = self._cover_stack.pop()
+                            kind = "cover"
+                        elif self._icon_stack:
+                            job = self._icon_stack.pop()
+                            kind = "icon"
+                        else:
+                            return
+                    if kind == "cover":
+                        ckey, cover_path, mt, tw_i, th_i, is_missing, eff_dpr, baked = job
+                        try:
+                            im = _decode_cover_qimage(cover_path, mt, tw_i, th_i, is_missing=is_missing, dpr=eff_dpr, baked=baked)
+                        except Exception:
+                            im = None
+                        try:
+                            self.cover_decoded.emit(ckey, im)
+                        except RuntimeError:
+                            return
+                    elif kind == "icon":
+                        cache_key, icon_path, exe_path, is_missing = job
+                        try:
+                            im = _decode_tile_icon_qimage(icon_path, exe_path, is_missing=is_missing)
+                        except Exception:
+                            im = None
+                        try:
+                            self.icon_decoded.emit(cache_key, im)
+                        except RuntimeError:
+                            return
+            finally:
+                with self._queue_lock:
+                    if self._pool_gen == gen:
+                        self._active_workers = max(0, self._active_workers - 1)
 
         def request_cover(
             self,
@@ -788,6 +803,8 @@ if HAS_PYSIDE6:
 
         def shutdown(self):
             with self._queue_lock:
+                self._pool_gen += 1
+                self._active_workers = 0
                 self._cover_stack.clear()
                 self._icon_stack.clear()
             self._pending.clear()

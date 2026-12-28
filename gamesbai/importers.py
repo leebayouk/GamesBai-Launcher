@@ -936,6 +936,7 @@ def sync_installed_store_games(
             launch_args=rec.get("launch_args", ""),
             launch_uri=rec.get("launch_uri", ""),
             riot_product=rec.get("riot_product", ""),
+            gacha_profile=rec.get("gacha_profile", ""),
         ):
             probe_list.append(rec)
             new_records.append(rec)

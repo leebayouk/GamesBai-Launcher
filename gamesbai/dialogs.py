@@ -48,6 +48,7 @@ from .core import (
     enrich_new_game_record,
     ensure_data_dirs,
     export_session_log_csv,
+    find_duplicate_game,
     find_duplicate_game_groups,
     find_missing_games,
     fmt_bytes,
@@ -644,7 +645,7 @@ if HAS_PYSIDE6:
             new_items = []
             already_cnt = 0
             for raw_rec in found:
-                is_dup = is_duplicate_game(
+                dup_g = find_duplicate_game(
                     self.data["games"],
                     raw_rec.get("exe_path", ""),
                     raw_rec.get("steam_appid"),
@@ -653,10 +654,13 @@ if HAS_PYSIDE6:
                     riot_product=raw_rec.get("riot_product", ""),
                     gacha_profile=raw_rec.get("gacha_profile", ""),
                 )
-                if is_dup:
+                if dup_g is not None and not dup_g.get("hidden"):
                     already_cnt += 1
                 else:
-                    new_items.append(raw_rec)
+                    item_copy = dict(raw_rec)
+                    if dup_g is not None and dup_g.get("hidden"):
+                        item_copy["_unhide_id"] = dup_g["id"]
+                    new_items.append(item_copy)
 
             checks = []
             if not new_items:
@@ -714,7 +718,9 @@ if HAS_PYSIDE6:
 
                     plat_tag = raw_rec.get("_platform_tag", "Desktop")
                     sub_target = raw_rec.get("exe_path") or raw_rec.get("launch_uri") or ""
-                    if raw_rec.get("riot_product") == "valorant":
+                    if raw_rec.get("_unhide_id"):
+                        sub_txt = "Currently in Hidden • check to unhide and restore to All games"
+                    elif raw_rec.get("riot_product") == "valorant":
                         sub_txt = "Riot Client auto-launch • Tracks VALORANT-Win64-Shipping.exe"
                     else:
                         sub_txt = f"{plat_tag}  •  {os.path.basename(sub_target) if sub_target else 'Shortcut'}"
@@ -756,10 +762,17 @@ if HAS_PYSIDE6:
                     for c, raw_rec in checks:
                         if not c.isChecked():
                             continue
-                        rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                        rec = {k: v for k, v in raw_rec.items() if not k.startswith("_") or k == "_search_key"}
                         dkey = make_desktop_game_key(rec)
                         if dkey in dismissed:
                             dismissed.remove(dkey)
+                        unhide_id = raw_rec.get("_unhide_id")
+                        if unhide_id:
+                            hg = self._get_game_by_id(unhide_id)
+                            if hg is not None and hg.get("hidden"):
+                                hg["hidden"] = False
+                                added_n += 1
+                                continue
                         if add_game_if_unique(self.data, rec):
                             if force_gpu:
                                 self._apply_high_gpu_for_game(rec)

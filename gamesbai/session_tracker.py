@@ -315,6 +315,9 @@ class SessionTrackerMixin:
                 sess_j = self.running_sessions.get(gid)
                 if sess_j is not None:
                     sess_j["job_tracker"] = job_tracker
+                else:
+                    job_tracker.close()
+                    job_tracker = None
             else:
                 job_tracker.close()
                 job_tracker = None

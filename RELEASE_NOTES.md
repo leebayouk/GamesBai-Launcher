@@ -1,3 +1,24 @@
+### What's New in v7.9.5
+
+* **Codebase Audit Bug Fixes & Stability Hardening**
+  - **Fixed Async Cover/Icon Decode Stall After Tray Minimize (`_AsyncThumbBridge`):** Wrapped `_drain_loop()` in a generation-checked `try/finally` block and reset `_active_workers` with a `_pool_gen` bump in `shutdown()`, preventing cancelled worker futures or decode exceptions from permanently exhausting the 3-worker pool.
+  - **Preserved `launch_uri`, `riot_product`, and `gacha_profile` Across Merged Variants:** Updated `_game_to_variant_dict()`, `_variant_sig()`, `switch_game_variant()`, `unmerge_game_variants()`, and `find_duplicate_game()` so merging, switching, or splitting Epic/Xbox/Ubisoft/EA/Battle.net URI games, Riot titles, or gacha games never drops their launch metadata or breaks duplicate checks.
+  - **Shutdown & Handle Safety:** Added `not self._quitting` guards to `rescue_frozen_games()` signal emits, closed `Win32JobTracker` immediately if a session ends before attachment, passed `gacha_profile` into `sync_installed_store_games()`, and preserved `_search_key` during desktop scan imports.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **172 groups** (`#171`–`#172`) verifying variant metadata preservation/deduplication, `_AsyncThumbBridge` worker-pool generation safety, rescue quitting guards, and job-tracker cleanup.
+
+---
+
+### What's New in v7.9.4
+
+* **Hidden-Game Duplicate Auto-Unhide & Always-Visible Store Icons**
+  - **Auto-Unhide on Drag-Drop, Add Game & Scan Desktop (`find_duplicate_game`):** Dragging a shortcut (such as `VALORANT.lnk`) onto the launcher, adding it via **Add game**, or running **Scan desktop** now automatically detects when the game is already in your **Hidden** list and restores it to **All games** instead of silently skipping it as a duplicate.
+  - **Restored All Store Launcher Filter Icons:** Kept all storefront filter pills (All, Steam, Epic, GOG, Riot, Xbox, Ubisoft, EA, Battle.net, Local) always visible in the top bar with live `(count)` tooltips.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **170 groups** (`#170`) covering `find_duplicate_game()` hidden-record restoration and always-visible store launcher pills.
+
+---
+
 ### What's New in v7.9.3
 
 * **Desktop `.lnk` Resolver & Public Desktop VALORANT Fix**

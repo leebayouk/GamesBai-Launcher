@@ -1,4 +1,4 @@
-"""Automated 169-group self-test suite for GamesBai Launcher."""
+"""Automated 172-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -142,6 +142,7 @@ from .core import (
     extract_dominant_hex_from_rgb_samples,
     fetch_online_cover_for_game,
     filter_and_sort_games,
+    find_duplicate_game,
     find_duplicate_game_groups,
     find_main_exe,
     find_gacha_launcher_exe,
@@ -228,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.9.3 GamesBai Launcher test suite (169 groups)...")
+    print("Running v7.9.5 GamesBai Launcher test suite (172 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1594,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.9.3"
+        assert APP_VERSION == "7.9.5"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3279,11 +3280,45 @@ def run_self_tests() -> int:
         _parsed_suf = parse_windows_lnk_binary(_hdr + _li + struct.pack("<I", 0))
         assert _parsed_suf["target"] == r"C:\GAMES\Riot Games\Riot Client\RiotClientServices.exe"
 
+        # 170. Hidden-Duplicate Lookup & Auto-Unhide + Always-Visible Store Filter Pills
+        hid_val = make_game_record("VALORANT", str(v_rc_exe), "desktop")
+        hid_val["riot_product"] = "valorant"
+        hid_val["launch_args"] = VALORANT_LAUNCH_ARGS
+        hid_val["hidden"] = True
+        dup_hit = find_duplicate_game([hid_val], str(v_rc_exe), launch_args=VALORANT_LAUNCH_ARGS, riot_product="valorant")
+        assert dup_hit is hid_val and dup_hit["hidden"] is True
+        assert 'dup is not None and dup.get("hidden")' in _mw_txt
+        assert 'if not pb.isVisible():\n                    pb.setVisible(True)' in _mw_txt
+        assert 'item_copy["_unhide_id"] = dup_g["id"]' in _dlg_txt
+
+        # 171. Merged Variant Preservation of launch_uri / riot_product / gacha_profile & Variant Deduplication
+        v_epic = make_game_record("Cyberpunk 2077", "", "epic")
+        v_epic["launch_uri"] = "com.epicgames.launcher://apps/cp77?action=launch&silent=true"
+        v_loc = make_game_record("Cyberpunk 2077", str(env_exe), "local")
+        v_loc["gacha_profile"] = "silver_palace"
+        v_list = [v_loc, v_epic]
+        merged_v = merge_game_records(v_list, [v_loc["id"], v_epic["id"]], primary_id=v_loc["id"])
+        assert merged_v is not None and len(merged_v["variants"]) == 1
+        assert merged_v["variants"][0]["launch_uri"] == v_epic["launch_uri"]
+        assert is_duplicate_game(v_list, "", launch_uri=v_epic["launch_uri"]) is True
+        assert switch_game_variant(merged_v, 0) is True
+        assert merged_v["launch_uri"] == v_epic["launch_uri"]
+        assert merged_v["variants"][0]["gacha_profile"] == "silver_palace"
+        assert is_duplicate_game(v_list, "", gacha_profile="silver_palace") is True
+        split_v = unmerge_game_variants(v_list, merged_v["id"])
+        assert len(split_v) == 1 and split_v[0]["gacha_profile"] == "silver_palace"
+
+        # 172. _AsyncThumbBridge Worker-Count Safety, Rescue Quitting Guard & Job Tracker Teardown
+        assert "self._pool_gen = 0" in _ui_txt and "self._pool_gen += 1" in _ui_txt
+        assert "self._active_workers = 0" in _ui_txt and "if self._pool_gen == gen:" in _ui_txt
+        assert "if not self._quitting and r_gid in self.running_sessions:" in _mw_txt
+        assert "job_tracker.close()" in _st_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 169 v7.9.3 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 172 v7.9.5 AUTOMATED TEST GROUPS PASSED!")
     return 0
