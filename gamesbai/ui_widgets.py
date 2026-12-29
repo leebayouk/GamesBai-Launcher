@@ -347,32 +347,81 @@ if HAS_PYSIDE6:
     _COVER_ART_CACHE = {}
 
     _COVER_DOM_COLOR_CACHE = {}
+    _DOM_COLOR_LOCK = threading.Lock()
 
-    def get_cover_dominant_hex(cover_path: str, pm=None) -> str:
-        """Extract and cache a vibrant dominant hex color from a tiny 12x12 sample of a cover pixmap."""
+    def _extract_dom_hex_from_qimage(src_img) -> str:
+        """Fast 12x12 RGB888 buffer sampling for dominant hex color (zero per-pixel Python Qt calls)."""
+        if src_img is None or src_img.isNull():
+            return ""
+        tiny = src_img.scaled(
+            12, 12, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
+        ).convertToFormat(QImage.Format.Format_RGB888)
+        tw_i, th_i = tiny.width(), tiny.height()
+        if tw_i <= 0 or th_i <= 0:
+            return ""
+        samples = []
+        try:
+            bpl = int(tiny.bytesPerLine())
+            buf = bytes(tiny.constBits())
+            row_len = tw_i * 3
+            for y in range(th_i):
+                off = y * bpl
+                row = buf[off : off + row_len]
+                for i in range(0, len(row) - 2, 3):
+                    samples.append((row[i], row[i + 1], row[i + 2]))
+        except Exception:
+            for y in range(th_i):
+                for x in range(tw_i):
+                    c = tiny.pixelColor(x, y)
+                    samples.append((c.red(), c.green(), c.blue()))
+        return extract_dominant_hex_from_rgb_samples(samples)
+
+    def _cache_dom_hex_from_qimage(cover_path: str, mt: int, src_img):
+        if not cover_path or mt <= 0 or src_img is None or src_img.isNull():
+            return
+        ckey = (cover_path, mt)
+        with _DOM_COLOR_LOCK:
+            if ckey in _COVER_DOM_COLOR_CACHE:
+                return
+        dom = _extract_dom_hex_from_qimage(src_img)
+        if not dom:
+            return
+        with _DOM_COLOR_LOCK:
+            if len(_COVER_DOM_COLOR_CACHE) >= 128:
+                _COVER_DOM_COLOR_CACHE.pop(next(iter(_COVER_DOM_COLOR_CACHE)))
+            _COVER_DOM_COLOR_CACHE[ckey] = dom
+
+    def get_cover_dominant_hex_cached(cover_path: str, pm=None) -> str:
+        """Non-blocking dominant hex lookup (uses background-populated cache or in-memory pixmap, zero disk reads)."""
         if not cover_path and pm is None:
             return ""
         mt = _safe_mtime_ns(cover_path) if cover_path else 0
         ckey = (cover_path or "", mt)
-        if cover_path and ckey in _COVER_DOM_COLOR_CACHE:
-            return _COVER_DOM_COLOR_CACHE[ckey]
-        src_pm = pm
-        if src_pm is None and cover_path and os.path.isfile(cover_path):
-            src_pm = load_best_pixmap(cover_path)
-        if src_pm is None or src_pm.isNull():
-            return ""
-        tiny = src_pm.toImage().scaled(12, 12, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
-        samples = []
-        for y in range(tiny.height()):
-            for x in range(tiny.width()):
-                c = tiny.pixelColor(x, y)
-                samples.append((c.red(), c.green(), c.blue()))
-        dom = extract_dominant_hex_from_rgb_samples(samples)
         if cover_path:
-            if len(_COVER_DOM_COLOR_CACHE) >= 128:
-                _COVER_DOM_COLOR_CACHE.pop(next(iter(_COVER_DOM_COLOR_CACHE)))
-            _COVER_DOM_COLOR_CACHE[ckey] = dom
+            with _DOM_COLOR_LOCK:
+                hit = _COVER_DOM_COLOR_CACHE.get(ckey)
+                if hit is not None:
+                    return hit
+        if pm is None or pm.isNull():
+            return ""
+        dom = _extract_dom_hex_from_qimage(pm.toImage())
+        if cover_path and dom:
+            with _DOM_COLOR_LOCK:
+                if len(_COVER_DOM_COLOR_CACHE) >= 128:
+                    _COVER_DOM_COLOR_CACHE.pop(next(iter(_COVER_DOM_COLOR_CACHE)))
+                _COVER_DOM_COLOR_CACHE[ckey] = dom
         return dom
+
+    def get_cover_dominant_hex(cover_path: str, pm=None) -> str:
+        """Extract and cache a vibrant dominant hex color from a tiny 12x12 RGB888 sample of a cover."""
+        hit = get_cover_dominant_hex_cached(cover_path, pm=pm)
+        if hit:
+            return hit
+        if pm is None and cover_path and os.path.isfile(cover_path):
+            src_pm = load_best_pixmap(cover_path)
+            if src_pm is not None and not src_pm.isNull():
+                return get_cover_dominant_hex_cached(cover_path, pm=src_pm)
+        return ""
 
     def _safe_mtime_ns(path: str) -> int:
         if not path:
@@ -522,6 +571,8 @@ if HAS_PYSIDE6:
         if disk_p.is_file():
             cached_im = QImage(str(disk_p))
             if not cached_im.isNull():
+                if not is_missing:
+                    _cache_dom_hex_from_qimage(cover_path, mt, cached_im)
                 return cached_im.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
 
         img = None
@@ -561,6 +612,8 @@ if HAS_PYSIDE6:
             cx0 = max(0, (img.width() - pw) // 2)
             cy0 = max(0, (img.height() - ph) // 2)
             img = img.copy(cx0, cy0, min(pw, img.width()), min(ph, img.height()))
+        if not is_missing:
+            _cache_dom_hex_from_qimage(cover_path, mt, img)
         img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
         if baked:
             img = _bake_tile_cover_qimage(img, pw, ph, dpr=eff_dpr)
@@ -598,6 +651,9 @@ if HAS_PYSIDE6:
             self._icon_stack = []    # LIFO stack of (cache_key, icon_path, exe_path, is_missing)
             self._active_workers = 0
             self._pool_gen = 0
+            self._sync_fast_window_ts = 0.0
+            self._sync_fast_count = 0
+            self._sync_fast_limit = 2
             self._pending = {}       # ckey -> [callbacks]
             self._pending_icons = {} # ikey -> [callbacks]
             self.cover_decoded.connect(self._on_cover_decoded)
@@ -688,23 +744,29 @@ if HAS_PYSIDE6:
                 _COVER_ART_CACHE[ckey] = val
                 return val
 
-            # Direct QPixmap.fromImageReader() fast path for already-cached disk thumbnails (0 thread hop, 0 extra QImage copy)
-            disk_p = thumb_cache_path(
-                cover_path, mt, tw_i, th_i, is_missing=is_missing, cache_dir=THUMB_CACHE_DIR, dpr=eff_dpr, baked=baked
-            )
-            if disk_p.is_file():
-                try:
-                    reader = QImageReader(str(disk_p))
-                    pm_fast = QPixmap.fromImageReader(reader)
-                    if not pm_fast.isNull():
-                        if eff_dpr > 1.01:
-                            pm_fast.setDevicePixelRatio(eff_dpr)
-                        if len(_COVER_ART_CACHE) >= self._cache_limit:
-                            _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
-                        _COVER_ART_CACHE[ckey] = pm_fast
-                        return pm_fast
-                except Exception:
-                    pass
+            # Budgeted direct QPixmap.fromImageReader() fast path (max 2 sync disk reads per 16ms scroll frame)
+            now_mono = time.monotonic()
+            if (now_mono - self._sync_fast_window_ts) >= 0.016:
+                self._sync_fast_window_ts = now_mono
+                self._sync_fast_count = 0
+            if self._sync_fast_count < self._sync_fast_limit:
+                disk_p = thumb_cache_path(
+                    cover_path, mt, tw_i, th_i, is_missing=is_missing, cache_dir=THUMB_CACHE_DIR, dpr=eff_dpr, baked=baked
+                )
+                if disk_p.is_file():
+                    self._sync_fast_count += 1
+                    try:
+                        reader = QImageReader(str(disk_p))
+                        pm_fast = QPixmap.fromImageReader(reader)
+                        if not pm_fast.isNull():
+                            if eff_dpr > 1.01:
+                                pm_fast.setDevicePixelRatio(eff_dpr)
+                            if len(_COVER_ART_CACHE) >= self._cache_limit:
+                                _COVER_ART_CACHE.pop(next(iter(_COVER_ART_CACHE)))
+                            _COVER_ART_CACHE[ckey] = pm_fast
+                            return pm_fast
+                    except Exception:
+                        pass
 
             cbs = self._pending.get(ckey)
             if cbs is not None:
@@ -1247,12 +1309,14 @@ if HAS_PYSIDE6:
     class MomentumScrollArea(QScrollArea):
         """Silky 60+ FPS sub-pixel momentum scrolling with precision touchpad support, zero idle CPU & Ctrl+Wheel tile zoom."""
         zoom_requested = Signal(int)
+        scrolling_changed = Signal(bool)
 
         def __init__(self, parent=None):
             super().__init__(parent)
             self._velocity = 0.0
             self._scroll_pos = 0.0
             self._internal_scroll_guard = False
+            self._gliding = False
             self._anim_key = ("scroll", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             sb = self.verticalScrollBar()
@@ -1265,9 +1329,16 @@ if HAS_PYSIDE6:
             if not self._internal_scroll_guard and abs(self._velocity) > 0.0:
                 self.stop_glide()
 
+        def _set_gliding(self, active: bool):
+            val = bool(active)
+            if self._gliding != val:
+                self._gliding = val
+                self.scrolling_changed.emit(val)
+
         def stop_glide(self):
             self._velocity = 0.0
             _SMOOTH_CLOCK.remove(self._anim_key)
+            self._set_gliding(False)
 
         def wheelEvent(self, event):
             angle_y = event.angleDelta().y()
@@ -1301,6 +1372,7 @@ if HAS_PYSIDE6:
                 self._scroll_pos = float(sb.value())
                 self._velocity = 0.0
             self._velocity = max(-4200.0, min(4200.0, self._velocity + impulse))
+            self._set_gliding(True)
             _SMOOTH_CLOCK.add(self._anim_key, self._step_glide)
             event.accept()
 
@@ -1308,6 +1380,7 @@ if HAS_PYSIDE6:
             sb = self.verticalScrollBar()
             if abs(self._velocity) < 8.0:
                 self._velocity = 0.0
+                self._set_gliding(False)
                 return False
             self._scroll_pos += self._velocity * dt
             lo, hi = float(sb.minimum()), float(sb.maximum())
@@ -1323,7 +1396,10 @@ if HAS_PYSIDE6:
             finally:
                 self._internal_scroll_guard = False
             self._velocity *= math.exp(-float(_ACTIVE_MOTION_PROFILE["scroll_drag"]) * dt)
-            return abs(self._velocity) >= 8.0
+            keep = abs(self._velocity) >= 8.0
+            if not keep:
+                self._set_gliding(False)
+            return keep
 
     class AnimatedParticleCanvas(QWidget):
         """Static cached gradient backdrop with zero background timers and zero live dots."""
@@ -1338,6 +1414,7 @@ if HAS_PYSIDE6:
             self._tgt_glow_rgb = [124.0, 58.0, 237.0]
             self._glow_boost = 0.0
             self._tgt_glow_boost = 0.0
+            self._glow_paint_accum = 0.0
             self._anim_key = ("ambient_glow", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
 
@@ -1383,9 +1460,12 @@ if HAS_PYSIDE6:
                 self._glow_boost = self._tgt_glow_boost
             r, g, b = (max(0, min(255, int(round(x)))) for x in self._cur_glow_rgb)
             new_hex = f"#{r:02x}{g:02x}{b:02x}"
-            if new_hex != self.glow_color or not done:
-                self.glow_color = new_hex
-                self.update()
+            self._glow_paint_accum += dt
+            if done or self._glow_paint_accum >= 0.032:
+                self._glow_paint_accum = 0.0
+                if new_hex != self.glow_color or not done:
+                    self.glow_color = new_hex
+                    self.update()
             return not done
 
         def set_power_interval(self, ms: int):
@@ -1399,14 +1479,16 @@ if HAS_PYSIDE6:
             self._bg_cache_key = None
 
         def _get_cached_bg(self, w: int, h: int) -> QPixmap:
-            bw = max(1, w // 2)
-            bh = max(1, h // 2)
+            bw = max(1, w // 4)
+            bh = max(1, h // 4)
             boost_q = int(round(self._glow_boost * 20))
             key = (bw, bh, self.bg_color, self.glow_color, self.backdrop_translucent, boost_q)
             if self._bg_cache_key == key and self._bg_cache_pm is not None:
                 return self._bg_cache_pm
 
-            pm = QPixmap(bw, bh)
+            pm = self._bg_cache_pm
+            if pm is None or pm.width() != bw or pm.height() != bh:
+                pm = QPixmap(bw, bh)
             pm.fill(Qt.GlobalColor.transparent)
             bp = QPainter(pm)
 
@@ -1459,16 +1541,47 @@ if HAS_PYSIDE6:
             self._on_release = None
             self._active_tiles = {}  # gid -> FullCoverTile
             self._tile_pool = []     # recycled off-screen FullCoverTile widgets
+            self._anim_tiles = set() # gids of currently active animated-cover tiles
+            self._motion_paused = False
+            self._last_sync_sig = None
             self._max_pool = 24
             self._max_anim_covers = 8
             self._last_layout = {"cols": 1, "rows": 0, "total_height": 0, "start_idx": 0, "end_idx": 0}
+            self._motion_resume_timer = QTimer(self)
+            self._motion_resume_timer.setSingleShot(True)
+            self._motion_resume_timer.timeout.connect(self._resume_motion_covers)
             self.setStyleSheet("background: transparent;")
             if self._scroll_area is not None:
                 self._scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+                if hasattr(self._scroll_area, "scrolling_changed"):
+                    self._scroll_area.scrolling_changed.connect(self.set_motion_paused)
+
+        def _resume_motion_covers(self):
+            if not self._motion_paused:
+                return
+            self._motion_paused = False
+            for gid in list(self._anim_tiles):
+                tile = self._active_tiles.get(gid)
+                if tile is not None and hasattr(tile, "set_motion_paused"):
+                    tile.set_motion_paused(False)
+
+        def set_motion_paused(self, paused: bool):
+            """Pause animated QMovie covers during active scroll glide or live zoom; resume ~120ms after settling."""
+            if paused:
+                self._motion_resume_timer.stop()
+                if not self._motion_paused:
+                    self._motion_paused = True
+                    for gid in list(self._anim_tiles):
+                        tile = self._active_tiles.get(gid)
+                        if tile is not None and hasattr(tile, "set_motion_paused"):
+                            tile.set_motion_paused(True)
+            elif self._motion_paused:
+                self._motion_resume_timer.start(120)
 
         def set_items(self, games: list, tile_factory, on_materialize=None, on_release=None, tile_rebinder=None, preserve_pool: bool = True):
             new_games = list(games or ())
             can_reuse = bool(preserve_pool and callable(tile_rebinder) and (self._active_tiles or self._tile_pool))
+            self._last_sync_sig = None
             self._games = new_games
             self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
             self._tile_factory = tile_factory
@@ -1489,6 +1602,7 @@ if HAS_PYSIDE6:
                 return
             self._tile_w = ntw
             self._tile_h = nth
+            self._last_sync_sig = None
             self.setUpdatesEnabled(False)
             try:
                 for tile in self._active_tiles.values():
@@ -1578,6 +1692,18 @@ if HAS_PYSIDE6:
             cols = lay["cols"]
             start_idx = lay["start_idx"]
             end_idx = lay["end_idx"]
+            sync_sig = (cols, start_idx, end_idx, vw, self._tile_w, self._tile_h, n)
+            if not rebind_existing and sync_sig == self._last_sync_sig and len(self._active_tiles) == (end_idx - start_idx):
+                if self._anim_tiles:
+                    for gid in list(self._anim_tiles):
+                        tile = self._active_tiles.get(gid)
+                        if tile is not None and hasattr(tile, "set_in_viewport"):
+                            ty = tile.y()
+                            tile.set_in_viewport((ty + self._tile_h > sy) and (ty < sy + vh))
+                    self.rebalance_anim_budget()
+                return
+            self._last_sync_sig = sync_sig
+
             want_gids = {self._games[i]["id"] for i in range(start_idx, end_idx)}
 
             # Release off-screen tiles into recycle pool (preserve any tile currently undergoing inline rename)
@@ -1587,6 +1713,7 @@ if HAS_PYSIDE6:
                     if getattr(getattr(tile, "title_w", None), "_editing", False):
                         continue
                     self._active_tiles.pop(old_gid, None)
+                    self._anim_tiles.discard(old_gid)
                     if callable(self._on_release):
                         self._on_release(old_gid)
                     if hasattr(tile, "stop_timers"):
@@ -1630,6 +1757,12 @@ if HAS_PYSIDE6:
                         self._on_materialize(gid, tile)
                     if not tile.isVisible():
                         tile.show()
+                if getattr(tile, "_is_anim_cover", False):
+                    self._anim_tiles.add(gid)
+                else:
+                    self._anim_tiles.discard(gid)
+                if hasattr(tile, "set_motion_paused"):
+                    tile.set_motion_paused(self._motion_paused)
                 r = i // cols
                 c = i % cols
                 tx = int(round(x_off + c * col_step))
@@ -1643,14 +1776,21 @@ if HAS_PYSIDE6:
             self.rebalance_anim_budget()
 
         def rebalance_anim_budget(self, hovered_gid: str = ""):
-            """Prioritize hovered + viewport-center animated covers within the 8-tile concurrency cap."""
-            if not self._active_tiles:
+            """Prioritize hovered + viewport-center animated covers within the 8-tile concurrency cap (O(1) skip when none)."""
+            if not self._anim_tiles or not self._active_tiles:
+                return
+            if len(self._anim_tiles) <= self._max_anim_covers:
+                for gid in list(self._anim_tiles):
+                    a_tile = self._active_tiles.get(gid)
+                    if a_tile is not None and hasattr(a_tile, "set_anim_budget_allowed"):
+                        a_tile.set_anim_budget_allowed(True)
                 return
             _vw, vh, sy = self._viewport_metrics()
             vp_center_y = float(sy) + float(vh) * 0.5
             anim_candidates = []
-            for gid, tile in self._active_tiles.items():
-                if not getattr(tile, "_is_anim_cover", False) or not getattr(tile, "_in_viewport", False):
+            for gid in list(self._anim_tiles):
+                tile = self._active_tiles.get(gid)
+                if tile is None or not getattr(tile, "_is_anim_cover", False) or not getattr(tile, "_in_viewport", False):
                     continue
                 is_hov = (bool(hovered_gid) and gid == hovered_gid) or getattr(tile, "_hovered", False)
                 dist = abs((float(tile.y()) + float(self._tile_h) * 0.5) - vp_center_y)
@@ -1674,6 +1814,8 @@ if HAS_PYSIDE6:
                 tile.hide()
                 tile.deleteLater()
             self._active_tiles.clear()
+            self._anim_tiles.clear()
+            self._last_sync_sig = None
             while self._tile_pool:
                 pt = self._tile_pool.pop()
                 pt.hide()
@@ -1686,11 +1828,18 @@ if HAS_PYSIDE6:
                     tile.start_reveal_fade(delay_sec=min(0.06, idx * 0.008))
 
         def stop_timers(self):
+            if hasattr(self, "_motion_resume_timer"):
+                self._motion_resume_timer.stop()
             if self._scroll_area is not None:
                 try:
                     self._scroll_area.verticalScrollBar().valueChanged.disconnect(self._on_scroll_changed)
                 except Exception:
                     pass
+                if hasattr(self._scroll_area, "scrolling_changed"):
+                    try:
+                        self._scroll_area.scrolling_changed.disconnect(self.set_motion_paused)
+                    except Exception:
+                        pass
             self.clear_tiles()
 
     class VirtualizedListView(QWidget):
@@ -2291,6 +2440,7 @@ if HAS_PYSIDE6:
             self._win_anim_active = bool(window_active)
             self._in_viewport = True
             self._anim_budget_ok = True
+            self._motion_paused = False
 
             tw, th = compute_tile_dimensions(tile_scale, self.tile_aspect)
             self.setFixedSize(tw, th)
@@ -2310,6 +2460,7 @@ if HAS_PYSIDE6:
             self._reveal_t = 1.0
             self._reveal_delay = 0.0
             self._play_pulse_phase = 0.0
+            self._play_pulse_accum = 0.0
             self._is_alive = True
             self._movie = None
             self._movie_src_size = (0, 0)
@@ -2347,6 +2498,7 @@ if HAS_PYSIDE6:
             if not hasattr(FullCoverTile, "_SHARED_FONT_INITIALS"):
                 FullCoverTile._SHARED_FONT_INITIALS = QFont("Segoe UI", 30, QFont.Weight.Bold)
                 FullCoverTile._SHARED_FONT_PILL = QFont("Segoe UI", 8, QFont.Weight.Bold)
+                FullCoverTile._SHARED_FM_PILL = QFontMetrics(FullCoverTile._SHARED_FONT_PILL)
             self._font_initials = FullCoverTile._SHARED_FONT_INITIALS
             self._font_pill = FullCoverTile._SHARED_FONT_PILL
             self._star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
@@ -2360,13 +2512,26 @@ if HAS_PYSIDE6:
         def _want_cover_movie(self) -> bool:
             if not self._is_anim_cover or self.is_missing or self.anim_cover_mode == "off":
                 return False
-            if not self._in_viewport or not self.isVisible():
+            if self._motion_paused or not self._in_viewport or not self.isVisible():
                 return False
             if not self._anim_budget_ok and not self._hovered:
                 return False
             if self.anim_cover_mode == "always":
                 return self._win_anim_active
             return self._hovered
+
+        def set_motion_paused(self, paused: bool):
+            val = bool(paused)
+            if self._motion_paused == val:
+                return
+            self._motion_paused = val
+            if self._want_cover_movie():
+                self._start_cover_movie()
+            elif self._movie is not None:
+                try:
+                    self._movie.setPaused(True)
+                except Exception:
+                    pass
 
         def set_anim_budget_allowed(self, allowed: bool):
             val = bool(allowed)
@@ -2583,8 +2748,15 @@ if HAS_PYSIDE6:
                     if self._reveal_t < 1.0:
                         keep = True
 
+            full_repaint = keep or (self._hover_t > 0.0 and self._hover_t < 1.0)
             if self.is_running and self.isVisible():
                 self._play_pulse_phase = (self._play_pulse_phase + dt * 3.2) % (2.0 * math.pi)
+                if not full_repaint:
+                    self._play_pulse_accum += dt
+                    if self._play_pulse_accum >= 0.06:
+                        self._play_pulse_accum = 0.0
+                        self.update(QRect(0, 0, self.width(), 38))
+                    return True
                 keep = True
 
             self.update()
@@ -2630,13 +2802,14 @@ if HAS_PYSIDE6:
             custom_col = (self.game.get("custom_color") or "").strip()
             self._accent_qcolor = QColor(custom_col or self.theme["accent"])
             self._btn_qcolor = QColor(self.theme["btn"])
+            fm_pill = FullCoverTile._SHARED_FM_PILL
             pills = []
             if self.is_missing:
-                pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed"), False))
+                pills.append(("MISSING", QColor(234, 88, 12, 240), QColor("#fff7ed"), False, fm_pill.horizontalAdvance("MISSING") + 14))
             elif self.is_running:
-                pills.append(("● PLAYING", QColor(22, 101, 52, 230), QColor("#bbf7d0"), True))
+                pills.append(("● PLAYING", QColor(22, 101, 52, 230), QColor("#bbf7d0"), True, fm_pill.horizontalAdvance("● PLAYING") + 14))
             elif self.is_selected:
-                pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff"), False))
+                pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff"), False, fm_pill.horizontalAdvance("✓ Selected") + 14))
             else:
                 _src = (self.game.get("source") or "").lower()
                 _src_map = {
@@ -2651,11 +2824,11 @@ if HAS_PYSIDE6:
                 }
                 if _src in _src_map:
                     lbl, bg_c, fg_c = _src_map[_src]
-                    pills.append((lbl, bg_c, fg_c, False))
+                    pills.append((lbl, bg_c, fg_c, False, fm_pill.horizontalAdvance(lbl) + 14))
             v_cnt = len(self.game.get("variants") or [])
             if v_cnt > 0:
                 v_lbl = f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions"
-                pills.append((v_lbl, QColor(15, 118, 110, 225), QColor("#ccfbf1"), False))
+                pills.append((v_lbl, QColor(15, 118, 110, 225), QColor("#ccfbf1"), False, fm_pill.horizontalAdvance(v_lbl) + 14))
             self._cached_pills = pills
 
         def set_selected(self, selected: bool):
@@ -3147,14 +3320,12 @@ if HAS_PYSIDE6:
             is_fav = bool(self.game.get("favorite"))
             max_pill_x = int(rect.right()) - (28 if is_fav else 10)
             p.setFont(self._font_pill)
-            fm_p = p.fontMetrics()
-            for p_txt, p_bg, p_fg, is_pulse in self._cached_pills:
-                pw_need = fm_p.horizontalAdvance(p_txt) + 14
+            for p_txt, p_bg, p_fg, is_pulse, pw_need in self._cached_pills:
                 if x_cur + pw_need > max_pill_x:
                     break
                 if is_pulse:
                     p_bg.setAlpha(int(205 + 45 * (0.5 + 0.5 * math.sin(self._play_pulse_phase))))
-                x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg) + 5
+                x_cur += self._draw_pill(p, x_cur, y_cur, p_txt, p_bg, p_fg, pw_need) + 5
             if is_fav:
                 sx, sy = int(rect.right()) - 23, int(rect.y()) + 12
                 if self._fav_pop_t < 1.0:
@@ -3212,9 +3383,10 @@ if HAS_PYSIDE6:
             p.setPen(QPen(QColor(255, 255, 255, int(42 + 62 * ht)), 1.1))
             p.drawLine(QPointF(rect.x() + 16, rect.y() + 0.8), QPointF(rect.right() - 16, rect.y() + 0.8))
 
-        def _draw_pill(self, p: QPainter, x: int, y: int, text: str, bg: QColor, fg: QColor) -> int:
-            p.setFont(self._font_pill)
-            pw = p.fontMetrics().horizontalAdvance(text) + 14
+        def _draw_pill(self, p: QPainter, x: int, y: int, text: str, bg: QColor, fg: QColor, pw: int = 0) -> int:
+            if pw <= 0:
+                p.setFont(self._font_pill)
+                pw = p.fontMetrics().horizontalAdvance(text) + 14
             ph = 20
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)

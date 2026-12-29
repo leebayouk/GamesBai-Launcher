@@ -1,3 +1,16 @@
+### What's New in v7.9.6
+
+* **Tile Grid & Animation Pipeline Optimizations**
+  - **Quarter-Res Persistent Ambient Backdrop (`AnimatedParticleCanvas`):** Reduced ambient glow rasterization to `w // 4` x `h // 4` (4x lower CPU cost), reused the existing `QPixmap` buffer instead of reallocating every frame, and throttled glow transition repaints to ~30 FPS.
+  - **Non-Blocking Hover Dominant Color Extraction:** Precomputed dominant cover colors on the background `_decode_cover_qimage()` worker using fast `Format_RGB888` byte sampling (`constBits()`) and switched hover lookups to non-blocking `get_cover_dominant_hex_cached()` (zero synchronous disk reads).
+  - **Scroll-Frame Disk Fast-Path Budget (`_AsyncThumbBridge`):** Capped synchronous `QPixmap.fromImageReader()` disk cache reads to 2 per 16 ms frame window so fast scrolling routes overflow hits to the priority LIFO worker pool without UI hitches.
+  - **Motion-Aware Animated Cover Pausing:** Paused `QMovie` animated covers during active momentum scroll glide and live tile zoom, resuming smoothly ~120 ms after motion settles.
+  - **Zero-Redundancy Grid & Pill Painting:** Added O(1) `_anim_tiles` tracking and unchanged-slice short-circuiting to `VirtualizedTileGrid`, precomputed pill widths once in `FullCoverTile._rebuild_paint_cache()`, throttled the `● PLAYING` pill pulse to ~16 FPS with a 38 px dirty-rect update, removed redundant `sync_viewport()` calls from `MainWindow.resizeEvent()`, and promoted `_step_tile_zoom` to a bound method.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **174 groups** (`#173`–`#174`) covering all tile grid and animation pipeline optimizations.
+
+---
+
 ### What's New in v7.9.5
 
 * **Codebase Audit Bug Fixes & Stability Hardening**

@@ -4,15 +4,15 @@
 
 **An ultra-light, zero-idle-CPU Windows desktop game launcher built for speed, clarity, and total control.**
 
-[![Version](https://img.shields.io/badge/version-v7.9.5-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v7.9.6-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-172%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-174%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v795) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
+[⬇ Download Installer](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v796) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🧑‍💻 About & Credits](#-about--credits)
 
 </div>
 
@@ -29,10 +29,11 @@ Most desktop game launchers eat hundreds of megabytes of RAM, run hidden Chromiu
 
 ---
 
-## 🆕 What's New in v7.9.5
+## 🆕 What's New in v7.9.6
 
 | Feature / Fix | What It Does |
 | :--- | :--- |
+| ⚡ **Tile Grid & Animation Pipeline Optimizations (v7.9.6)** | Cut ambient glow CPU cost 4x with a persistent quarter-res `QPixmap` buffer and ~30 FPS throttle, moved dominant cover color extraction to fast `Format_RGB888` background sampling with non-blocking hover, capped sync disk thumbnail reads to 2 per 16 ms scroll frame, paused animated `QMovie` covers during active scroll/zoom with 120 ms auto-resume, added O(1) animated-tile budget skips and unchanged-slice short-circuiting to `VirtualizedTileGrid`, precomputed pill widths outside `paintEvent()`, throttled `● PLAYING` repaints to a 38 px dirty rect, removed duplicate resize layout passes, and promoted `_step_tile_zoom` to a bound method (**174 automated test groups**). |
 | 🛡️ **Full Audit Fixes: Async Decode Pool, Variant Metadata & Shutdown Guards (v7.9.5)** | Fixed `_AsyncThumbBridge` worker-count leaks on tray minimize/restore via generation-checked `try/finally` accounting, preserved `launch_uri` / `riot_product` / `gacha_profile` across merge/switch/unmerge and variant duplicate checks, added `not self._quitting` guards to `rescue_frozen_games()`, closed orphaned `Win32JobTracker` handles on race exit, and propagated `gacha_profile` / `_search_key` consistently (**172 automated test groups**). |
 | 🔓 **Hidden-Game Auto-Unhide & Restored Store Launcher Icons (v7.9.4)** | Added `find_duplicate_game()` so dragging, adding, or Desktop-scanning a game that is already in **Hidden** restores it to **All games** instead of silently skipping it as a duplicate, and restored all 10 storefront filter icons in the library header bar with live count tooltips (**170 automated test groups**). |
 | 🔧 **Desktop `.lnk` Resolver & Public Desktop VALORANT Fix (v7.9.3)** | Fixed `resolve_windows_lnk_batch()` to fall back to `WScript.Shell` whenever a binary-parsed `.lnk` target does not exist on disk, fixed `CommonPathSuffix` backslash joining in `parse_windows_lnk_binary()`, forced UTF-8 output on the PowerShell fallback so non-ASCII shortcut names never break the batch, and logged desktop scan exceptions to `launcher.log` (**169 automated test groups**). |
@@ -159,7 +160,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **172 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **174 automated test groups**, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -169,7 +170,7 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v7.9.5 && git push origin v7.9.5`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **172 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v7.9.6 && git push origin v7.9.6`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **174 automated test groups**, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip`, and publish the release with curated feature notes from `RELEASE_NOTES.md`.
 
 ---
 

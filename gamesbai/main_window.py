@@ -213,6 +213,7 @@ if HAS_PYSIDE6:
         evict_cached_cover_path,
         evict_cached_icon_path,
         get_cover_dominant_hex,
+        get_cover_dominant_hex_cached,
         set_active_motion_preset,
         shutdown_async_thumb_pool,
         style_transparent_scroll_area,
@@ -922,10 +923,6 @@ if HAS_PYSIDE6:
             if hasattr(self, "store_pill_rail") and hasattr(self, "store_bar"):
                 self.store_pill_rail.setGeometry(self.store_bar.rect())
                 self._sync_store_pill_rail(animate=False)
-            if self._virtual_grid is not None:
-                self._virtual_grid.sync_viewport()
-            if self._virtual_list is not None:
-                self._virtual_list.sync_viewport()
             self._sync_topbar_responsive()
             self._schedule_window_state_save()
 
@@ -2244,28 +2241,33 @@ if HAS_PYSIDE6:
             self.render_games()
             self.notify(f"Tile layout: {TILE_ASPECT_LABELS[mode]}")
 
+        def _step_tile_zoom(self, dt: float) -> bool:
+            if self._quitting or self.current_view != "grid" or self._virtual_grid is None:
+                return False
+            self._cur_tile_scale = exp_damp(self._cur_tile_scale, self._target_tile_scale, 22.0, dt)
+            done = abs(self._target_tile_scale - self._cur_tile_scale) < 0.35
+            if done:
+                self._cur_tile_scale = self._target_tile_scale
+            tw, th = compute_tile_dimensions(
+                self._cur_tile_scale, self.data["settings"].get("tile_aspect", "portrait")
+            )
+            if (tw, th) != self._last_applied_tile_dim:
+                self._last_applied_tile_dim = (tw, th)
+                self._virtual_grid.set_tile_dimensions(tw, th, rescale_cover=done)
+            elif done:
+                self._virtual_grid.refresh_tile_covers()
+            if done:
+                self._virtual_grid.set_motion_paused(False)
+            return not done
+
         def _on_tile_scale_changed(self, val: int):
             v = max(80, min(125, int(val)))
             self.data["settings"]["tile_scale"] = v
             self._target_tile_scale = float(v)
             self._zoom_save_timer.start(350)
             if self.current_view == "grid" and self._virtual_grid is not None:
-                def _step_zoom(dt: float) -> bool:
-                    if self._quitting or self.current_view != "grid" or self._virtual_grid is None:
-                        return False
-                    self._cur_tile_scale = exp_damp(self._cur_tile_scale, self._target_tile_scale, 22.0, dt)
-                    done = abs(self._target_tile_scale - self._cur_tile_scale) < 0.35
-                    if done:
-                        self._cur_tile_scale = self._target_tile_scale
-                    tw, th = compute_tile_dimensions(
-                        self._cur_tile_scale, self.data["settings"].get("tile_aspect", "portrait")
-                    )
-                    if (tw, th) != self._last_applied_tile_dim:
-                        self._last_applied_tile_dim = (tw, th)
-                        self._virtual_grid.set_tile_dimensions(tw, th, rescale_cover=done)
-                    elif done:
-                        self._virtual_grid.refresh_tile_covers()
-                    return not done
+                self._virtual_grid.set_motion_paused(True)
+                _step_zoom = self._step_tile_zoom
                 _SMOOTH_CLOCK.add(("tile_zoom", id(self)), _step_zoom)
 
         def _persist_tile_scale(self):
@@ -2682,7 +2684,7 @@ if HAS_PYSIDE6:
             if not dom_hex:
                 cov_p = game.get("cover_path", "")
                 pm = tile.cover_pm if (tile is not None and tile.cover_pm is not None and not tile.cover_pm.isNull()) else None
-                dom_hex = get_cover_dominant_hex(cov_p, pm=pm)
+                dom_hex = get_cover_dominant_hex_cached(cov_p, pm=pm)
             self.canvas.set_ambient_glow_boost(True)
             self.canvas.set_ambient_glow_hex(dom_hex or t["glow"], animate=True)
 

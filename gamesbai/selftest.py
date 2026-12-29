@@ -1,4 +1,4 @@
-"""Automated 172-group self-test suite for GamesBai Launcher."""
+"""Automated 174-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.9.5 GamesBai Launcher test suite (172 groups)...")
+    print("Running v7.9.6 GamesBai Launcher test suite (174 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.9.5"
+        assert APP_VERSION == "7.9.6"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3314,11 +3314,28 @@ def run_self_tests() -> int:
         assert "if not self._quitting and r_gid in self.running_sessions:" in _mw_txt
         assert "job_tracker.close()" in _st_txt
 
+        # 173. Ambient Glow Quarter-Res Reuse, Non-Blocking Hover Color Sampling & Scroll Disk Budget
+        assert "bw = max(1, w // 4)" in _ui_txt and "self._glow_paint_accum >= 0.032" in _ui_txt
+        assert "def _extract_dom_hex_from_qimage(" in _ui_txt and "Format_RGB888" in _ui_txt
+        assert "def get_cover_dominant_hex_cached(" in _ui_txt
+        assert "get_cover_dominant_hex_cached(cov_p, pm=pm)" in _mw_txt
+        assert "self._sync_fast_limit = 2" in _ui_txt and "self._sync_fast_count < self._sync_fast_limit" in _ui_txt
+
+        # 174. Motion-Paused Animated Covers, O(1) Budget Skip, Pill Width Precompute & Dirty-Rect Pulse
+        assert "scrolling_changed = Signal(bool)" in _ui_txt
+        assert "def set_motion_paused(self, paused: bool):" in _ui_txt
+        assert "self._anim_tiles" in _ui_txt and "self._last_sync_sig" in _ui_txt
+        assert "_SHARED_FM_PILL" in _ui_txt and "self.update(QRect(0, 0, self.width(), 38))" in _ui_txt
+        assert "def _step_tile_zoom(self, dt: float) -> bool:" in _mw_txt
+        resize_blk_start = _mw_txt.index("def resizeEvent(self, event):")
+        resize_blk = _mw_txt[resize_blk_start : resize_blk_start + 900]
+        assert "self._virtual_grid.sync_viewport()" not in resize_blk
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 172 v7.9.5 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 174 v7.9.6 AUTOMATED TEST GROUPS PASSED!")
     return 0
