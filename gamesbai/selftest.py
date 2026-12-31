@@ -1,4 +1,4 @@
-"""Automated 174-group self-test suite for GamesBai Launcher."""
+"""Automated 178-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v7.9.6 GamesBai Launcher test suite (174 groups)...")
+    print("Running v8.0.0 GamesBai Launcher test suite (178 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "7.9.6"
+        assert APP_VERSION == "8.0.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3331,11 +3331,40 @@ def run_self_tests() -> int:
         resize_blk = _mw_txt[resize_blk_start : resize_blk_start + 900]
         assert "self._virtual_grid.sync_viewport()" not in resize_blk
 
+        # 175. Zero-Regex norm_path_key Fast Path & Pre-Compiled Core Regexes
+        assert norm_path_key(r' "C:\Games\Sub\..\Final\.\Game.exe" ') == "c:/games/final/game.exe"
+        assert norm_path_key("D:/Riot Games/VALORANT/") == "d:/riot games/valorant"
+        assert norm_path_key("") == ""
+        assert 'cleaned[1] == ":" and cleaned[2] == "/" and cleaned[0].isalpha()' in _w32_txt
+        assert "_RE_TM_MARKS = re.compile(" in _core_txt and "_RE_LIST_SPLIT = re.compile(" in _core_txt
+
+        # 176. Localized Windows Subprocess UTF-8 Safety Across win32_api.py
+        assert _w32_txt.count('encoding="utf-8"') >= 7
+        assert _w32_txt.count('errors="ignore"') >= 7
+        assert "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;" in _w32_txt
+
+        # 177. VirtualizedListView Unchanged-Slice Fast Path & Empty-State Signature Reset
+        _vl_start = _ui_txt.index("class VirtualizedListView(")
+        _vl_blk = _ui_txt[_vl_start : _vl_start + 5500]
+        assert "self._last_sync_sig = None" in _vl_blk
+        assert "sync_sig = (start_idx, end_idx, vw, self._row_h, n)" in _vl_blk
+        assert "if not rebind_existing and sync_sig == self._last_sync_sig" in _vl_blk
+
+        # 178. v8.0.0 Polished Tooltips, Dialog Descriptions & README Structure Verification
+        assert "Ubisoft Connect, EA App, and Battle.net games (zero login)" in _mw_txt
+        assert "VALORANT & Gacha launchers" in _mw_txt
+        assert "Visual Cover Picker, Save Backups & Library ZIP" in _dlg_txt
+        _rm_p = _pkg_dir.parent / "README.md"
+        if _rm_p.is_file():
+            _rm_txt = _rm_p.read_text(encoding="utf-8")
+            assert "v8.0.0" in _rm_txt and "178%20Groups%20Passing" in _rm_txt
+            assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 174 v7.9.6 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 178 v8.0.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

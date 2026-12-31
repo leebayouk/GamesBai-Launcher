@@ -636,7 +636,7 @@ if HAS_PYSIDE6:
             desk_txt = "  •  ".join(str(d) for d in desk_dirs) if desk_dirs else "Desktop"
             hdr = QLabel(
                 f"Automatically detects game shortcuts (.lnk, .url) and executables on your Desktop, "
-                f"extracts crisp icons, and configures VALORANT to launch through Riot Client.<br>"
+                f"extracts crisp icons, and configures VALORANT &amp; Gacha launchers (Silver Palace, Wuthering Waves, Arknights: Endfield, HoYoPlay).<br>"
                 f"<span style='color:#8b8ca6; font-size:11.5px;'>Scanned: {html.escape(desk_txt)}</span>"
             )
             hdr.setWordWrap(True)
@@ -3144,6 +3144,10 @@ if HAS_PYSIDE6:
                     "Power Plan Switcher boosts Windows to High/Ultimate Performance while playing and restores your plan on exit. App Booster closes heavy apps like Chrome or Discord during gameplay and re-opens them afterward. Standby RAM Cleaner and Shader Cache Cleaner help reduce stutters."
                 ),
                 (
+                    "Visual Cover Picker, Save Backups & Library ZIP",
+                    "Right-click any game -> Artwork -> Pick cover visually to browse static & animated covers from SteamGridDB and Steam Store. In Game Inspector, back up or restore per-game save folders with automatic safety snapshots, or export/restore your entire library as a portable .zip in Settings."
+                ),
+                (
                     "Storage Analyzer, Steam Switcher & Discord RPC",
                     "Storage Analyzer measures how much SSD space every game uses. Steam Account Switcher swaps remembered local Steam accounts in one click (no passwords stored). Discord Rich Presence broadcasts your active game and play timer to Discord locally."
                 ),
@@ -3212,10 +3216,10 @@ if HAS_PYSIDE6:
             s_hdr = QLabel("HOW IT WAS MADE")
             s_hdr.setStyleSheet(f"color: {t['accent']}; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; border: none;")
             s_txt = QLabel(
-                "GamesBai Launcher was crafted from scratch through an iterative human + AI collaboration "
-                "using <b>Python</b> and <b>PySide6 (Qt 6)</b>. Built around a native lightweight rasterizer, "
-                "a single on-demand 60+ FPS frame clock, and direct Win32 APIs, it delivers instant game launching, "
-                "zero idle CPU, automatic RAM trimming, and standalone packaging via PyInstaller &amp; Inno Setup."
+                "GamesBai Launcher is an open-source Windows game launcher built with <b>Python</b> and "
+                "<b>PySide6 (Qt 6)</b>. Powered by viewport-virtualized Grid &amp; List views, a single on-demand "
+                "60+ FPS frame clock, event-driven Win32 Job Object tracking, 8 zero-login storefront importers, "
+                "and Riot/Gacha launcher auto-detection, it delivers instant launching with 0% idle CPU."
             )
             s_txt.setWordWrap(True)
             s_txt.setStyleSheet("color: #cbd5e1; font-size: 12.5px; line-height: 1.45; border: none;")

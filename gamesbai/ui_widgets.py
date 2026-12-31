@@ -1673,6 +1673,7 @@ if HAS_PYSIDE6:
                 self.setFixedHeight(tot_h)
 
             if n == 0 or self._tile_factory is None:
+                self._last_sync_sig = None
                 for old_gid in list(self._active_tiles.keys()):
                     tile = self._active_tiles.pop(old_gid)
                     if callable(self._on_release):
@@ -1858,6 +1859,7 @@ if HAS_PYSIDE6:
             self._on_release = None
             self._active_rows = {}  # gid -> GameListRow
             self._row_pool = []     # recycled off-screen GameListRow widgets
+            self._last_sync_sig = None
             self._max_pool = 24
             self.setStyleSheet("background: transparent;")
             if self._scroll_area is not None:
@@ -1866,6 +1868,7 @@ if HAS_PYSIDE6:
         def set_items(self, games: list, row_factory, on_materialize=None, on_release=None, row_rebinder=None, preserve_pool: bool = True):
             new_games = list(games or ())
             can_reuse = bool(preserve_pool and callable(row_rebinder) and (self._active_rows or self._row_pool))
+            self._last_sync_sig = None
             self._games = new_games
             self._gid_to_idx = {g["id"]: i for i, g in enumerate(self._games)}
             self._row_factory = row_factory
@@ -1927,6 +1930,7 @@ if HAS_PYSIDE6:
             if self.minimumHeight() != tot_h or self.maximumHeight() != tot_h:
                 self.setFixedHeight(tot_h)
             if n == 0 or self._row_factory is None:
+                self._last_sync_sig = None
                 for old_gid in list(self._active_rows.keys()):
                     row_w = self._active_rows.pop(old_gid)
                     if callable(self._on_release):
@@ -1945,6 +1949,10 @@ if HAS_PYSIDE6:
             start_idx = lay["start_idx"]
             end_idx = lay["end_idx"]
             row_step = lay["row_step"]
+            sync_sig = (start_idx, end_idx, vw, self._row_h, n)
+            if not rebind_existing and sync_sig == self._last_sync_sig and len(self._active_rows) == (end_idx - start_idx):
+                return
+            self._last_sync_sig = sync_sig
             want_gids = {self._games[i]["id"] for i in range(start_idx, end_idx)}
 
             for old_gid in list(self._active_rows.keys()):
@@ -2003,6 +2011,7 @@ if HAS_PYSIDE6:
                 row_w.hide()
                 row_w.deleteLater()
             self._active_rows.clear()
+            self._last_sync_sig = None
             while self._row_pool:
                 pr = self._row_pool.pop()
                 pr.hide()

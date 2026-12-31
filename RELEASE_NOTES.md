@@ -1,3 +1,17 @@
+### What's New in v8.0.0
+
+* **Deep Codebase Audit, Hot-Path Optimizations & Locale Hardening**
+  - **Zero-Regex Path Normalization (`norm_path_key`):** Replaced `re.match()` with a direct drive-prefix character check on Windows paths and pre-compiled hot-path regexes (`_RE_TM_MARKS`, `_RE_NON_ALNUM`, `_RE_MULTI_SPACE`, `_RE_LIST_SPLIT`) in `gamesbai/core.py`.
+  - **Localized Windows Subprocess Safety (`gamesbai/win32_api.py`):** Switched `resolve_windows_lnk()`, `detect_windows_gpus()`, `is_process_running_by_name()`, `list_windows_power_plans()`, `get_active_power_plan()`, and `ensure_ultimate_power_plan()` to UTF-8 decoding with `errors="ignore"` (and PowerShell UTF-8 output encoding) so non-English Windows locales and special characters never trigger `UnicodeDecodeError`.
+  - **Virtualized List View Fast Path (`VirtualizedListView`):** Added `_last_sync_sig` unchanged-slice short-circuiting (matching `VirtualizedTileGrid`) and clean empty-state signature resets so List View scrolling skips redundant release/rebind loops.
+* **Polished In-App Descriptions & Flagship README**
+  - **Updated Tooltips & Dialog Copy:** Refreshed the sidebar `Add game` and `Import stores` tooltips, Desktop Auto-Detector header, Feature Guide (added Visual Cover Picker, Save Backups & Library ZIP card), and About dialog description to accurately reflect all v8.0.0 capabilities.
+  - **Overhauled `README.md`:** Rewrote Key Features to match the current full-bleed cover grid, 8-storefront importers, Gacha + VALORANT launcher auto-detectors, Visual Cover Picker, Save/Library Backups, and EcoQoS Gaming Mode; updated the complete Keyboard Shortcuts table; added a Project Architecture table; and organized prior versions into a collapsible history block.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **178 groups** (`#175`–`#178`) with all 174 prior groups intact.
+
+---
+
 ### What's New in v7.9.6
 
 * **Tile Grid & Animation Pipeline Optimizations**

@@ -1610,9 +1610,9 @@ if HAS_PYSIDE6:
             # Tools in the sidebar
             nav_lay.addWidget(self._section_header("TOOLS"))
             for ic, txt, cb, tip in (
-                ("plus", "Add game", self.add_game, "Add a local game .exe, .lnk, or .url shortcut (auto-detects icons & VALORANT via Riot Client)"),
+                ("plus", "Add game", self.add_game, "Add a local game .exe, .lnk, or .url shortcut (auto-detects icons, VALORANT & Gacha launchers)"),
                 ("steam", "Steam games", self.import_steam, "Scan all Steam library folders across your drives and import installed games"),
-                ("store", "Import stores", self.show_store_import_dialog, "Scan installed Epic Games, GOG, Riot Games, and Xbox PC games (zero login)"),
+                ("store", "Import stores", self.show_store_import_dialog, "Scan installed Epic, GOG, Riot, Xbox, Ubisoft Connect, EA App, and Battle.net games (zero login)"),
                 ("user", "Steam account", self.show_steam_account_switcher, "Quickly switch between saved local Steam accounts without re-typing passwords"),
                 ("folder", "Game folders", self.manage_folders_dialog, "Add custom folders to scan automatically for installed game executables"),
                 ("desktop", "Scan desktop", self.show_desktop_scan_dialog, "Detect games on your User & Public Desktop (.lnk, .url, .exe) and add them with icons"),

@@ -414,7 +414,7 @@ def norm_path_key(path_str: str) -> str:
     if not path_str:
         return ""
     cleaned = str(path_str).strip().strip('"').replace("\\", "/")
-    if re.match(r"^[a-zA-Z]:/", cleaned):
+    if len(cleaned) >= 3 and cleaned[1] == ":" and cleaned[2] == "/" and cleaned[0].isalpha():
         parts = []
         drive, rest = cleaned[:2], cleaned[2:]
         for seg in rest.split("/"):
@@ -1487,9 +1487,10 @@ def resolve_windows_lnk(lnk_path: str) -> str:
         out = subprocess.check_output(
             [
                 "powershell", "-NoProfile", "-Command",
-                f"(New-Object -ComObject WScript.Shell).CreateShortcut('{escaped}').TargetPath",
+                f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (New-Object -ComObject WScript.Shell).CreateShortcut('{escaped}').TargetPath",
             ],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         ).strip()
@@ -2008,7 +2009,8 @@ def is_process_running_by_name(exe_name: str) -> bool:
     try:
         out = subprocess.check_output(
             ["tasklist", "/FI", f"IMAGENAME eq {target}", "/FO", "CSV", "/NH"],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=4,
         )
@@ -2033,9 +2035,10 @@ def detect_windows_gpus():
         out = subprocess.check_output(
             [
                 "powershell", "-NoProfile", "-Command",
-                "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json"
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json"
             ],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=6,
         )
@@ -2246,7 +2249,8 @@ def list_windows_power_plans() -> dict:
     try:
         out = subprocess.check_output(
             ["powercfg", "/list"],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         )
@@ -2262,7 +2266,8 @@ def get_active_power_plan() -> tuple:
     try:
         out = subprocess.check_output(
             ["powercfg", "/getactivescheme"],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         )
@@ -2300,7 +2305,8 @@ def ensure_ultimate_power_plan() -> str:
     try:
         out = subprocess.check_output(
             ["powercfg", "-duplicatescheme", POWER_PLAN_ULTIMATE],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         )

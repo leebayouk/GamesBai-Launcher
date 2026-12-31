@@ -1540,11 +1540,17 @@ def filter_and_sort_games(
         result.sort(key=lambda x: (int(x.get("install_size_bytes") or 0), x["_search_key"]), reverse=True)
     return result
 
+_RE_TM_MARKS = re.compile(r"[™®©]")
+_RE_NON_ALNUM = re.compile(r"[^a-zA-Z0-9]+")
+_RE_MULTI_SPACE = re.compile(r"\s+")
+_RE_LIST_SPLIT = re.compile(r"[,;\r\n]+")
+
+
 def normalize_title_for_merge(name: str) -> str:
     """Normalize a game title for duplicate detection (strips trademarks, punctuation & extra spaces)."""
-    cleaned = re.sub(r"[™®©]", "", (name or ""))
-    cleaned = re.sub(r"[^a-zA-Z0-9]+", " ", cleaned).strip().lower()
-    return re.sub(r"\s+", " ", cleaned)
+    cleaned = _RE_TM_MARKS.sub("", (name or ""))
+    cleaned = _RE_NON_ALNUM.sub(" ", cleaned).strip().lower()
+    return _RE_MULTI_SPACE.sub(" ", cleaned)
 
 def make_variant_label(source: str, exe_path: str = "", steam_appid=None) -> str:
     src = (source or "local").strip().lower()
@@ -1758,7 +1764,7 @@ def parse_process_list(raw) -> list:
     if isinstance(raw, (list, tuple)):
         tokens = [str(x) for x in raw]
     else:
-        tokens = re.split(r"[,;\r\n]+", str(raw or ""))
+        tokens = _RE_LIST_SPLIT.split(str(raw or ""))
     out = []
     seen = set()
     for tok in tokens:
@@ -1900,7 +1906,7 @@ def parse_storefront_list(raw) -> list:
     if isinstance(raw, (list, tuple)):
         tokens = [str(x) for x in raw]
     else:
-        tokens = re.split(r"[,;\r\n]+", str(raw or ""))
+        tokens = _RE_LIST_SPLIT.split(str(raw or ""))
     out = []
     seen = set()
     for tok in tokens:
