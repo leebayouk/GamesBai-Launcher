@@ -1,4 +1,4 @@
-"""Automated 178-group self-test suite for GamesBai Launcher."""
+"""Automated 180-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v8.0.0 GamesBai Launcher test suite (178 groups)...")
+    print("Running v8.0.1 GamesBai Launcher test suite (180 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "8.0.0"
+        assert APP_VERSION == "8.0.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3357,8 +3357,30 @@ def run_self_tests() -> int:
         _rm_p = _pkg_dir.parent / "README.md"
         if _rm_p.is_file():
             _rm_txt = _rm_p.read_text(encoding="utf-8")
-            assert "v8.0.0" in _rm_txt and "178%20Groups%20Passing" in _rm_txt
+            assert "v8.0.1" in _rm_txt and "180%20Groups%20Passing" in _rm_txt
             assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
+
+        # 179. Atomic Save Lock-Retry, Updater ETag Lock/Schema & Pre-Compiled Artwork Regexes
+        _sto_txt = (_pkg_dir / "storage.py").read_text(encoding="utf-8")
+        _upd_txt = (_pkg_dir / "updater.py").read_text(encoding="utf-8")
+        _art_txt = (_pkg_dir / "artwork.py").read_text(encoding="utf-8")
+        _imp_txt = (_pkg_dir / "importers.py").read_text(encoding="utf-8")
+        assert "time.sleep(0.025 * (attempt + 1))" in _sto_txt
+        assert "_GH_API_ETAG_LOCK = threading.Lock()" in _upd_txt
+        assert _upd_txt.count('"checksums_url": ""') >= 3
+        assert "#e9d5ff" not in _upd_txt
+        assert "_RE_ART_TM = re.compile(" in _art_txt and "_RE_SGDB_CLEAN = re.compile(" in _art_txt
+        assert "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-AppxPackage" in _imp_txt
+
+        # 180. Store Importer Hidden-Duplicate Restoration & Framed README Preview Integrity
+        assert _dlg_txt.count('item_copy["_unhide_id"] = dup_g["id"]') >= 2
+        assert 'gacha_profile=rec.get("gacha_profile", "")' in _imp_txt
+        _prev_p = _pkg_dir.parent / "docs" / "preview.png"
+        if _prev_p.is_file():
+            _prev_bytes = _prev_p.read_bytes()
+            assert _prev_bytes.startswith(b"\x89PNG\r\n\x1a\n") and len(_prev_bytes) > 50_000
+        if _rm_p.is_file():
+            assert "docs/preview.png" in _rm_txt
 
     if winreg is not None:
         try:
@@ -3366,5 +3388,5 @@ def run_self_tests() -> int:
         except OSError:
             pass
 
-    print("ALL 178 v8.0.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 180 v8.0.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

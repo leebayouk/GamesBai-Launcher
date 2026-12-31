@@ -231,7 +231,18 @@ def _atomic_write_json_file(target: Path, payload_str: str) -> bool:
                 shutil.copy2(target, target.with_suffix(".bak"))
             except OSError:
                 pass
-        os.replace(tmp, target)
+        last_err = None
+        for attempt in range(3):
+            try:
+                os.replace(tmp, target)
+                last_err = None
+                break
+            except OSError as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(0.025 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
         return True
     except Exception:
         if tmp is not None:

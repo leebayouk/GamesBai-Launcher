@@ -20,6 +20,7 @@ from .constants import APP_NAME, APP_VERSION, GITHUB_REPO
 from .win32_api import build_clean_game_env, clean_win32_dll_search_dir, open_path_in_os
 
 _GH_API_ETAG_CACHE = {}
+_GH_API_ETAG_LOCK = threading.Lock()
 
 SILENT_UPDATE_INSTALLER_FLAGS = (
     "/VERYSILENT",
@@ -119,7 +120,7 @@ def format_release_notes_html(notes: str, accent_hex: str = "#a855f7") -> str:
         # Inline code `...`
         esc = re.sub(
             r"`([^`]+)`",
-            r"<span style='background:#1d1b31; color:#e9d5ff; padding:1px 4px; font-family:Consolas;'>\1</span>",
+            r"<span style='background:#1d1b31; color:#f1f5f9; padding:1px 4px; font-family:Consolas;'>\1</span>",
             esc,
         )
         # Bold **...**
@@ -196,6 +197,7 @@ def check_github_latest_release_web(
                 "download_url": f"https://github.com/{repo}/releases",
                 "release_url": f"https://github.com/{repo}/releases",
                 "asset_name": "",
+                "checksums_url": "",
                 "notes": "No GitHub releases published yet.",
             }
         raise RuntimeError(f"GitHub web release check returned HTTP {exc.code}.")
@@ -210,6 +212,7 @@ def check_github_latest_release_web(
             "download_url": final_url or f"https://github.com/{repo}/releases",
             "release_url": final_url or f"https://github.com/{repo}/releases",
             "asset_name": "",
+            "checksums_url": "",
             "notes": "No GitHub releases published yet.",
         }
 
@@ -275,7 +278,8 @@ def check_github_latest_release(
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    cached_entry = _GH_API_ETAG_CACHE.get(url)
+    with _GH_API_ETAG_LOCK:
+        cached_entry = _GH_API_ETAG_CACHE.get(url)
     if cached_entry and cached_entry.get("etag"):
         headers["If-None-Match"] = cached_entry["etag"]
 
@@ -286,7 +290,8 @@ def check_github_latest_release(
             payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
             etag = (resp.headers.get("ETag") or "").strip()
             if etag and isinstance(payload, dict):
-                _GH_API_ETAG_CACHE[url] = {"etag": etag, "payload": payload}
+                with _GH_API_ETAG_LOCK:
+                    _GH_API_ETAG_CACHE[url] = {"etag": etag, "payload": payload}
     except urllib.error.HTTPError as exc:
         if exc.code == 304 and cached_entry and isinstance(cached_entry.get("payload"), dict):
             payload = cached_entry["payload"]
@@ -299,6 +304,7 @@ def check_github_latest_release(
                 "download_url": f"https://github.com/{repo}/releases",
                 "release_url": f"https://github.com/{repo}/releases",
                 "asset_name": "",
+                "checksums_url": "",
                 "notes": "No GitHub releases published yet.",
             }
         elif exc.code in (403, 429):

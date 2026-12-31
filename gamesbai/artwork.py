@@ -184,10 +184,16 @@ def close_http_pool():
     _HTTP_KEEPALIVE_POOL.close_all()
 
 
+_RE_ART_TM = re.compile(r"[™®©]")
+_RE_ART_NON_ALNUM = re.compile(r"[^a-zA-Z0-9]+")
+_RE_ART_MULTI_SPACE = re.compile(r"\s+")
+_RE_SGDB_CLEAN = re.compile(r"[^\w\s\-'&:]")
+
+
 def _norm_title_simple(name: str) -> str:
-    cleaned = re.sub(r"[™®©]", "", (name or ""))
-    cleaned = re.sub(r"[^a-zA-Z0-9]+", " ", cleaned).strip().lower()
-    return re.sub(r"\s+", " ", cleaned)
+    cleaned = _RE_ART_TM.sub("", (name or ""))
+    cleaned = _RE_ART_NON_ALNUM.sub(" ", cleaned).strip().lower()
+    return _RE_ART_MULTI_SPACE.sub(" ", cleaned)
 
 
 def thumb_cache_path(
@@ -556,8 +562,7 @@ def search_online_steam_appid(
     timeout: int = 8,
 ):
     """Zero-API-key online lookup using Steam's public Store Search API to find official cover art for any game."""
-    clean = re.sub(r"[™®©]", "", (game_name or "")).strip()
-    clean = re.sub(r"\s+", " ", clean)
+    clean = _RE_ART_MULTI_SPACE.sub(" ", _RE_ART_TM.sub("", (game_name or "")).strip())
     if len(clean) < 2:
         return None
     q = urllib.parse.quote(clean)
@@ -642,7 +647,7 @@ def sgdb_find_game_id(name: str, api_key: str, steam_appid=None, base_url: str =
         except Exception:
             pass
 
-    clean = re.sub(r"[^\w\s\-'&:]", " ", (name or "")).strip()
+    clean = _RE_SGDB_CLEAN.sub(" ", (name or "")).strip()
     if not clean:
         return None
     q = urllib.parse.quote(clean)
@@ -773,8 +778,7 @@ def search_cover_candidates(
             seen_appids.add(sid)
             app_entries.append((sid, query or f"App {sid}"))
 
-    clean_q = re.sub(r"[™®©]", "", query).strip()
-    clean_q = re.sub(r"\s+", " ", clean_q)
+    clean_q = _RE_ART_MULTI_SPACE.sub(" ", _RE_ART_TM.sub("", query).strip())
     if len(clean_q) >= 2 and len(results) < max_n:
         try:
             q_enc = urllib.parse.quote(clean_q)

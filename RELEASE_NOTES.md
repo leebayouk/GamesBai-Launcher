@@ -1,3 +1,17 @@
+### What's New in v8.0.1
+
+* **Reliability, Store Importer & Updater Audit Fixes**
+  - **Transient Lock Retry on Atomic JSON Saves (`gamesbai/storage.py`):** Added a 3-attempt retry with 25 ms backoff around `os.replace(tmp, target)` in `_atomic_write_json_file()` so brief Windows Defender or file-indexer locks never fail a save.
+  - **Store Importer Auto-Unhide & UTF-8 Xbox AppX Lookup (`gamesbai/importers.py`, `gamesbai/dialogs.py`):** Added UTF-8 PowerShell output encoding to `_get_windows_appx_family_map()`, passed `gacha_profile` into `scan_all_storefront_games()`, and upgraded `show_store_import_dialog()` to surface hidden duplicates for 1-click unhide (matching `Scan desktop`).
+  - **Thread-Safe Updater ETag Cache & Consistent Schema (`gamesbai/updater.py`):** Guarded `_GH_API_ETAG_CACHE` with `_GH_API_ETAG_LOCK`, ensured 404/no-release responses always include `"checksums_url": ""`, and replaced hardcoded purple inline-code styling in `format_release_notes_html()` with neutral light text (`#f1f5f9`).
+  - **Pre-Compiled Artwork Regexes (`gamesbai/artwork.py`):** Pre-compiled title normalization and SteamGridDB cleanup regexes (`_RE_ART_TM`, `_RE_ART_NON_ALNUM`, `_RE_ART_MULTI_SPACE`, `_RE_SGDB_CLEAN`).
+* **Polished README & Preview Showcase**
+  - Added a high-resolution framed UI preview (`docs/preview.png`) to the top of `README.md` alongside a cleaner, scannable feature showcase and updated quick-start guide.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **180 groups** (`#179`–`#180`) covering atomic-save lock retries, updater ETag locking/schema, Xbox AppX UTF-8 safety, Store Importer hidden-duplicate restoration, pre-compiled artwork regexes, and `docs/preview.png` integrity.
+
+---
+
 ### What's New in v8.0.0
 
 * **Deep Codebase Audit, Hot-Path Optimizations & Locale Hardening**

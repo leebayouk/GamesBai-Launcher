@@ -498,18 +498,22 @@ if HAS_PYSIDE6:
                     new_items = []
                     already_cnt = 0
                     for raw_rec in found:
-                        is_dup = is_duplicate_game(
+                        dup_g = find_duplicate_game(
                             self.data["games"],
                             raw_rec.get("exe_path", ""),
                             raw_rec.get("steam_appid"),
                             launch_args=raw_rec.get("launch_args", ""),
                             launch_uri=raw_rec.get("launch_uri", ""),
                             riot_product=raw_rec.get("riot_product", ""),
+                            gacha_profile=raw_rec.get("gacha_profile", ""),
                         )
-                        if is_dup:
+                        if dup_g is not None and not dup_g.get("hidden"):
                             already_cnt += 1
                         else:
-                            new_items.append(raw_rec)
+                            item_copy = dict(raw_rec)
+                            if dup_g is not None and dup_g.get("hidden"):
+                                item_copy["_unhide_id"] = dup_g["id"]
+                            new_items.append(item_copy)
 
                     if not new_items:
                         msg = (
@@ -558,7 +562,10 @@ if HAS_PYSIDE6:
 
                         plat_tag = raw_rec.get("_platform_tag", raw_rec.get("source", "Store").capitalize())
                         sub_target = raw_rec.get("exe_path") or raw_rec.get("launch_uri") or ""
-                        sub_txt = f"{plat_tag}  •  {os.path.basename(sub_target) if sub_target else 'Store URI'}"
+                        if raw_rec.get("_unhide_id"):
+                            sub_txt = "Currently in Hidden • check to unhide and restore to All games"
+                        else:
+                            sub_txt = f"{plat_tag}  •  {os.path.basename(sub_target) if sub_target else 'Store URI'}"
                         txt_lbl = QLabel(
                             f"<b style='color:#ffffff;'>{html.escape(raw_rec['name'])}</b><br>"
                             f"<span style='color:#9ea0b8; font-size:11px;'>{html.escape(sub_txt)}</span>"
@@ -596,7 +603,14 @@ if HAS_PYSIDE6:
                 for c, raw_rec in item_checks:
                     if not c.isChecked():
                         continue
-                    rec = {k: v for k, v in raw_rec.items() if not k.startswith("_")}
+                    unhide_id = raw_rec.get("_unhide_id")
+                    if unhide_id:
+                        hg = self._get_game_by_id(unhide_id)
+                        if hg is not None and hg.get("hidden"):
+                            hg["hidden"] = False
+                            added_n += 1
+                            continue
+                    rec = {k: v for k, v in raw_rec.items() if not k.startswith("_") or k == "_search_key"}
                     dkey = make_desktop_game_key(rec)
                     if dkey in dismissed:
                         dismissed.remove(dkey)

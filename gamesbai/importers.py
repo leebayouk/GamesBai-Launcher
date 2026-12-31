@@ -398,9 +398,10 @@ def _get_windows_appx_family_map() -> dict:
         out = subprocess.check_output(
             [
                 "powershell", "-NoProfile", "-Command",
-                "Get-AppxPackage | Select-Object Name,PackageFamilyName | ConvertTo-Json -Compress",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-AppxPackage | Select-Object Name,PackageFamilyName | ConvertTo-Json -Compress",
             ],
-            text=True,
+            encoding="utf-8",
+            errors="ignore",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=6,
         ).strip()
@@ -745,6 +746,7 @@ def scan_all_storefront_games(
                 launch_args=rec.get("launch_args", ""),
                 launch_uri=rec.get("launch_uri", ""),
                 riot_product=rec.get("riot_product", ""),
+                gacha_profile=rec.get("gacha_profile", ""),
             ):
                 combined.append(rec)
 
