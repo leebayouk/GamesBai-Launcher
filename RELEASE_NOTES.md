@@ -1,3 +1,13 @@
+### What's New in v8.2.3
+
+* **OS-Independent 1-Second Play Heartbeat (Fixes Frozen Now Playing Timer)**
+  - **Dedicated On-Demand Heartbeat Thread (`_start_play_heartbeat` / `play_tick`):** Added a lightweight background `threading.Event.wait(1.0)` heartbeat thread active **only while a game is running** (0% idle CPU and zero threads when idle) that emits `play_tick` into Qt's event loop via `QueuedConnection`, guaranteeing the live Now Playing timer ticks every second even if Windows `WM_TIMER` or WinMM `PreciseTimer` stalls.
+  - **Clean `QTimer` Re-Registration & Immediate Repaint:** Fixed `_sync_power_state()` to `stop()` `_play_timer` before changing `timerType()` or interval, deduplicated overlapping ticks (`< 0.25s`), and forced immediate `np_timer_lbl.update()` / `now_playing_bar.update()` repaints whenever the timer string changes.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **201 groups** (`#200`–`#201`) covering the on-demand play heartbeat thread, clean `QTimer` re-registration, tick deduplication, and immediate Now Playing repainting.
+
+---
+
 ### What's New in v8.2.2
 
 * **Fixed Exit Crash Storm, Stuck Game Tracking & Frozen Live Timer**

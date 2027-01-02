@@ -246,6 +246,7 @@ if HAS_PYSIDE6:
         cover_picker_results = Signal(int, list, str)
         cover_thumb_ready = Signal(str, bytes)
         store_sync_done = Signal(dict, bool)
+        play_tick = Signal()
         _EDGE_EVENT_TYPES = frozenset((
             QEvent.Type.MouseMove,
             QEvent.Type.MouseButtonPress,
@@ -406,6 +407,10 @@ if HAS_PYSIDE6:
             self._play_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._play_timer.setInterval(1000)
             self._play_timer.timeout.connect(self._tick_second)
+            self._play_hb_stop = None
+            self._play_hb_thread = None
+            self._play_last_tick_mono = 0.0
+            self.play_tick.connect(self._tick_second, Qt.ConnectionType.QueuedConnection)
 
             # Opt-in Xbox controller timer: OFF by default (enable in Settings -> Controller navigation)
             self._pad_timer = QTimer(self)
@@ -576,18 +581,33 @@ if HAS_PYSIDE6:
                 if not self.running_sessions or self._quitting:
                     if self._play_timer.isActive():
                         self._play_timer.stop()
+                    self._stop_play_heartbeat()
                 elif visible:
-                    if self._play_timer.timerType() != Qt.TimerType.PreciseTimer:
+                    need_restart = (
+                        not self._play_timer.isActive()
+                        or self._play_timer.interval() != 1000
+                        or self._play_timer.timerType() != Qt.TimerType.PreciseTimer
+                    )
+                    if need_restart:
+                        if self._play_timer.isActive():
+                            self._play_timer.stop()
                         self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
-                    if not self._play_timer.isActive() or self._play_timer.interval() != 1000:
                         self._play_timer.start(1000)
+                    self._start_play_heartbeat()
                     self._update_now_playing_bar()
                 else:
                     # Minimized to tray while playing: CoarseTimer every 15s for break reminders & 60s playtime checkpoints
-                    if self._play_timer.timerType() != Qt.TimerType.CoarseTimer:
+                    need_restart = (
+                        not self._play_timer.isActive()
+                        or self._play_timer.interval() != 15000
+                        or self._play_timer.timerType() != Qt.TimerType.CoarseTimer
+                    )
+                    if need_restart:
+                        if self._play_timer.isActive():
+                            self._play_timer.stop()
                         self._play_timer.setTimerType(Qt.TimerType.CoarseTimer)
-                    if not self._play_timer.isActive() or self._play_timer.interval() != 15000:
                         self._play_timer.start(15000)
+                    self._start_play_heartbeat()
 
         def eventFilter(self, obj, event):
             # Fast-path exit on non-mouse events or when maximized/hidden (only needed for frameless edge resize)
@@ -887,9 +907,11 @@ if HAS_PYSIDE6:
         def enterEvent(self, event):
             super().enterEvent(event)
             if self.running_sessions and not self._quitting:
-                if self._play_timer.timerType() != Qt.TimerType.PreciseTimer:
-                    self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
+                self._start_play_heartbeat()
                 if not self._play_timer.isActive() or self._play_timer.interval() != 1000:
+                    if self._play_timer.isActive():
+                        self._play_timer.stop()
+                    self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
                     self._play_timer.start(1000)
                 self._update_now_playing_bar()
 
@@ -962,7 +984,43 @@ if HAS_PYSIDE6:
             if self.density_slider.isVisible() != want_slider:
                 self.density_slider.setVisible(want_slider)
 
+        def _start_play_heartbeat(self):
+            """Dedicated 1s background heartbeat thread active ONLY while a game is running (0% idle CPU).
+            Guarantees the Now Playing timer advances every second even if OS/Qt WM_TIMER or WinMM timers stall.
+            """
+            if self._quitting or not self.running_sessions:
+                return
+            thr = getattr(self, "_play_hb_thread", None)
+            if thr is not None and thr.is_alive():
+                return
+            stop_ev = threading.Event()
+            self._play_hb_stop = stop_ev
+
+            def _hb_loop():
+                while not stop_ev.is_set() and not self._quitting and self.running_sessions:
+                    step_s = 1.0 if (self.isVisible() and not self.isMinimized()) else 5.0
+                    if stop_ev.wait(step_s):
+                        break
+                    if self._quitting or not self.running_sessions:
+                        break
+                    try:
+                        self.play_tick.emit()
+                    except RuntimeError:
+                        break
+
+            t_hb = threading.Thread(target=_hb_loop, name="GamesBai_PlayHeartbeat", daemon=True)
+            self._play_hb_thread = t_hb
+            t_hb.start()
+
+        def _stop_play_heartbeat(self):
+            ev = getattr(self, "_play_hb_stop", None)
+            if ev is not None:
+                ev.set()
+            self._play_hb_stop = None
+            self._play_hb_thread = None
+
         def _stop_all_timers(self):
+            self._stop_play_heartbeat()
             _SMOOTH_CLOCK.clear()
             if hasattr(self, "sfx"):
                 self.sfx.stop()
@@ -3753,8 +3811,11 @@ if HAS_PYSIDE6:
                 "stop_event": create_win32_stop_event(),
                 "job_tracker": None,
             }
+            if self._play_timer.isActive():
+                self._play_timer.stop()
             self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
             self._play_timer.start(1000)
+            self._start_play_heartbeat()
             self._update_now_playing_bar()
             self._sync_discord_rpc_async()
             if not self.update_tile_in_place(gid):
@@ -3786,6 +3847,7 @@ if HAS_PYSIDE6:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
+                        self._stop_play_heartbeat()
                         self._leave_gaming_mode()
                         self._restore_power_profile_async()
                         self._restore_boosted_apps(async_mode=True)
@@ -3825,6 +3887,7 @@ if HAS_PYSIDE6:
                     self.running_sessions.pop(gid, None)
                     if not self.running_sessions:
                         self._play_timer.stop()
+                        self._stop_play_heartbeat()
                         self._leave_gaming_mode()
                         self._restore_power_profile_async()
                         self._restore_boosted_apps(async_mode=True)
@@ -3939,6 +4002,7 @@ if HAS_PYSIDE6:
                 self.backup_save_for_game(gid, auto=True)
             if not self.running_sessions:
                 self._play_timer.stop()
+                self._stop_play_heartbeat()
                 self._leave_gaming_mode()
                 self._restore_power_profile_async()
                 self._restore_boosted_apps(async_mode=True)
@@ -4172,6 +4236,8 @@ if HAS_PYSIDE6:
             el_txt = fmt_elapsed(self._get_session_elapsed_sec(first))
             if self.np_timer_lbl.text() != el_txt:
                 self.np_timer_lbl.setText(el_txt)
+                self.np_timer_lbl.update()
+                self.now_playing_bar.update()
             if not self.now_playing_bar.isVisible():
                 self.now_playing_bar.show()
             if hasattr(self, "np_dot") and self.isVisible():
@@ -4188,7 +4254,12 @@ if HAS_PYSIDE6:
         def _tick_second(self):
             if not self.running_sessions:
                 self._play_timer.stop()
+                self._stop_play_heartbeat()
                 return
+            now_m = time.monotonic()
+            if (now_m - getattr(self, "_play_last_tick_mono", 0.0)) < 0.25:
+                return
+            self._play_last_tick_mono = now_m
             try:
                 self._checkpoint_active_sessions(force=False)
                 if self.isVisible() and not self.isMinimized():

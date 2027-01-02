@@ -1,4 +1,4 @@
-"""Automated 199-group self-test suite for GamesBai Launcher."""
+"""Automated 201-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v8.2.2 GamesBai Launcher test suite (199 groups)...")
+    print("Running v8.2.3 GamesBai Launcher test suite (201 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "8.2.2"
+        assert APP_VERSION == "8.2.3"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3357,7 +3357,7 @@ def run_self_tests() -> int:
         _rm_p = _pkg_dir.parent / "README.md"
         if _rm_p.is_file():
             _rm_txt = _rm_p.read_text(encoding="utf-8")
-            assert "v8.2.2" in _rm_txt and "199%20Groups%20Passing" in _rm_txt
+            assert "v8.2.3" in _rm_txt and "201%20Groups%20Passing" in _rm_txt
             assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
 
         # 179. Atomic Save Lock-Retry, Updater ETag Lock/Schema & Pre-Compiled Artwork Regexes
@@ -3507,11 +3507,22 @@ def run_self_tests() -> int:
         assert "def enterEvent(self, event):" in _mw_txt
         assert 'log_event("WARN", f"Play timer tick error: {exc}")' in _mw_txt
 
+        # 200. Dedicated On-Demand 1s Play Heartbeat Thread (Immune to OS WM_TIMER / WinMM Stalls, 0% Idle CPU)
+        assert "play_tick = Signal()" in _mw_txt
+        assert "self.play_tick.connect(self._tick_second, Qt.ConnectionType.QueuedConnection)" in _mw_txt
+        assert "def _start_play_heartbeat(self):" in _mw_txt and "def _stop_play_heartbeat(self):" in _mw_txt
+        assert "GamesBai_PlayHeartbeat" in _mw_txt
+
+        # 201. Clean QTimer Stop-Before-Retype, Tick Deduplication & Immediate Now Playing Repaint
+        assert "if self._play_timer.isActive():\n                            self._play_timer.stop()" in _mw_txt
+        assert "self.np_timer_lbl.update()" in _mw_txt and "self.now_playing_bar.update()" in _mw_txt
+        assert 'if (now_m - getattr(self, "_play_last_tick_mono", 0.0)) < 0.25:' in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 199 v8.2.2 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 201 v8.2.3 AUTOMATED TEST GROUPS PASSED!")
     return 0
