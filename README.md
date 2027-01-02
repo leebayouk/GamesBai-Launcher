@@ -4,15 +4,15 @@
 
 **An ultra-light, 0% idle CPU Windows desktop game launcher built for speed, visual polish, and total local ownership.**
 
-[![Version](https://img.shields.io/badge/version-v8.0.1-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v8.1.0-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-180%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-186%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Setup.exe](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v801) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🏗️ Architecture](#-project-architecture) • [🧑‍💻 Credits](#-about--credits)
+[⬇ Download Setup.exe](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v810) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🏗️ Architecture](#-project-architecture) • [🧑‍💻 Credits](#-about--credits)
 
 <br>
 
@@ -37,13 +37,14 @@ Most PC game launchers bundle hidden Chromium browsers, burn hundreds of megabyt
 
 ---
 
-## 🆕 What's New in v8.0.1
+## 🆕 What's New in v8.1.0
 
-* **Reliability & Audit Hardening:** Added transient Windows file-lock retries to atomic JSON saves, thread-safe `_GH_API_ETAG_LOCK` protection and consistent `checksums_url` schema in the GitHub auto-updater, UTF-8 PowerShell decoding for Xbox AppX discovery, 1-click unhide for hidden duplicates in **Import stores**, and pre-compiled artwork title regexes.
+* **Cold-Boot & Resource Overhaul (v8.1.0):** Deferred `http.client`, `ssl`, `urllib.request`, and `ssl.create_default_context()` until the first network call, enabled post-boot `gc.freeze()` + gen0 threshold tuning (`30000, 15, 15`) for stutter-free 60 FPS motion, added tray recycle-pool & icon-cache trimming, fixed the store-pill spring rail cut-off & eliminated 10 per-keystroke QSS repolishes, fixed final-frame hover settling on `● PLAYING` tiles, added zero-repolish diffing across `NavRow` / `FullCoverTile` / `GameListRow`, replaced SVG cache `.clear()` thrashing with true 160-entry LRU eviction, shared static tile `QPen` / `QColor` / pill metadata, made Now Playing updates zero-churn, and pre-compiled Steam VDF/ACF regexes (**186 automated test groups**).
+* **Reliability & Audit Hardening (v8.0.1):** Added transient Windows file-lock retries to atomic JSON saves, thread-safe `_GH_API_ETAG_LOCK` protection and consistent `checksums_url` schema in the GitHub auto-updater, UTF-8 PowerShell decoding for Xbox AppX discovery, 1-click unhide for hidden duplicates in **Import stores**, and pre-compiled artwork title regexes.
 * **Hot-Path Speedups (v8.0.0):** Zero-regex `norm_path_key()` drive-prefix fast path, pre-compiled core regexes, `VirtualizedListView` unchanged-slice short-circuiting, and UTF-8 localized Windows subprocess safety.
 * **Tile Grid & Animation Pipeline (v7.9.6):** 4x lighter quarter-res persistent ambient glow buffer (~30 FPS throttle), background `Format_RGB888` dominant cover color sampling, 2-per-frame scroll disk thumbnail budget, motion-paused animated `QMovie` covers during scroll/zoom, precomputed pill widths, and 38 px dirty-rect `● PLAYING` repaints.
 * **Gacha & VALORANT Auto-Detectors (v7.9.0 - v7.9.5):** Automatic official launcher linking, real-icon preservation, shipping-binary GPU targeting, and IPC handoff tracking for **VALORANT**, **Silver Palace**, **Wuthering Waves**, **Arknights: Endfield**, **Genshin Impact**, **Honkai: Star Rail**, and **Zenless Zone Zero**.
-* **180 Automated Test Groups:** Full self-test suite + real offscreen PySide6 `--gui-smoke-test` in CI.
+* **186 Automated Test Groups:** Full self-test suite + real offscreen PySide6 `--gui-smoke-test` in CI.
 
 <details>
 <summary><b>Previous Release Highlights (v6.7.0 - v7.8.0)</b></summary>
@@ -120,7 +121,7 @@ Most PC game launchers bundle hidden Chromium browsers, burn hundreds of megabyt
 | `gamesbai/dialogs.py` | Settings, Store Importer, Visual Cover Picker, Desktop Scan, Playtime Dashboard, Storage Analyzer, Diagnose, Feature Guide & About |
 | `gamesbai/main_window.py` | `MainWindow` shell, tray integration, global hotkeys, drag-and-drop, theme sync, and offscreen `--gui-smoke-test` |
 | `gamesbai/updater.py` | GitHub Releases auto-updater with web fallback, thread-safe ETag caching, SHA-256 verification, and silent Inno Setup launch |
-| `gamesbai/selftest.py` | 180-group automated test suite validating core logic, storage, networking, parsers, launchers, and UI wiring |
+| `gamesbai/selftest.py` | 186-group automated test suite validating core logic, storage, networking, parsers, launchers, and UI wiring |
 
 ---
 
@@ -149,7 +150,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **180 automated test groups**, executes the offscreen PySide6 GUI smoke test, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **186 automated test groups**, executes the offscreen PySide6 GUI smoke test, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -159,14 +160,14 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v8.0.1 && git push origin v8.0.1`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **180 automated test groups**, run `--gui-smoke-test`, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip` + `SHA256SUMS.txt`, and publish the release with curated notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v8.1.0 && git push origin v8.1.0`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **186 automated test groups**, run `--gui-smoke-test`, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip` + `SHA256SUMS.txt`, and publish the release with curated notes from `RELEASE_NOTES.md`.
 
 ---
 
 ## 🧑‍💻 About & Credits
 
 ### How GamesBai Launcher Was Made
-GamesBai Launcher started as a clean desktop concept: build a fast, distraction-free Windows game launcher that looks great without draining RAM or CPU in the background. It was built from scratch in **Python** and **PySide6 (Qt 6)** through an iterative human + AI workflow combining custom Qt `QPainter` rendering, direct Win32 `ctypes` system integration, 180 automated self-test groups, and PyInstaller + Inno Setup standalone packaging.
+GamesBai Launcher started as a clean desktop concept: build a fast, distraction-free Windows game launcher that looks great without draining RAM or CPU in the background. It was built from scratch in **Python** and **PySide6 (Qt 6)** through an iterative human + AI workflow combining custom Qt `QPainter` rendering, direct Win32 `ctypes` system integration, 186 automated self-test groups, and PyInstaller + Inno Setup standalone packaging.
 
 ### Credits
 * **[leebayouk](https://github.com/leebayouk)** — Creator, Design Vision, Real-World Testing & Release Maintainer

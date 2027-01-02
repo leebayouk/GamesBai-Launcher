@@ -193,6 +193,7 @@ if HAS_PYSIDE6:
         key = (name, color, int(w), int(h))
         cached = _SVG_PIXMAP_CACHE.get(key)
         if cached is not None:
+            _SVG_PIXMAP_CACHE[key] = _SVG_PIXMAP_CACHE.pop(key)
             return cached
         raw = SVG_ICONS[name].replace("{c}", color).encode("utf-8")
         renderer = QSvgRenderer(QByteArray(raw))
@@ -202,8 +203,8 @@ if HAS_PYSIDE6:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         renderer.render(p)
         p.end()
-        if len(_SVG_PIXMAP_CACHE) > 64:
-            _SVG_PIXMAP_CACHE.clear()
+        if len(_SVG_PIXMAP_CACHE) >= 160:
+            _SVG_PIXMAP_CACHE.pop(next(iter(_SVG_PIXMAP_CACHE)))
         _SVG_PIXMAP_CACHE[key] = pm
         return pm
 
@@ -211,10 +212,11 @@ if HAS_PYSIDE6:
         key = (name, color, int(size))
         cached = _SVG_ICON_CACHE.get(key)
         if cached is not None:
+            _SVG_ICON_CACHE[key] = _SVG_ICON_CACHE.pop(key)
             return cached
         ic = QIcon(svg_pixmap(name, color, size, size))
-        if len(_SVG_ICON_CACHE) > 64:
-            _SVG_ICON_CACHE.clear()
+        if len(_SVG_ICON_CACHE) >= 160:
+            _SVG_ICON_CACHE.pop(next(iter(_SVG_ICON_CACHE)))
         _SVG_ICON_CACHE[key] = ic
         return ic
 
@@ -1803,6 +1805,13 @@ if HAS_PYSIDE6:
                 if hasattr(a_tile, "set_anim_budget_allowed"):
                     a_tile.set_anim_budget_allowed(rank < self._max_anim_covers)
 
+        def trim_recycle_pool(self):
+            """Free off-screen recycled tile widgets when minimized to tray while keeping active tiles intact."""
+            while self._tile_pool:
+                pt = self._tile_pool.pop()
+                pt.hide()
+                pt.deleteLater()
+
         def clear_tiles(self):
             for gid, tile in list(self._active_tiles.items()):
                 if callable(self._on_release):
@@ -1998,6 +2007,13 @@ if HAS_PYSIDE6:
                 ty = i * row_step
                 if row_w.x() != 0 or row_w.y() != ty or row_w.width() != vw or row_w.height() != self._row_h:
                     row_w.setGeometry(0, ty, vw, self._row_h)
+
+        def trim_recycle_pool(self):
+            """Free off-screen recycled row widgets when minimized to tray while keeping active rows intact."""
+            while self._row_pool:
+                pr = self._row_pool.pop()
+                pr.hide()
+                pr.deleteLater()
 
         def clear_rows(self):
             for gid, row_w in list(self._active_rows.items()):
@@ -2508,6 +2524,19 @@ if HAS_PYSIDE6:
                 FullCoverTile._SHARED_FONT_INITIALS = QFont("Segoe UI", 30, QFont.Weight.Bold)
                 FullCoverTile._SHARED_FONT_PILL = QFont("Segoe UI", 8, QFont.Weight.Bold)
                 FullCoverTile._SHARED_FM_PILL = QFontMetrics(FullCoverTile._SHARED_FONT_PILL)
+                FullCoverTile._SHARED_PEN_IDLE_BORDER = QPen(QColor(255, 255, 255, 40), 1.0)
+                FullCoverTile._SHARED_PEN_FOCUS_BORDER = QPen(QColor("#38bdf8"), 2.1)
+                FullCoverTile._SHARED_COL_INITIALS = QColor(255, 255, 255, 130)
+                FullCoverTile._SHARED_SRC_PILLS = {
+                    "steam": ("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Steam") + 14),
+                    "epic": ("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Epic") + 14),
+                    "gog": ("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("GOG") + 14),
+                    "riot": ("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Riot") + 14),
+                    "xbox": ("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Xbox") + 14),
+                    "ubisoft": ("Ubisoft", QColor(14, 116, 144, 220), QColor("#cffafe"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Ubisoft") + 14),
+                    "ea": ("EA", QColor(220, 38, 38, 220), QColor("#fee2e2"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("EA") + 14),
+                    "battlenet": ("Battle.net", QColor(29, 78, 216, 220), QColor("#dbeafe"), FullCoverTile._SHARED_FM_PILL.horizontalAdvance("Battle.net") + 14),
+                }
             self._font_initials = FullCoverTile._SHARED_FONT_INITIALS
             self._font_pill = FullCoverTile._SHARED_FONT_PILL
             self._star_pm = svg_pixmap("star_fill", "#facc15", 14, 14)
@@ -2694,9 +2723,11 @@ if HAS_PYSIDE6:
 
         def _step_hover(self, dt: float) -> bool:
             keep = False
+            visual_changed = False
             prof = _ACTIVE_MOTION_PROFILE
             target = 1.0 if self._hovered else 0.0
             if abs(target - self._hover_t) >= 0.008:
+                visual_changed = True
                 if prof["hover_speed"] == 26.0:
                     self._hover_t = exp_damp(self._hover_t, target, 26.0, dt)
                 else:
@@ -2705,10 +2736,12 @@ if HAS_PYSIDE6:
                     self._hover_t = target
                 else:
                     keep = True
-            else:
+            elif self._hover_t != target:
                 self._hover_t = target
+                visual_changed = True
 
             if self._glint_t < 1.0:
+                visual_changed = True
                 gdur = float(prof["glint_dur"])
                 if gdur <= 0.0:
                     self._glint_t = 1.0
@@ -2719,31 +2752,37 @@ if HAS_PYSIDE6:
 
             p_target = 1.0 if self._pressed else 0.0
             if abs(p_target - self._press_t) >= 0.01:
+                visual_changed = True
                 self._press_t = exp_damp(self._press_t, p_target, float(prof["press_speed"]), dt)
                 if abs(p_target - self._press_t) < 0.01:
                     self._press_t = p_target
                 else:
                     keep = True
-            else:
+            elif self._press_t != p_target:
                 self._press_t = p_target
+                visual_changed = True
 
             if self._launch_pulse_t > 0.0:
+                visual_changed = True
                 self._launch_pulse_t = max(0.0, self._launch_pulse_t - dt / 0.40)
                 if self._launch_pulse_t > 0.0:
                     keep = True
 
             if self._ripple_t < 1.0:
+                visual_changed = True
                 rdur = max(0.10, float(prof["ripple_dur"]))
                 self._ripple_t = min(1.0, self._ripple_t + dt / rdur)
                 if self._ripple_t < 1.0:
                     keep = True
 
             if self._fav_pop_t < 1.0:
+                visual_changed = True
                 self._fav_pop_t = min(1.0, self._fav_pop_t + dt / 0.28)
                 if self._fav_pop_t < 1.0:
                     keep = True
 
             if self._cover_fade_t < 1.0:
+                visual_changed = True
                 self._cover_fade_t = min(1.0, self._cover_fade_t + dt / 0.18)
                 if self._cover_fade_t < 1.0:
                     keep = True
@@ -2753,14 +2792,14 @@ if HAS_PYSIDE6:
                     self._reveal_delay = max(0.0, self._reveal_delay - dt)
                     keep = True
                 else:
+                    visual_changed = True
                     self._reveal_t = min(1.0, self._reveal_t + dt / 0.15)
                     if self._reveal_t < 1.0:
                         keep = True
 
-            full_repaint = keep or (self._hover_t > 0.0 and self._hover_t < 1.0)
             if self.is_running and self.isVisible():
                 self._play_pulse_phase = (self._play_pulse_phase + dt * 3.2) % (2.0 * math.pi)
-                if not full_repaint:
+                if not visual_changed:
                     self._play_pulse_accum += dt
                     if self._play_pulse_accum >= 0.06:
                         self._play_pulse_accum = 0.0
@@ -2768,7 +2807,8 @@ if HAS_PYSIDE6:
                     return True
                 keep = True
 
-            self.update()
+            if visual_changed or not keep:
+                self.update()
             return keep
 
         def _on_async_icon_loaded(self, cache_key: tuple, pm):
@@ -2821,19 +2861,9 @@ if HAS_PYSIDE6:
                 pills.append(("✓ Selected", QColor(126, 34, 206, 240), QColor("#ffffff"), False, fm_pill.horizontalAdvance("✓ Selected") + 14))
             else:
                 _src = (self.game.get("source") or "").lower()
-                _src_map = {
-                    "steam": ("Steam", QColor(37, 99, 235, 205), QColor("#e2e8f0")),
-                    "epic": ("Epic", QColor(51, 65, 85, 225), QColor("#f1f5f9")),
-                    "gog": ("GOG", QColor(126, 34, 206, 215), QColor("#f3e8ff")),
-                    "riot": ("Riot", QColor(185, 28, 28, 220), QColor("#fee2e2")),
-                    "xbox": ("Xbox", QColor(21, 128, 61, 220), QColor("#dcfce7")),
-                    "ubisoft": ("Ubisoft", QColor(14, 116, 144, 220), QColor("#cffafe")),
-                    "ea": ("EA", QColor(220, 38, 38, 220), QColor("#fee2e2")),
-                    "battlenet": ("Battle.net", QColor(29, 78, 216, 220), QColor("#dbeafe")),
-                }
-                if _src in _src_map:
-                    lbl, bg_c, fg_c = _src_map[_src]
-                    pills.append((lbl, bg_c, fg_c, False, fm_pill.horizontalAdvance(lbl) + 14))
+                _sp = FullCoverTile._SHARED_SRC_PILLS.get(_src)
+                if _sp is not None:
+                    pills.append((_sp[0], _sp[1], _sp[2], False, _sp[3]))
             v_cnt = len(self.game.get("variants") or [])
             if v_cnt > 0:
                 v_lbl = f"{v_cnt + 1}v" if self.width() < 205 else f"{v_cnt + 1} versions"
@@ -2979,11 +3009,15 @@ if HAS_PYSIDE6:
                     meta_txt = fmt_playtime(pt_sec)
                 else:
                     meta_txt = ""
-                self.meta_lbl.setText(meta_txt)
-                self.meta_lbl.setStyleSheet(
-                    f"color: {'#fdba74' if self.is_missing else '#cbd5e1'}; font-size: 11px; font-weight: 600; background: transparent; border: none;"
-                )
-                self.meta_lbl.setVisible(bool(meta_txt))
+                if getattr(self, "_meta_text_cache", None) != meta_txt:
+                    self._meta_text_cache = meta_txt
+                    self.meta_lbl.setText(meta_txt)
+                    self.meta_lbl.setVisible(bool(meta_txt))
+                if getattr(self, "_meta_missing_cache", None) != self.is_missing:
+                    self._meta_missing_cache = self.is_missing
+                    self.meta_lbl.setStyleSheet(
+                        f"color: {'#fdba74' if self.is_missing else '#cbd5e1'}; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+                    )
             self._card_grad_key = None
             self._rebuild_paint_cache()
             self.update()
@@ -3304,7 +3338,7 @@ if HAS_PYSIDE6:
                     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             else:
                 p.setFont(self._font_initials)
-                p.setPen(QColor(255, 255, 255, 130))
+                p.setPen(FullCoverTile._SHARED_COL_INITIALS)
                 p.drawText(QRectF(rect.x(), rect.y() + 14, rect.width(), rect.height() * 0.55), Qt.AlignmentFlag.AlignCenter, self._initials)
 
             # 2) Subtle glass tint (0% = completely off)
@@ -3352,7 +3386,7 @@ if HAS_PYSIDE6:
             if self.is_selected:
                 p.setPen(QPen(self._btn_qcolor, 2.2))
             elif self.is_focused:
-                p.setPen(QPen(QColor("#38bdf8"), 2.1))
+                p.setPen(FullCoverTile._SHARED_PEN_FOCUS_BORDER)
             elif ht > 0.02:
                 ac = self._accent_qcolor
                 c_b = QColor(
@@ -3363,7 +3397,7 @@ if HAS_PYSIDE6:
                 )
                 p.setPen(QPen(c_b, 1.0 + 0.9 * ht))
             else:
-                p.setPen(QPen(QColor(255, 255, 255, 40), 1.0))
+                p.setPen(FullCoverTile._SHARED_PEN_IDLE_BORDER)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 14, 14)
 
@@ -3765,9 +3799,17 @@ if HAS_PYSIDE6:
             self.set_state(False, "#a855f7", "rgba(168, 85, 247, 42)")
 
         def set_count(self, n: int):
-            self.cnt_lbl.setText(str(n))
+            val = int(n)
+            if getattr(self, "_last_count", None) == val:
+                return
+            self._last_count = val
+            self.cnt_lbl.setText(str(val))
 
         def set_state(self, active: bool, accent: str, soft_bg: str):
+            sig = (bool(active), accent, soft_bg)
+            if getattr(self, "_state_sig", None) == sig:
+                return
+            self._state_sig = sig
             self.ic_lbl.setPixmap(svg_pixmap(self.icon_name, accent if active else "#8f91aa", 17, 17))
             left_b = "none" if self.use_rail else (f"3px solid {accent}" if active else "3px solid transparent")
             if active:

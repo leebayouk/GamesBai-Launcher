@@ -952,6 +952,11 @@ def scan_folder_for_games(folder_path: Path) -> list:
             found.append((base.name, exe, str(base)))
     return found
 
+_RE_STEAM_LIB_PATH = re.compile(r'"path"\s+"([^"]+)"')
+_RE_ACF_APPID = re.compile(r'"appid"\s+"(\d+)"')
+_RE_ACF_NAME = re.compile(r'"name"\s+"([^"]+)"')
+_RE_ACF_DIR = re.compile(r'"installdir"\s+"([^"]+)"')
+
 def parse_steam_libraries(steam_dir: Path) -> list:
     libs = []
     if not steam_dir or not steam_dir.exists():
@@ -961,7 +966,7 @@ def parse_steam_libraries(steam_dir: Path) -> list:
     vdf = steam_dir / "steamapps" / "libraryfolders.vdf"
     if vdf.exists():
         txt = vdf.read_text(encoding="utf-8", errors="ignore")
-        for m in re.findall(r'"path"\s+"([^"]+)"', txt):
+        for m in _RE_STEAM_LIB_PATH.findall(txt):
             p = Path(m.replace("\\\\", "\\"))
             key = norm_path_key(str(p))
             if p.exists() and key not in seen:
@@ -970,9 +975,9 @@ def parse_steam_libraries(steam_dir: Path) -> list:
     return libs
 
 def parse_steam_acf(acf_text: str):
-    appid_m = re.search(r'"appid"\s+"(\d+)"', acf_text)
-    name_m = re.search(r'"name"\s+"([^"]+)"', acf_text)
-    dir_m = re.search(r'"installdir"\s+"([^"]+)"', acf_text)
+    appid_m = _RE_ACF_APPID.search(acf_text)
+    name_m = _RE_ACF_NAME.search(acf_text)
+    dir_m = _RE_ACF_DIR.search(acf_text)
     if not appid_m or not name_m:
         return None
     appid, name = appid_m.group(1), name_m.group(1)

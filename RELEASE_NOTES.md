@@ -1,3 +1,20 @@
+### What's New in v8.1.0
+
+* **Startup Speed & Memory Architecture Optimizations**
+  - **Lazy TLS & HTTP Stack (`gamesbai/artwork.py`, `gamesbai/updater.py`):** Deferred `http.client`, `ssl`, `urllib.request`, and `ssl.create_default_context()` until the first actual network request so cold boot no longer imports the `email.*` / OpenSSL stack or loads the Windows Root Certificate Store at startup.
+  - **Post-Boot CPython GC Freeze & Threshold Tuning (`gamesbai/main_window.py`):** Freezes permanent startup objects out of cyclic GC traversals (`gc.freeze()`) and raises the gen0 threshold (`30000, 15, 15`) right after `MainWindow` initializes, eliminating cyclic-GC micro-stutters during 60 FPS scrolling and animations while preserving explicit `gc.collect()` on tray minimize.
+  - **Deeper Tray RAM Trimming (`gamesbai/ui_widgets.py`, `gamesbai/main_window.py`):** Added `trim_recycle_pool()` on `VirtualizedTileGrid` and `VirtualizedListView` to release idle off-screen pooled widgets when minimized to tray, and trimmed `_TILE_ICON_CACHE` down to the 32 most-recently-used entries inside `_purge_memory_caches()`.
+* **UI Bugs Fixed & Zero-Repolish Diffing**
+  - **Fixed Store Pill Rail Spring Animation Cut-Off & Keystroke Repolishes (`gamesbai/main_window.py`):** Cached per-pill `(active, accent)` style and `(tip, count)` tooltip state inside `_update_store_pills()`, eliminating 10 redundant Qt stylesheet repolishes on every search keystroke and preventing `render_games()` from snapping/killing an active store-pill rail spring slide.
+  - **Fixed Playing-Tile Final-Frame Border Settling (`gamesbai/ui_widgets.py`):** Updated `FullCoverTile._step_hover()` to track `visual_changed` across all animation channels so the final settling frame of a hover-out or press-release on a `● PLAYING` tile always performs a full repaint while subsequent idle ticks repaint only the top 38 px pill strip.
+  - **Zero-Repolish Sidebar, Tiles & List Rows (`gamesbai/ui_widgets.py`, `gamesbai/main_window.py`):** Added state-signature diffing to `NavRow.set_state()` / `set_count()`, `FullCoverTile.refresh_state()` meta labels, and `MainWindow._apply_list_row_state()` (with hoisted `_LIST_BADGE_STYLES`), plus zero-churn updates in `_update_now_playing_bar()`.
+  - **True LRU SVG Caches & Shared Tile Paint Objects (`gamesbai/ui_widgets.py`):** Replaced full `.clear()` thrashing in `_SVG_PIXMAP_CACHE` and `_SVG_ICON_CACHE` with true LRU eviction (cap 160), and reused shared static `QPen`, `QColor`, and source-pill metadata objects across `FullCoverTile` paints.
+  - **Lazy Steam Path & Pre-Compiled Steam VDF/ACF Regexes (`gamesbai/main_window.py`, `gamesbai/core.py`):** Deferred `get_steam_path()` inside `_queue_missing_covers()` until a Steam game actually lacks a cover, guarded unchanged scrollbar restoration in `render_games()`, and pre-compiled Steam `libraryfolders.vdf` / `.acf` regexes.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **186 groups** (`#181`–`#186`) validating lazy TLS/HTTP loading, GC freeze tuning, store-pill diffing & rail preservation, zero-repolish widget caching, playing-tile settling, true-LRU SVG caches, tray pool trimming, and pre-compiled Steam regexes.
+
+---
+
 ### What's New in v8.0.1
 
 * **Reliability, Store Importer & Updater Audit Fixes**

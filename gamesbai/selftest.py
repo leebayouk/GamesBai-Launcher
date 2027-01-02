@@ -1,4 +1,4 @@
-"""Automated 180-group self-test suite for GamesBai Launcher."""
+"""Automated 186-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v8.0.1 GamesBai Launcher test suite (180 groups)...")
+    print("Running v8.1.0 GamesBai Launcher test suite (186 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "8.0.1"
+        assert APP_VERSION == "8.1.0"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3357,7 +3357,7 @@ def run_self_tests() -> int:
         _rm_p = _pkg_dir.parent / "README.md"
         if _rm_p.is_file():
             _rm_txt = _rm_p.read_text(encoding="utf-8")
-            assert "v8.0.1" in _rm_txt and "180%20Groups%20Passing" in _rm_txt
+            assert "v8.1.0" in _rm_txt and "186%20Groups%20Passing" in _rm_txt
             assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
 
         # 179. Atomic Save Lock-Retry, Updater ETag Lock/Schema & Pre-Compiled Artwork Regexes
@@ -3382,11 +3382,51 @@ def run_self_tests() -> int:
         if _rm_p.is_file():
             assert "docs/preview.png" in _rm_txt
 
+        # 181. Lazy TLS/HTTP Stack (Zero SSLContext & http.client Overhead on Cold Startup)
+        from .artwork import _HttpKeepAlivePool as _LazyPoolCheck
+        _lp_chk = _LazyPoolCheck(max_conns_per_thread=2)
+        assert _lp_chk._ssl_ctx is None, "Expected lazy SSLContext until first HTTPS request"
+        _ssl_ctx_lazy = _lp_chk._get_ssl_ctx()
+        assert _ssl_ctx_lazy is not None and _lp_chk._get_ssl_ctx() is _ssl_ctx_lazy
+        _lp_chk.close_all()
+        assert "import http.client" not in _art_txt.split("class _HttpKeepAlivePool:", 1)[0]
+        assert "import ssl" not in _art_txt.split("class _HttpKeepAlivePool:", 1)[0]
+        assert "import urllib.request" not in _upd_txt.split("def fetch_expected_sha256(", 1)[0]
+
+        # 182. Post-Boot CPython GC Freeze & Gen0 Threshold Tuning
+        assert "gc.freeze()" in _mw_txt and "gc.set_threshold(30000, 15, 15)" in _mw_txt
+
+        # 183. Store Pill Rail Animation Preservation & Zero-Repolish Diffing
+        assert "self._store_pill_style_state" in _mw_txt
+        assert "self._store_pill_tip_state" in _mw_txt
+        assert "self._store_rail_filter" in _mw_txt
+        assert "elif animate_rail or filter_changed" in _mw_txt
+
+        # 184. Zero-Repolish NavRow, FullCoverTile Meta, List Row Styles & Playing-Tile Settling Fix
+        assert 'getattr(self, "_state_sig", None) == sig' in _ui_txt
+        assert 'getattr(self, "_last_count", None) == val' in _ui_txt
+        assert "visual_changed = False" in _ui_txt and "if not visual_changed:" in _ui_txt
+        assert 'getattr(self, "_meta_missing_cache", None) != self.is_missing' in _ui_txt
+        assert "_LIST_BADGE_STYLES = {" in _mw_txt and 'getattr(row, "_badge_key_cache", None) != badge_key' in _mw_txt
+
+        # 185. True LRU SVG Caches, Shared Tile Pens/Pills & Tray Recycle-Pool Trimming
+        assert "_SVG_PIXMAP_CACHE.clear()" not in _ui_txt and "_SVG_ICON_CACHE.clear()" not in _ui_txt
+        assert "len(_SVG_PIXMAP_CACHE) >= 160" in _ui_txt and "len(_SVG_ICON_CACHE) >= 160" in _ui_txt
+        assert "_SHARED_PEN_IDLE_BORDER" in _ui_txt and "_SHARED_SRC_PILLS" in _ui_txt
+        assert "def trim_recycle_pool(self):" in _ui_txt and _ui_txt.count("def trim_recycle_pool(self):") >= 2
+        assert "trim_recycle_pool()" in _mw_txt and "while len(_TILE_ICON_CACHE) > 32:" in _mw_txt
+
+        # 186. Zero-Churn Now Playing Bar, Lazy Steam Path & Pre-Compiled Steam VDF/ACF Regexes
+        assert "_RE_STEAM_LIB_PATH = re.compile(" in _core_txt and "_RE_ACF_APPID = re.compile(" in _core_txt
+        assert "steam_dir_loaded = False" in _mw_txt
+        assert "if sb.value() != target_sy:" in _mw_txt
+        assert "if self.np_timer_lbl.text() != el_txt:" in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 180 v8.0.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 186 v8.1.0 AUTOMATED TEST GROUPS PASSED!")
     return 0

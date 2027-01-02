@@ -1,14 +1,11 @@
 """Artwork utilities: persistent disk thumbnail cache, image validation, dominant color, and Visual Cover Picker search."""
 import hashlib
-import http.client
 import json
 import math
 import os
 import re
-import ssl
 import struct
 import threading
-import urllib.error
 import urllib.parse
 from pathlib import Path
 
@@ -28,9 +25,19 @@ class _HttpKeepAlivePool:
     def __init__(self, max_conns_per_thread: int = 6):
         self._local = threading.local()
         self._max_conns = max(2, int(max_conns_per_thread))
-        self._ssl_ctx = ssl.create_default_context()
+        self._ssl_ctx = None
         self._all_lock = threading.Lock()
         self._all_conns = []
+
+    def _get_ssl_ctx(self):
+        ctx = self._ssl_ctx
+        if ctx is not None:
+            return ctx
+        with self._all_lock:
+            if self._ssl_ctx is None:
+                import ssl
+                self._ssl_ctx = ssl.create_default_context()
+            return self._ssl_ctx
 
     def _thread_map(self) -> dict:
         m = getattr(self._local, "conns", None)
@@ -59,8 +66,9 @@ class _HttpKeepAlivePool:
                     self._all_conns.remove(old_c)
                 except ValueError:
                     pass
+        import http.client
         if scheme == "https":
-            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._get_ssl_ctx())
         else:
             conn = http.client.HTTPConnection(host, port, timeout=timeout)
         cmap[key] = conn
@@ -95,6 +103,7 @@ class _HttpKeepAlivePool:
         """Perform a GET with persistent keep-alive connections and redirect support.
         Returns (status_code, headers_dict_lower, body_bytes).
         """
+        import http.client
         cur_url = str(url or "").strip()
         req_headers = dict(headers or {})
         req_headers.setdefault("Connection", "keep-alive")
@@ -491,6 +500,7 @@ def download_image_bytes(url: str, timeout: int = 30, max_mb: int = MAX_IMAGE_DO
     except ValueError:
         raise ValueError(f"Image is larger than {limit_mb} MB.")
     if status >= 400:
+        import urllib.error
         raise urllib.error.HTTPError(cleaned, status, f"HTTP {status}", None, None)
     ext = detect_image_extension(raw)
     if not ext:
@@ -628,6 +638,7 @@ def sgdb_api_get(endpoint: str, api_key: str, base_url: str = SGDB_API_BASE, tim
         max_bytes=2 * 1024 * 1024,
     )
     if status >= 400:
+        import urllib.error
         raise urllib.error.HTTPError(url, status, f"HTTP {status}", None, None)
     payload = json.loads(raw.decode("utf-8", errors="ignore"))
     if not isinstance(payload, dict) or not payload.get("success", False):

@@ -10,9 +10,7 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from .artwork import validate_image_url
@@ -99,6 +97,7 @@ def fetch_expected_sha256(checksums_url: str, asset_name: str, timeout: int = 10
     """Download a SHA256SUMS.txt manifest and return the expected 64-hex digest for `asset_name` (or '')."""
     if not (checksums_url or "").strip() or not (asset_name or "").strip():
         return ""
+    import urllib.request
     cleaned = validate_image_url(checksums_url)
     req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -177,6 +176,8 @@ def check_github_latest_release_web(
     timeout: int = 8,
 ) -> dict:
     """Rate-limit-free fallback using GitHub web /releases/latest redirect + /releases/expanded_assets/{tag}."""
+    import urllib.error
+    import urllib.request
     url = web_url.strip() if web_url else f"https://github.com/{repo}/releases/latest"
     headers = {
         "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {APP_NAME}/{current_ver}",
@@ -270,6 +271,8 @@ def check_github_latest_release(
     timeout: int = 8,
 ) -> dict:
     """Query GitHub Releases API (with ETag caching) and seamlessly fall back to web redirect on 403/429 rate limits."""
+    import urllib.error
+    import urllib.request
     url = api_url.strip() if api_url else f"https://api.github.com/repos/{repo}/releases/latest"
     fallback_web_url = web_url.strip() if web_url else ("" if api_url.strip() else f"https://github.com/{repo}/releases/latest")
 
@@ -365,6 +368,7 @@ def download_update_installer(
     if want_sha and not re.fullmatch(r"[0-9a-f]{64}", want_sha):
         raise ValueError("Invalid expected SHA-256 checksum format.")
 
+    import urllib.request
     max_bytes = 250 * 1024 * 1024
     req = urllib.request.Request(cleaned, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
     tmp = dest.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")

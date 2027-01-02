@@ -496,7 +496,13 @@ if HAS_PYSIDE6:
             _SMOOTH_CLOCK.clear()
             _COVER_ART_CACHE.clear()
             _COVER_DOM_COLOR_CACHE.clear()
+            while len(_TILE_ICON_CACHE) > 32:
+                _TILE_ICON_CACHE.pop(next(iter(_TILE_ICON_CACHE)))
             clear_anim_image_cache()
+            if self._virtual_grid is not None and hasattr(self._virtual_grid, "trim_recycle_pool"):
+                self._virtual_grid.trim_recycle_pool()
+            if self._virtual_list is not None and hasattr(self._virtual_list, "trim_recycle_pool"):
+                self._virtual_list.trim_recycle_pool()
             if hasattr(self, "canvas"):
                 self.canvas.release_cache()
             try:
@@ -2303,8 +2309,13 @@ if HAS_PYSIDE6:
             if not hasattr(self, "_store_pill_btns"):
                 return
             t = self._cur_theme()
+            accent_hex = t["accent"]
             games = all_games if all_games is not None else self.data.get("games", [])
             counts = compute_store_filter_counts(games, self.current_filter)
+            if not hasattr(self, "_store_pill_style_state"):
+                self._store_pill_style_state = {}
+                self._store_pill_tip_state = {}
+                self._store_rail_filter = None
             vis_changed = False
             for skey, pb in self._store_pill_btns.items():
                 cnt = int(counts.get(skey, 0))
@@ -2313,22 +2324,30 @@ if HAS_PYSIDE6:
                     pb.setVisible(True)
                     vis_changed = True
                 ic_name, _tip, tint = self._store_pill_meta[skey]
-                pb.setToolTip(f"{_tip} ({cnt})")
-                ic_sz = 15 if skey == "all" else 18
-                pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, ic_sz))
-                pad = "0 12px" if skey == "all" else "0"
-                if active:
-                    pb.setStyleSheet(
-                        f"QPushButton {{ background: transparent; color: #0e0b16; border: none; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 800; }}"
-                    )
-                else:
-                    pb.setStyleSheet(
-                        f"QPushButton {{ background: rgba(22, 24, 38, 195); color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
-                        f"QPushButton:hover {{ background: #22253a; border-color: {t['accent']}; color: #ffffff; }}"
-                    )
+                tip_txt = f"{_tip} ({cnt})"
+                if self._store_pill_tip_state.get(skey) != tip_txt:
+                    self._store_pill_tip_state[skey] = tip_txt
+                    pb.setToolTip(tip_txt)
+                st_sig = (active, accent_hex)
+                if self._store_pill_style_state.get(skey) != st_sig:
+                    self._store_pill_style_state[skey] = st_sig
+                    ic_sz = 15 if skey == "all" else 18
+                    pb.setIcon(svg_icon(ic_name, "#0e0b16" if active else tint, ic_sz))
+                    pad = "0 12px" if skey == "all" else "0"
+                    if active:
+                        pb.setStyleSheet(
+                            f"QPushButton {{ background: transparent; color: #0e0b16; border: none; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 800; }}"
+                        )
+                    else:
+                        pb.setStyleSheet(
+                            f"QPushButton {{ background: rgba(22, 24, 38, 195); color: #b4b6cc; border: 1px solid #262940; border-radius: 15px; padding: {pad}; font-size: 11.5px; font-weight: 600; }}"
+                            f"QPushButton:hover {{ background: #22253a; border-color: {accent_hex}; color: #ffffff; }}"
+                        )
+            filter_changed = (self._store_rail_filter != self.store_filter)
+            self._store_rail_filter = self.store_filter
             if vis_changed:
                 QTimer.singleShot(0, lambda anim=animate_rail: self._sync_store_pill_rail(animate=anim))
-            else:
+            elif animate_rail or filter_changed or not getattr(self.store_pill_rail, "_ready", False):
                 self._sync_store_pill_rail(animate=animate_rail)
 
         def reset_library_filters(self):
@@ -2728,7 +2747,8 @@ if HAS_PYSIDE6:
             sgdb_key = (self.data["settings"].get("steamgriddb_api_key") or "").strip()
             sgdb_auto = bool(self.data["settings"].get("sgdb_auto_art", True))
             local_updated = False
-            steam_dir = get_steam_path()
+            steam_dir = None
+            steam_dir_loaded = False
 
             for g in self.data.get("games", []):
                 gid = g["id"]
@@ -2738,6 +2758,9 @@ if HAS_PYSIDE6:
 
                 # 1) Fast local Steam librarycache (prefers 600x900 portrait box art)
                 if not has_cover and appid and gid not in self._fetching_covers:
+                    if not steam_dir_loaded:
+                        steam_dir = get_steam_path()
+                        steam_dir_loaded = True
                     local_art = find_local_steam_cover(appid, steam_dir=steam_dir)
                     if local_art:
                         g["cover_path"] = local_art
@@ -3027,7 +3050,9 @@ if HAS_PYSIDE6:
                 self._focused_idx = -1
             if saved_scroll_y > 0 and hasattr(self, "scroll"):
                 sb = self.scroll.verticalScrollBar()
-                sb.setValue(min(saved_scroll_y, sb.maximum()))
+                target_sy = min(saved_scroll_y, sb.maximum())
+                if sb.value() != target_sy:
+                    sb.setValue(target_sy)
 
         def _render_games_body(self, all_games: list, missing_map: dict):
             t = self._cur_theme()
@@ -3375,6 +3400,18 @@ if HAS_PYSIDE6:
             is_selected = g["id"] in self.selected_ids
             self._apply_list_row_state(row, g, t, missing, is_running, is_selected, allow_reorder, rebind_thumb=True)
 
+        _LIST_BADGE_STYLES = {
+            "missing": ("MISSING", "background: #ea580c; color: #fff7ed; font-size: 10px; font-weight: 800; padding: 0 7px; border-radius: 7px;"),
+            "steam": ("Steam", "background: rgba(59,130,246,45); color: #93c5fd; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "epic": ("Epic", "background: rgba(51,65,85,180); color: #f1f5f9; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "gog": ("GOG", "background: rgba(126,34,206,155); color: #f3e8ff; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "riot": ("Riot", "background: rgba(185,28,28,165); color: #fee2e2; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "xbox": ("Xbox", "background: rgba(21,128,61,165); color: #dcfce7; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "ubisoft": ("Ubisoft", "background: rgba(14,116,144,175); color: #cffafe; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "ea": ("EA", "background: rgba(220,38,38,175); color: #fee2e2; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+            "battlenet": ("Battle.net", "background: rgba(29,78,216,175); color: #dbeafe; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"),
+        }
+
         def _apply_list_row_state(
             self,
             row: GameListRow,
@@ -3390,9 +3427,11 @@ if HAS_PYSIDE6:
             custom_col = (g.get("custom_color") or "").strip()
             bg_hex = custom_col if custom_col else ("#19191e" if missing else t["card"])
             row.gid = gid
-            row.allow_reorder = bool(allow_reorder)
-            row.setAcceptDrops(bool(allow_reorder))
-            row.setCursor(Qt.CursorShape.OpenHandCursor if allow_reorder else Qt.CursorShape.PointingHandCursor)
+            allow_b = bool(allow_reorder)
+            if row.allow_reorder != allow_b:
+                row.allow_reorder = allow_b
+                row.setAcceptDrops(allow_b)
+                row.setCursor(Qt.CursorShape.OpenHandCursor if allow_b else Qt.CursorShape.PointingHandCursor)
             row._bg_hex = bg_hex
             row._missing = bool(missing)
             row._theme_btn = t["btn"]
@@ -3410,57 +3449,53 @@ if HAS_PYSIDE6:
 
             if hasattr(row, "title_w"):
                 tw = row.title_w
-                tw.full_title = g["name"]
-                tw.lbl.setToolTip(g["name"])
                 tw.set_appearance(
                     font_family=self.data["settings"].get("tile_font", "Default"),
                     muted=bool(missing),
                     accent=t["accent"],
                 )
-                tw._apply_elided()
+                if tw.full_title != g["name"]:
+                    tw.full_title = g["name"]
+                    tw.lbl.setToolTip(g["name"])
+                    tw._apply_elided()
 
-            _badge_map = {
-                "steam": ("Steam", "rgba(59,130,246,45)", "#93c5fd"),
-                "epic": ("Epic", "rgba(51,65,85,180)", "#f1f5f9"),
-                "gog": ("GOG", "rgba(126,34,206,155)", "#f3e8ff"),
-                "riot": ("Riot", "rgba(185,28,28,165)", "#fee2e2"),
-                "xbox": ("Xbox", "rgba(21,128,61,165)", "#dcfce7"),
-                "ubisoft": ("Ubisoft", "rgba(14,116,144,175)", "#cffafe"),
-                "ea": ("EA", "rgba(220,38,38,175)", "#fee2e2"),
-                "battlenet": ("Battle.net", "rgba(29,78,216,175)", "#dbeafe"),
-            }
             _src_b = (g.get("source") or "").lower()
-            if missing:
-                row._src_badge.setText("MISSING")
-                row._src_badge.setStyleSheet("background: #ea580c; color: #fff7ed; font-size: 10px; font-weight: 800; padding: 0 7px; border-radius: 7px;")
-                row._src_badge.show()
-                row._adm_badge.hide()
-                row._var_badge.hide()
-            else:
-                if _src_b in _badge_map:
-                    _blbl, _bbg, _bfg = _badge_map[_src_b]
+            badge_key = "missing" if missing else (_src_b if _src_b in self._LIST_BADGE_STYLES else "")
+            if getattr(row, "_badge_key_cache", None) != badge_key:
+                row._badge_key_cache = badge_key
+                if badge_key:
+                    _blbl, _bcss = self._LIST_BADGE_STYLES[badge_key]
                     row._src_badge.setText(_blbl)
-                    row._src_badge.setStyleSheet(
-                        f"background: {_bbg}; color: {_bfg}; font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 7px;"
-                    )
+                    row._src_badge.setStyleSheet(_bcss)
                     row._src_badge.show()
                 else:
                     row._src_badge.hide()
+            if missing:
+                row._adm_badge.hide()
+                row._var_badge.hide()
+            else:
                 show_adm = bool(g.get("run_as_admin") and _src_b not in ("steam", "epic", "xbox", "ubisoft", "ea", "battlenet"))
                 row._adm_badge.setVisible(show_adm)
                 v_cnt = len(g.get("variants") or [])
                 if v_cnt > 0:
-                    row._var_badge.setText(f"{v_cnt + 1} versions")
+                    v_txt = f"{v_cnt + 1} versions"
+                    if row._var_badge.text() != v_txt:
+                        row._var_badge.setText(v_txt)
                     row._var_badge.show()
                 else:
                     row._var_badge.hide()
 
             sz_b = int(g.get("install_size_bytes") or 0)
             sz_s = f"  •  {fmt_bytes(sz_b)}" if sz_b > 0 else ""
-            row._meta_lbl.setText(f"{fmt_playtime(g.get('playtime_sec', 0))}  •  {fmt_last_played(g.get('last_played'))}{sz_s}")
-            row._meta_lbl.setStyleSheet(
-                f"color: {'#fb923c' if missing else '#8b8ca6'}; font-size: 11.5px; background: transparent; border: none;"
-            )
+            meta_txt = f"{fmt_playtime(g.get('playtime_sec', 0))}  •  {fmt_last_played(g.get('last_played'))}{sz_s}"
+            if getattr(row, "_meta_txt_cache", None) != meta_txt:
+                row._meta_txt_cache = meta_txt
+                row._meta_lbl.setText(meta_txt)
+            if getattr(row, "_meta_miss_cache", None) != bool(missing):
+                row._meta_miss_cache = bool(missing)
+                row._meta_lbl.setStyleSheet(
+                    f"color: {'#fb923c' if missing else '#8b8ca6'}; font-size: 11.5px; background: transparent; border: none;"
+                )
             row._rem_btn.setVisible(bool(missing))
             row._run_pill.setVisible(bool(not missing and is_running))
             row._fav_ic.setVisible(bool(g.get("favorite")))
@@ -4033,18 +4068,27 @@ if HAS_PYSIDE6:
             cnt = len(self.running_sessions)
             if hasattr(self, "running_hdr_pill"):
                 if cnt > 0:
-                    self.running_hdr_pill.setText(f"● {cnt} RUNNING")
-                    self.running_hdr_pill.show()
-                else:
+                    pill_txt = f"● {cnt} RUNNING"
+                    if self.running_hdr_pill.text() != pill_txt:
+                        self.running_hdr_pill.setText(pill_txt)
+                    if not self.running_hdr_pill.isVisible():
+                        self.running_hdr_pill.show()
+                elif self.running_hdr_pill.isVisible():
                     self.running_hdr_pill.hide()
             if not self.running_sessions:
-                self.now_playing_bar.hide()
+                if self.now_playing_bar.isVisible():
+                    self.now_playing_bar.hide()
                 return
             first = next(iter(self.running_sessions.values()))
-            extra = f" (+{len(self.running_sessions) - 1} more)" if len(self.running_sessions) > 1 else ""
-            self.np_name_lbl.setText(f"Now Playing:  {first['name']}{extra}")
-            self.np_timer_lbl.setText(fmt_elapsed(int(time.time() - first["start"])))
-            self.now_playing_bar.show()
+            extra = f" (+{cnt - 1} more)" if cnt > 1 else ""
+            np_txt = f"Now Playing:  {first['name']}{extra}"
+            if self.np_name_lbl.text() != np_txt:
+                self.np_name_lbl.setText(np_txt)
+            el_txt = fmt_elapsed(int(time.time() - first["start"]))
+            if self.np_timer_lbl.text() != el_txt:
+                self.np_timer_lbl.setText(el_txt)
+            if not self.now_playing_bar.isVisible():
+                self.now_playing_bar.show()
             if hasattr(self, "np_dot") and self.isVisible():
                 self._np_pulse_phase = (self._np_pulse_phase + 1.0) % 2.0
                 dot_idx = 0 if self._np_pulse_phase < 1.0 else 1
@@ -4838,6 +4882,14 @@ def main():
 
     win = MainWindow(initial_data=preview_data)
     app.aboutToQuit.connect(win._cleanup_before_exit)
+    # Freeze permanent startup objects out of cyclic GC scans and raise gen0 threshold to prevent 60 FPS micro-stutters
+    try:
+        gc.collect()
+        if hasattr(gc, "freeze"):
+            gc.freeze()
+        gc.set_threshold(30000, 15, 15)
+    except Exception:
+        pass
     if splash:
         win.sfx.play_async("intro")
         splash.set_progress(74, flush=True)
