@@ -1103,6 +1103,7 @@ def record_play_session(
     when_ts: float = None,
     count_session: bool = True,
     log_session: bool = False,
+    log_elapsed_sec: int = None,
 ):
     ts = when_ts if when_ts is not None else time.time()
     day_key = datetime.date.fromtimestamp(ts).isoformat()
@@ -1130,13 +1131,14 @@ def record_play_session(
     if gid and gid not in entry.setdefault("games", []):
         entry["games"].append(gid)
 
-    if log_session and elapsed > 0:
+    logged_dur = max(0, int(log_elapsed_sec)) if log_elapsed_sec is not None else elapsed
+    if log_session and logged_dur > 0:
         slog = data.setdefault("session_log", [])
         slog.append({
             "ts": int(ts),
             "gid": gid,
             "name": found_game.get("name", "Untitled Game"),
-            "elapsed_sec": elapsed,
+            "elapsed_sec": logged_dur,
             "source": found_game.get("source", "local"),
             "manual": False,
         })

@@ -250,7 +250,7 @@ class SessionTrackerMixin:
         if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
             for p_id in pids:
                 apply_process_cpu_tuning(pid=p_id, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-        t0 = time.time()
+        t0 = time.monotonic()
         stop_ev = sess.get("stop_event") if sess is not None else None
         if (
             sys.platform == "win32"
@@ -264,12 +264,12 @@ class SessionTrackerMixin:
                 poll_fallback_sec=exit_poll_interval,
             )
             if wait_rc == "stopped":
-                return True, max(0, int(time.time() - t0))
+                return True, max(0, int(time.monotonic() - t0))
         while is_process_running_by_name(watch_exe):
             if self._is_session_stopped(gid):
                 break
             time.sleep(exit_poll_interval)
-        return True, max(0, int(time.time() - t0))
+        return True, max(0, int(time.monotonic() - t0))
 
 
     def _monitor_wrapper_and_auto_child(
@@ -323,7 +323,7 @@ class SessionTrackerMixin:
                 job_tracker = None
 
         def _wait_child_exit(cpid: int, cname: str) -> int:
-            t0 = time.time()
+            t0 = time.monotonic()
             sess_c = self.running_sessions.get(gid)
             stop_ev = sess_c.get("stop_event") if sess_c is not None else None
             if sys.platform == "win32" and cpid > 0:
@@ -334,12 +334,12 @@ class SessionTrackerMixin:
                     poll_fallback_sec=0.35,
                 )
                 if wrc == "stopped":
-                    return max(0, int(time.time() - t0))
+                    return max(0, int(time.monotonic() - t0))
             while _win32_is_pid_running(cpid) or is_process_running_by_name(cname):
                 if self._is_session_stopped(gid):
                     break
                 time.sleep(0.35)
-            return max(0, int(time.time() - t0))
+            return max(0, int(time.monotonic() - t0))
 
         while True:
             if self._is_session_stopped(gid):
@@ -377,17 +377,28 @@ class SessionTrackerMixin:
                         j_name = os.path.basename(j_path) if j_path else ""
                         if j_name and not is_wrapper_helper_exe(j_name):
                             sess = self.running_sessions.get(gid)
+                            prev_pid = sess.get("pid", 0) if sess is not None else 0
+                            prev_watch = sess.get("watch_exe", "") if sess is not None else ""
                             if sess is not None:
                                 sess["pid"] = j_pid
                                 sess["watch_exe"] = j_name
                             if cpu_priority != "normal" or cpu_affinity:
                                 apply_process_cpu_tuning(pid=j_pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
                             elapsed_child = _wait_child_exit(j_pid, j_name)
+                            # Ignore transient <3s probe/helper children if the main wrapper/game is still running
+                            if elapsed_child < 3 and not self._is_session_stopped(gid) and _wrapper_alive():
+                                if sess is not None:
+                                    sess["pid"] = prev_pid
+                                    sess["watch_exe"] = prev_watch
+                                continue
                             if close_wrapper_on_exit and not self._is_session_stopped(gid):
                                 terminate_wrapper_pid_gracefully(wrapper_pid, wrapper_name)
                             return True, elapsed_child
                     elif j_msg == Win32JobTracker.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO:
-                        return False, 0
+                        if (time.monotonic() - mon_start) >= 12.0:
+                            return False, 0
+                        # Short bootstrapper exited its Job Object — fall through to detached child-handoff scan
+                        continue
 
             now_m = time.monotonic()
             scan_cadence = 1.5 if (job_tracker is not None and job_tracker.active) else 1.0
@@ -437,7 +448,7 @@ class SessionTrackerMixin:
         working_dir: str = "",
         env_vars: dict = None,
     ):
-        start = time.time()
+        start = time.monotonic()
         use_watch = bool(watch_exe and watch_exe.lower() != os.path.basename(exe_path).lower())
         launched_pid = [0]
 
@@ -562,7 +573,7 @@ class SessionTrackerMixin:
                 self.game_finished.emit(gid, gname, 0, self._is_session_rescued(gid))
             return
         if not self._quitting and gid in self.running_sessions:
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - start)), self._is_session_rescued(gid))
+            self.game_finished.emit(gid, gname, max(0, int(time.monotonic() - start)), self._is_session_rescued(gid))
 
     def _watch_steam_game(
         self,
@@ -616,7 +627,7 @@ class SessionTrackerMixin:
         if sys.platform == "win32" and (cpu_priority != "normal" or cpu_affinity):
             for pid in pids:
                 apply_process_cpu_tuning(pid=pid, priority_key=cpu_priority, affinity_spec=cpu_affinity)
-        t0 = time.time()
+        t0 = time.monotonic()
         stop_ev = sess.get("stop_event") if sess is not None else None
         if (
             sys.platform == "win32"
@@ -631,12 +642,12 @@ class SessionTrackerMixin:
             )
             if wait_rc == "stopped":
                 if not self._quitting and gid in self.running_sessions:
-                    self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
+                    self.game_finished.emit(gid, gname, max(0, int(time.monotonic() - t0)), self._is_session_rescued(gid))
                 return
         while is_process_running_by_name(active_exe):
             if self._is_session_stopped(gid):
                 break
             time.sleep(0.35)
         if not self._quitting and gid in self.running_sessions:
-            self.game_finished.emit(gid, gname, max(0, int(time.time() - t0)), self._is_session_rescued(gid))
+            self.game_finished.emit(gid, gname, max(0, int(time.monotonic() - t0)), self._is_session_rescued(gid))
 

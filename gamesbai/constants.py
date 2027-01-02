@@ -16,7 +16,7 @@ APP_NAME = "GamesBaiLauncher"
 
 APP_DISPLAY_NAME = "GamesBai Launcher"
 
-APP_VERSION = "8.2.0"
+APP_VERSION = "8.2.1"
 
 TARGET_FPS = 100
 
@@ -504,6 +504,8 @@ WRAPPER_HELPER_EXES = frozenset({
     "zfgamebrowser.exe", "hyphelper.exe", "hyplauncher.exe", "werfault.exe", "wermgr.exe",
     "dllhost.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe", "sc.exe", "net.exe",
     "taskkill.exe", "tasklist.exe", "wmic.exe", "timeout.exe", "ping.exe", "certutil.exe",
+    "conhost.exe", "openconsole.exe", "dxdiag.exe", "backgroundtaskhost.exe",
+    "wevtutil.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
 })
 
 WRAPPER_HELPER_KEYWORDS = (

@@ -1,4 +1,4 @@
-"""Automated 192-group self-test suite for GamesBai Launcher."""
+"""Automated 195-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v8.2.0 GamesBai Launcher test suite (192 groups)...")
+    print("Running v8.2.1 GamesBai Launcher test suite (195 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "8.2.0"
+        assert APP_VERSION == "8.2.1"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3357,7 +3357,7 @@ def run_self_tests() -> int:
         _rm_p = _pkg_dir.parent / "README.md"
         if _rm_p.is_file():
             _rm_txt = _rm_p.read_text(encoding="utf-8")
-            assert "v8.2.0" in _rm_txt and "192%20Groups%20Passing" in _rm_txt
+            assert "v8.2.1" in _rm_txt and "195%20Groups%20Passing" in _rm_txt
             assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
 
         # 179. Atomic Save Lock-Retry, Updater ETag Lock/Schema & Pre-Compiled Artwork Regexes
@@ -3459,11 +3459,37 @@ def run_self_tests() -> int:
         assert "def _flush_hover_leave(self):" in _mw_txt
         assert "K32EmptyWorkingSet" in _w32_txt
 
+        # 193. Playtime Checkpoint Zero-Double-Count Accounting (record_play_session log_elapsed_sec)
+        ck_data = default_data()
+        ck_g = make_game_record("Checkpoint Game", str(env_exe), "local")
+        add_game_if_unique(ck_data, ck_g)
+        record_play_session(ck_data, ck_g["id"], elapsed_sec=0, count_session=True, log_session=False)
+        record_play_session(ck_data, ck_g["id"], elapsed_sec=60, count_session=False, log_session=False)
+        record_play_session(ck_data, ck_g["id"], elapsed_sec=60, count_session=False, log_session=False)
+        record_play_session(ck_data, ck_g["id"], elapsed_sec=25, count_session=False, log_session=True, log_elapsed_sec=145)
+        assert ck_g["playtime_sec"] == 145 and ck_g["sessions"] == 1
+        assert len(ck_data["session_log"]) == 1 and ck_data["session_log"][0]["elapsed_sec"] == 145
+
+        # 194. Live Play Timer Precision, showEvent Sync & Monotonic Elapsed Tracking
+        assert "def showEvent(self, event):" in _mw_txt
+        assert "def _get_session_elapsed_sec(self, sess: dict) -> int:" in _mw_txt
+        assert "def _checkpoint_active_sessions(self, force: bool = False):" in _mw_txt
+        assert "self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)" in _mw_txt
+        assert '"start_mono": time.monotonic()' in _mw_txt
+        assert "self._checkpoint_active_sessions(force=True)" in _mw_txt
+
+        # 195. Console Helper Process Exclusions & Win32JobTracker Transient-Child / Bootstrapper Guards
+        assert is_wrapper_helper_exe("conhost.exe") is True
+        assert is_wrapper_helper_exe("OpenConsole.exe") is True
+        assert is_wrapper_helper_exe("dxdiag.exe") is True
+        assert "if elapsed_child < 3 and not self._is_session_stopped(gid) and _wrapper_alive():" in _st_txt
+        assert "t0 = time.monotonic()" in _st_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 192 v8.2.0 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 195 v8.2.1 AUTOMATED TEST GROUPS PASSED!")
     return 0

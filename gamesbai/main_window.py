@@ -571,22 +571,18 @@ if HAS_PYSIDE6:
                     if self._play_timer.isActive():
                         self._play_timer.stop()
                 elif visible:
-                    if self._play_timer.interval() != 1000:
-                        self._play_timer.setInterval(1000)
-                    if not self._play_timer.isActive():
-                        self._play_timer.start()
+                    # Use PreciseTimer when visible so the 1s Now Playing timer ticks smoothly even under EcoQoS
+                    if self._play_timer.timerType() != Qt.TimerType.PreciseTimer:
+                        self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
+                    if not self._play_timer.isActive() or self._play_timer.interval() != 1000:
+                        self._play_timer.start(1000)
                     self._update_now_playing_bar()
                 else:
-                    # Minimized to tray while playing: zero hidden UI repaints & 93%-100% fewer wakeups
-                    brk_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
-                    if brk_hrs <= 0:
-                        if self._play_timer.isActive():
-                            self._play_timer.stop()
-                    else:
-                        if self._play_timer.interval() != 15000:
-                            self._play_timer.setInterval(15000)
-                        if not self._play_timer.isActive():
-                            self._play_timer.start()
+                    # Minimized to tray while playing: CoarseTimer every 15s for break reminders & 60s playtime checkpoints
+                    if self._play_timer.timerType() != Qt.TimerType.CoarseTimer:
+                        self._play_timer.setTimerType(Qt.TimerType.CoarseTimer)
+                    if not self._play_timer.isActive() or self._play_timer.interval() != 15000:
+                        self._play_timer.start(15000)
 
         def eventFilter(self, obj, event):
             # Fast-path exit on non-mouse events or when maximized/hidden (only needed for frameless edge resize)
@@ -877,6 +873,12 @@ if HAS_PYSIDE6:
             if hasattr(self, "size_grip"):
                 self.size_grip.setVisible(not is_max)
 
+        def showEvent(self, event):
+            super().showEvent(event)
+            self._sync_power_state()
+            if self.running_sessions:
+                self._update_now_playing_bar()
+
         def changeEvent(self, event):
             super().changeEvent(event)
             et = event.type()
@@ -978,6 +980,8 @@ if HAS_PYSIDE6:
                 return
             self._cleaned_up = True
             self._quitting = True
+            # Flush any uncheckpointed playtime from active sessions before exiting
+            self._checkpoint_active_sessions(force=True)
             for _sgid in list(self.running_sessions.keys()):
                 self._signal_session_stop(_sgid)
                 self._cleanup_session_handles(_sgid)
@@ -3723,6 +3727,8 @@ if HAS_PYSIDE6:
             self.running_sessions[gid] = {
                 "name": gname,
                 "start": time.time(),
+                "start_mono": time.monotonic(),
+                "recorded_sec": 0,
                 "alerts_sent": 0,
                 "pid": 0,
                 "exe_name": base_exe_name,
@@ -3732,8 +3738,8 @@ if HAS_PYSIDE6:
                 "stop_event": create_win32_stop_event(),
                 "job_tracker": None,
             }
-            if not self._play_timer.isActive():
-                self._play_timer.start(1000)
+            self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
+            self._play_timer.start(1000)
             self._update_now_playing_bar()
             self._sync_discord_rpc_async()
             if not self.update_tile_in_place(gid):
@@ -3849,13 +3855,43 @@ if HAS_PYSIDE6:
             first_gid = next(iter(self.running_sessions.keys()))
             self.stop_tracking_game(first_gid)
 
+        def _get_session_elapsed_sec(self, sess: dict) -> int:
+            if not isinstance(sess, dict):
+                return 0
+            sm = sess.get("start_mono")
+            if sm is not None:
+                return max(0, int(time.monotonic() - float(sm)))
+            return max(0, int(time.time() - float(sess.get("start", time.time()))))
+
+        def _checkpoint_active_sessions(self, force: bool = False):
+            """Persist elapsed playtime periodically (every 60s) so live playtime stays accurate while gaming."""
+            dirty = False
+            updated_gids = []
+            for gid, sess in list(self.running_sessions.items()):
+                if not sess.get("process_seen"):
+                    continue
+                el = self._get_session_elapsed_sec(sess)
+                already = int(sess.get("recorded_sec", 0))
+                delta = el - already
+                if delta >= 60 or (force and delta > 0):
+                    record_play_session(self.data, gid, elapsed_sec=delta, count_session=False, log_session=False)
+                    sess["recorded_sec"] = already + delta
+                    dirty = True
+                    updated_gids.append(gid)
+            if dirty:
+                self._save_data_async(dirty_telemetry=True)
+                if not force and self.isVisible() and not self.isMinimized():
+                    for u_gid in updated_gids:
+                        self.update_tile_in_place(u_gid)
+                    self._sync_inspector_after_mutation()
+
         def stop_tracking_game(self, gid: str):
             """Manually end session tracking (clears PLAYING status without closing any open launcher)."""
             sess = self.running_sessions.get(gid)
             if not sess:
                 return
             gname = sess.get("name", "Game")
-            elapsed = max(0, int(time.time() - float(sess.get("start", time.time()))))
+            elapsed = self._get_session_elapsed_sec(sess)
             sess["rescued"] = True
             sess["manual_stop"] = True
             self._signal_session_stop(gid)
@@ -3868,10 +3904,20 @@ if HAS_PYSIDE6:
             self._cleanup_session_handles(gid)
             sess = self.running_sessions.pop(gid, None)
             was_rescued = bool(rescued or (sess and sess.get("rescued") and not sess.get("manual_stop")))
-            if elapsed_sec > 0:
-                record_play_session(self.data, gid, elapsed_sec=elapsed_sec, count_session=False, log_session=True)
+            already_rec = int(sess.get("recorded_sec", 0)) if sess else 0
+            total_el = max(int(elapsed_sec or 0), already_rec)
+            rem_sec = max(0, total_el - already_rec)
+            if total_el > 0:
+                record_play_session(
+                    self.data,
+                    gid,
+                    elapsed_sec=rem_sec,
+                    count_session=False,
+                    log_session=True,
+                    log_elapsed_sec=total_el,
+                )
                 self._save_data_async(dirty_telemetry=True)
-            log_event("INFO", f"Session ended: {gname} ({elapsed_sec}s, rescued={was_rescued})")
+            log_event("INFO", f"Session ended: {gname} ({total_el}s, rescued={was_rescued})")
             self._run_post_exit_actions(gid, is_last_game=(not self.running_sessions))
             fin_g = self._get_game_by_id(gid)
             if fin_g and fin_g.get("auto_backup_saves") and (fin_g.get("save_dir") or "").strip():
@@ -4104,7 +4150,7 @@ if HAS_PYSIDE6:
             np_txt = f"Now Playing:  {first['name']}{extra}"
             if self.np_name_lbl.text() != np_txt:
                 self.np_name_lbl.setText(np_txt)
-            el_txt = fmt_elapsed(int(time.time() - first["start"]))
+            el_txt = fmt_elapsed(self._get_session_elapsed_sec(first))
             if self.np_timer_lbl.text() != el_txt:
                 self.np_timer_lbl.setText(el_txt)
             if not self.now_playing_bar.isVisible():
@@ -4124,12 +4170,12 @@ if HAS_PYSIDE6:
             if not self.running_sessions:
                 self._play_timer.stop()
                 return
+            self._checkpoint_active_sessions(force=False)
             if self.isVisible() and not self.isMinimized():
                 self._update_now_playing_bar()
             interval_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
-            now = time.time()
             for sess in self.running_sessions.values():
-                elapsed = int(now - sess["start"])
+                elapsed = self._get_session_elapsed_sec(sess)
                 should_alert, next_cnt, hrs_played = check_break_reminder(
                     elapsed, interval_hrs, sess["alerts_sent"]
                 )

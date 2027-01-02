@@ -1,3 +1,14 @@
+### What's New in v8.2.1
+
+* **Fixed Stuck `00:00:00` Timer & Live Playtime Tracking While Gaming**
+  - **Precise Live Timer & `showEvent` Sync (`gamesbai/main_window.py`):** Added `MainWindow.showEvent()` to immediately resume `_play_timer` and refresh the Now Playing bar whenever the window becomes visible, switched `_play_timer` to `PreciseTimer` while visible (preventing Windows 11 EcoQoS from coalescing 1s ticks), and switched elapsed session tracking to monotonic `time.monotonic()` (`start_mono`).
+  - **Live 60-Second Playtime Checkpointing (`gamesbai/main_window.py`, `gamesbai/core.py`):** Periodically checkpoints active session playtime every 60 seconds (and flushes on exit) with zero double-counting via `log_elapsed_sec`, so checking Play Time, Game Inspector, or tile subtitles mid-session reflects live playtime instead of staying at 0 until exit.
+  - **Fixed Premature 0-Second Session Exits in `Win32JobTracker` (`gamesbai/constants.py`, `gamesbai/session_tracker.py`):** Added `conhost.exe`, `openconsole.exe`, `dxdiag.exe`, `backgroundtaskhost.exe`, `cmd.exe`, `powershell.exe`, and `pwsh.exe` to `WRAPPER_HELPER_EXES`, ignored transient `< 3s` child processes when the main game/wrapper is still running, and prevented `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` on short bootstrappers (`< 12s`) from skipping the detached child-handoff scan.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **195 groups** (`#193`–`#195`) verifying checkpoint accounting, `showEvent` / `PreciseTimer` live timer sync, monotonic elapsed tracking, and `conhost.exe` / transient-child guards.
+
+---
+
 ### What's New in v8.2.0
 
 * **Deep Widget, Paint & Memory Optimizations**
