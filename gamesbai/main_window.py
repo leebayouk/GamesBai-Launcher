@@ -246,6 +246,12 @@ if HAS_PYSIDE6:
         cover_picker_results = Signal(int, list, str)
         cover_thumb_ready = Signal(str, bytes)
         store_sync_done = Signal(dict, bool)
+        _EDGE_EVENT_TYPES = frozenset((
+            QEvent.Type.MouseMove,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.Leave,
+        ))
 
         def __init__(self, reg_path: str = APP_REG_PATH, enable_system_integrations: bool = True, initial_data: dict = None):
             super().__init__()
@@ -328,6 +334,10 @@ if HAS_PYSIDE6:
             self._status_clear_timer.setTimerType(Qt.TimerType.CoarseTimer)
             self._status_clear_timer.setSingleShot(True)
             self._status_clear_timer.timeout.connect(lambda: self.status_lbl.setText("") if hasattr(self, "status_lbl") else None)
+            self._hover_leave_timer = QTimer(self)
+            self._hover_leave_timer.setSingleShot(True)
+            self._hover_leave_timer.timeout.connect(self._flush_hover_leave)
+            self._cap_btns = ()
             self._hotkey_registered = False
             self._rescue_hotkey_registered = False
             self._single_server = None
@@ -543,6 +553,8 @@ if HAS_PYSIDE6:
                         self._status_clear_timer.stop()
                     if hasattr(self, "_search_timer") and self._search_timer.isActive():
                         self._search_timer.stop()
+                    if hasattr(self, "_hover_leave_timer") and self._hover_leave_timer.isActive():
+                        self._hover_leave_timer.stop()
             if hasattr(self, "_pad_timer"):
                 want_pad = active and bool(self.data["settings"].get("controller_nav", False))
                 if not want_pad:
@@ -579,12 +591,7 @@ if HAS_PYSIDE6:
         def eventFilter(self, obj, event):
             # Fast-path exit on non-mouse events or when maximized/hidden (only needed for frameless edge resize)
             et = event.type()
-            if et not in (
-                QEvent.Type.MouseMove,
-                QEvent.Type.MouseButtonPress,
-                QEvent.Type.MouseButtonRelease,
-                QEvent.Type.Leave,
-            ):
+            if et not in self._EDGE_EVENT_TYPES:
                 return False
             if not self.isVisible() or self.isMaximized():
                 return False
@@ -601,12 +608,7 @@ if HAS_PYSIDE6:
                         if self._resize_cursor_shape is not None:
                             self._clear_resize_cursor()
                         return False
-                    cap_btns = (
-                        getattr(self, "btn_win_min", None),
-                        getattr(self, "btn_win_max", None),
-                        getattr(self, "btn_win_close", None),
-                    )
-                    m_edge = 3 if obj in cap_btns else 7
+                    m_edge = 3 if obj in self._cap_btns else 7
                     edge = detect_resize_edges(lx, ly, w, h, margin=m_edge)
                     _, cur_shape = self._edge_to_qt_edges_and_cursor(edge)
                     self._set_resize_cursor(cur_shape)
@@ -618,12 +620,7 @@ if HAS_PYSIDE6:
                 ):
                     gp = event.globalPosition().toPoint()
                     lp = self.mapFromGlobal(gp)
-                    cap_btns = (
-                        getattr(self, "btn_win_min", None),
-                        getattr(self, "btn_win_max", None),
-                        getattr(self, "btn_win_close", None),
-                    )
-                    m_edge = 3 if obj in cap_btns else 7
+                    m_edge = 3 if obj in self._cap_btns else 7
                     edge = detect_resize_edges(lp.x(), lp.y(), self.width(), self.height(), margin=m_edge)
                     if edge:
                         qt_edges, _ = self._edge_to_qt_edges_and_cursor(edge)
@@ -836,19 +833,27 @@ if HAS_PYSIDE6:
         def _save_window_state(self, immediate: bool = False):
             is_max = self.isMaximized()
             win_cfg = self.data["settings"].setdefault("window", {})
+            prev = (win_cfg.get("x"), win_cfg.get("y"), win_cfg.get("w"), win_cfg.get("h"), bool(win_cfg.get("maximized")))
             win_cfg["maximized"] = is_max
             if not is_max and self.isVisible():
                 g = self.geometry()
                 win_cfg["x"], win_cfg["y"], win_cfg["w"], win_cfg["h"] = g.x(), g.y(), g.width(), g.height()
+            cur = (win_cfg.get("x"), win_cfg.get("y"), win_cfg.get("w"), win_cfg.get("h"), bool(win_cfg.get("maximized")))
+            if cur == prev and not immediate:
+                return
             self._save_data_async(immediate=immediate)
 
         def _update_shell_rounding(self):
             is_max = self.isMaximized()
-            radius = 0 if is_max else 14
-            border = "none" if is_max else "1px solid #26253d"
             backdrop_mode = self.data["settings"].get("win11_backdrop", "off")
             win11_glass = (backdrop_mode != "off")
             shell_bg = "transparent" if win11_glass else self._cur_theme()["bg"]
+            sig = (is_max, win11_glass, shell_bg)
+            if getattr(self, "_shell_rounding_sig", None) == sig:
+                return
+            self._shell_rounding_sig = sig
+            radius = 0 if is_max else 14
+            border = "none" if is_max else "1px solid #26253d"
             self.shell.setStyleSheet(
                 f"QFrame#AppShell {{ background: {shell_bg}; border: {border}; border-radius: {radius}px; }}"
             )
@@ -955,6 +960,7 @@ if HAS_PYSIDE6:
                 getattr(self, "_search_timer", None),
                 getattr(self, "_art_render_timer", None),
                 getattr(self, "_status_clear_timer", None),
+                getattr(self, "_hover_leave_timer", None),
                 getattr(self, "_update_check_timer", None),
                 getattr(self, "_desktop_scan_timer", None),
                 getattr(self, "_store_sync_timer", None),
@@ -1162,7 +1168,6 @@ if HAS_PYSIDE6:
 
             self._tray_recent_menu = menu.addMenu("Recent games")
             self._tray_recent_menu.aboutToShow.connect(self._populate_tray_recent_games)
-            self._populate_tray_recent_games()
 
             a_rescue = QAction("Rescue frozen game (Ctrl+Alt+Backspace)", self)
             a_rescue.triggered.connect(self.rescue_frozen_games)
@@ -1813,6 +1818,7 @@ if HAS_PYSIDE6:
             )
             self.btn_win_close.clicked.connect(self.quit_app)
 
+            self._cap_btns = (self.btn_win_min, self.btn_win_max, self.btn_win_close)
             tb_lay.addWidget(self.btn_win_min)
             tb_lay.addWidget(self.btn_win_max)
             tb_lay.addWidget(self.btn_win_close)
@@ -2077,7 +2083,7 @@ if HAS_PYSIDE6:
             self.canvas.bg_color = t["bg"]
             self.canvas.set_ambient_glow_boost(False)
             self.canvas.set_ambient_glow_hex(t["glow"], animate=False)
-            self.canvas.backdrop_translucent = win11_glass
+            self.canvas.set_backdrop_translucent(win11_glass)
             self.canvas.update()
             self._update_shell_rounding()
             if hasattr(self, "sidebar_rail"):
@@ -2685,16 +2691,30 @@ if HAS_PYSIDE6:
                     self.notify(f"Could not start automatic installer: {exc}", "#ea580c")
             QTimer.singleShot(400, _launch_installer)
 
+        def _flush_hover_leave(self):
+            if self._quitting:
+                return
+            if self._virtual_grid is not None:
+                self._virtual_grid.rebalance_anim_budget(hovered_gid="")
+            if hasattr(self, "canvas") and self.data["settings"].get("adaptive_glow", True):
+                t = self._cur_theme()
+                self.canvas.set_ambient_glow_boost(False)
+                self.canvas.set_ambient_glow_hex(t["glow"], animate=True)
+
         def _on_tile_hovered(self, gid: str):
+            if not gid:
+                if hasattr(self, "_hover_leave_timer"):
+                    self._hover_leave_timer.start(35)
+                else:
+                    self._flush_hover_leave()
+                return
+            if hasattr(self, "_hover_leave_timer") and self._hover_leave_timer.isActive():
+                self._hover_leave_timer.stop()
             if self._virtual_grid is not None:
                 self._virtual_grid.rebalance_anim_budget(hovered_gid=gid)
             if not hasattr(self, "canvas") or not self.data["settings"].get("adaptive_glow", True):
                 return
             t = self._cur_theme()
-            if not gid:
-                self.canvas.set_ambient_glow_boost(False)
-                self.canvas.set_ambient_glow_hex(t["glow"], animate=True)
-                return
             tile = self._tile_widgets.get(gid)
             game = tile.game if tile is not None else self._get_game_by_id(gid)
             if not game:
@@ -4719,14 +4739,21 @@ if HAS_PYSIDE6:
         def _update_clock(self):
             now = datetime.datetime.now()
             fmt = "%a %#d %b  %H:%M" if sys.platform == "win32" else "%a %-d %b  %H:%M"
-            self.clock_lbl.setText(now.strftime(fmt))
+            clk_txt = now.strftime(fmt)
+            if self.clock_lbl.text() != clk_txt:
+                self.clock_lbl.setText(clk_txt)
             if hasattr(self, "ram_lbl"):
                 mem = get_windows_memory_status()
                 if mem.get("ok"):
-                    self.ram_lbl.setText(f"RAM {int(mem['used_pct'])}%")
-                    self.ram_lbl.setToolTip(f"{fmt_bytes(mem['avail_bytes'])} free of {fmt_bytes(mem['total_bytes'])}")
-                    self.ram_lbl.show()
-                else:
+                    ram_txt = f"RAM {int(mem['used_pct'])}%"
+                    if self.ram_lbl.text() != ram_txt:
+                        self.ram_lbl.setText(ram_txt)
+                    ram_tip = f"{fmt_bytes(mem['avail_bytes'])} free of {fmt_bytes(mem['total_bytes'])}"
+                    if self.ram_lbl.toolTip() != ram_tip:
+                        self.ram_lbl.setToolTip(ram_tip)
+                    if not self.ram_lbl.isVisible():
+                        self.ram_lbl.show()
+                elif self.ram_lbl.isVisible():
                     self.ram_lbl.hide()
 
 

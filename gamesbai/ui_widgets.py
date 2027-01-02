@@ -1017,6 +1017,8 @@ if HAS_PYSIDE6:
             super().__init__(*args, **kwargs)
             self._ripple_t = 1.0
             self._ripple_pos = QPointF(0.0, 0.0)
+            self._ripple_clip_size = None
+            self._ripple_clip_path = None
             self._anim_key = ("ripple_btn", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
 
@@ -1044,9 +1046,13 @@ if HAS_PYSIDE6:
             if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
                 p = QPainter(self)
                 p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                clip = QPainterPath()
-                clip.addRoundedRect(QRectF(self.rect()), 10.0, 10.0)
-                p.setClipPath(clip)
+                sz_k = (self.width(), self.height())
+                if self._ripple_clip_size != sz_k or self._ripple_clip_path is None:
+                    clip = QPainterPath()
+                    clip.addRoundedRect(QRectF(0.0, 0.0, float(sz_k[0]), float(sz_k[1])), 10.0, 10.0)
+                    self._ripple_clip_size = sz_k
+                    self._ripple_clip_path = clip
+                p.setClipPath(self._ripple_clip_path)
                 prog = ease_out_cubic(self._ripple_t)
                 max_r = math.hypot(self.width(), self.height()) * 0.72
                 alpha = int(_ACTIVE_MOTION_PROFILE["ripple_alpha"] * (1.0 - prog))
@@ -1418,7 +1424,14 @@ if HAS_PYSIDE6:
             self._tgt_glow_boost = 0.0
             self._glow_paint_accum = 0.0
             self._anim_key = ("ambient_glow", id(self))
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
+
+        def set_backdrop_translucent(self, translucent: bool):
+            val = bool(translucent)
+            if self.backdrop_translucent != val:
+                self.backdrop_translucent = val
+                self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, not val)
 
         def set_ambient_glow_boost(self, boost: bool):
             self._tgt_glow_boost = 1.0 if boost else 0.0
@@ -2301,29 +2314,42 @@ if HAS_PYSIDE6:
     class InlineTitleWidget(QWidget):
         renamed = Signal(str)
         edit_finished = Signal()
+        _FONT_CACHE = {}
+        _FM_CACHE = {}
+
+        @classmethod
+        def _get_font_and_fm(cls, family: str):
+            f = cls._FONT_CACHE.get(family)
+            if f is None:
+                f = QFont(family)
+                f.setPixelSize(15)
+                f.setWeight(QFont.Weight.ExtraBold)
+                cls._FONT_CACHE[family] = f
+                cls._FM_CACHE[family] = QFontMetrics(f)
+            return f, cls._FM_CACHE[family]
 
         def __init__(self, full_title: str, max_px: int = 236, muted: bool = False, font_family: str = "Default", accent: str = "#a855f7", centered: bool = False, parent=None):
             super().__init__(parent)
             self.full_title = full_title
             self.max_px = max_px
+            self._centered = bool(centered)
             self._editing = False
             self._guard = False
+            self._last_elided_sig = None
 
-            lay = QHBoxLayout(self)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(0)
+            self._lay = QHBoxLayout(self)
+            self._lay.setContentsMargins(0, 0, 0, 0)
+            self._lay.setSpacing(0)
 
             self._font_family = font_family if (font_family and font_family != "Default") else "Segoe UI"
             self._muted = bool(muted)
             self._accent = accent
-            self._title_font = QFont(self._font_family)
-            self._title_font.setPixelSize(15)
-            self._title_font.setWeight(QFont.Weight.ExtraBold)
+            self._title_font, self._title_fm = self._get_font_and_fm(self._font_family)
             self.lbl = QLabel()
             self.lbl.setFont(self._title_font)
             self.lbl.setMinimumWidth(0)
             self.lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            if centered:
+            if self._centered:
                 self.lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
             self.lbl.setToolTip(full_title)
             col = "#cbd5e1" if muted else "#ffffff"
@@ -2331,23 +2357,29 @@ if HAS_PYSIDE6:
                 f"color: {col}; background: transparent; border: none;"
             )
             self._apply_elided()
-            lay.addWidget(self.lbl)
+            self._lay.addWidget(self.lbl)
+            self.edit = None  # Lazily created on first start_edit() to cut per-tile widget count & RAM
 
-            self.edit = QLineEdit(full_title)
-            self.edit.setFixedHeight(25)
-            if centered:
-                self.edit.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-            self.edit.setStyleSheet(
-                f"QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1.5px solid {accent}; border-radius: 6px; padding: 0 6px; font-size: 13.5px; font-weight: 600; }}"
+        def _ensure_edit(self):
+            if self.edit is not None:
+                return self.edit
+            ed = QLineEdit(self.full_title)
+            ed.setFixedHeight(25)
+            if self._centered:
+                ed.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            ed.setStyleSheet(
+                f"QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1.5px solid {self._accent}; border-radius: 6px; padding: 0 6px; font-size: 13.5px; font-weight: 600; }}"
             )
-            self.edit.hide()
-            self.edit.returnPressed.connect(self._commit)
-            self.edit.editingFinished.connect(self._commit)
-            self.edit.installEventFilter(self)
-            lay.addWidget(self.edit)
+            ed.hide()
+            ed.returnPressed.connect(self._commit)
+            ed.editingFinished.connect(self._commit)
+            ed.installEventFilter(self)
+            self._lay.addWidget(ed)
+            self.edit = ed
+            return ed
 
         def eventFilter(self, obj, event):
-            if obj is self.edit and self._editing and event.type() == QEvent.Type.KeyPress:
+            if self.edit is not None and obj is self.edit and self._editing and event.type() == QEvent.Type.KeyPress:
                 if event.key() == Qt.Key.Key_Escape:
                     self._cancel()
                     return True
@@ -2359,9 +2391,7 @@ if HAS_PYSIDE6:
                 eff_fam = font_family if (font_family and font_family != "Default") else "Segoe UI"
                 if eff_fam != getattr(self, "_font_family", "Segoe UI"):
                     self._font_family = eff_fam
-                    self._title_font = QFont(eff_fam)
-                    self._title_font.setPixelSize(15)
-                    self._title_font.setWeight(QFont.Weight.ExtraBold)
+                    self._title_font, self._title_fm = self._get_font_and_fm(eff_fam)
                     self.lbl.setFont(self._title_font)
                     changed_font = True
             if muted is not None and bool(muted) != getattr(self, "_muted", False):
@@ -2370,17 +2400,22 @@ if HAS_PYSIDE6:
                 self.lbl.setStyleSheet(f"color: {col}; background: transparent; border: none;")
             if accent is not None and accent != getattr(self, "_accent", "#a855f7"):
                 self._accent = accent
-                self.edit.setStyleSheet(
-                    f"QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1.5px solid {accent}; border-radius: 6px; padding: 0 6px; font-size: 13.5px; font-weight: 600; }}"
-                )
+                if self.edit is not None:
+                    self.edit.setStyleSheet(
+                        f"QLineEdit {{ background: #0d0c16; color: #ffffff; border: 1.5px solid {accent}; border-radius: 6px; padding: 0 6px; font-size: 13.5px; font-weight: 600; }}"
+                    )
             if changed_font and not self._editing:
+                self._last_elided_sig = None
                 self._apply_elided()
 
         def _apply_elided(self):
             live_w = self.width() - 2 if self.width() > 40 else self.max_px
             eff_w = max(40, min(self.max_px, live_w))
-            fm = QFontMetrics(self._title_font)
-            self.lbl.setText(fm.elidedText(self.full_title, Qt.TextElideMode.ElideRight, eff_w))
+            sig = (self.full_title, eff_w, self._font_family)
+            if self._last_elided_sig == sig:
+                return
+            self._last_elided_sig = sig
+            self.lbl.setText(self._title_fm.elidedText(self.full_title, Qt.TextElideMode.ElideRight, eff_w))
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -2394,21 +2429,23 @@ if HAS_PYSIDE6:
         def start_edit(self):
             if self._editing:
                 return
+            ed = self._ensure_edit()
             self._editing = True
             self._guard = False
-            self.edit.setText(self.full_title)
+            ed.setText(self.full_title)
             self.lbl.hide()
-            self.edit.show()
-            self.edit.setFocus()
-            self.edit.selectAll()
+            ed.show()
+            ed.setFocus()
+            ed.selectAll()
 
         def _commit(self):
             if not self._editing or self._guard:
                 return
             self._guard = True
             self._editing = False
-            new_name = self.edit.text().strip()
-            self.edit.hide()
+            new_name = self.edit.text().strip() if self.edit is not None else ""
+            if self.edit is not None:
+                self.edit.hide()
             self.lbl.show()
             if new_name and new_name != self.full_title:
                 self.full_title = new_name
@@ -2422,7 +2459,8 @@ if HAS_PYSIDE6:
                 return
             self._guard = True
             self._editing = False
-            self.edit.hide()
+            if self.edit is not None:
+                self.edit.hide()
             self.lbl.show()
             self.edit_finished.emit()
 
@@ -2694,6 +2732,13 @@ if HAS_PYSIDE6:
         def hideEvent(self, event):
             self._stop_cover_movie()
             _SMOOTH_CLOCK.remove(self._anim_key)
+            self._hovered = False
+            self._hover_t = 0.0
+            self._pressed = False
+            self._press_t = 0.0
+            self._glint_t = 1.0
+            self._ripple_t = 1.0
+            self._launch_pulse_t = 0.0
             super().hideEvent(event)
 
         def showEvent(self, event):
@@ -3469,9 +3514,21 @@ if HAS_PYSIDE6:
             self._press_pos = None
             self._ripple_t = 1.0
             self._ripple_pos = QPointF(0.0, 0.0)
+            if not hasattr(GameListRow, "_SHARED_PEN_FOCUS"):
+                GameListRow._SHARED_PEN_FOCUS = QPen(QColor("#38bdf8"), 2.0)
+                GameListRow._SHARED_PEN_MISS_HOV = QPen(QColor("#ea580c"), 1.4)
+                GameListRow._SHARED_PEN_MISS = QPen(QColor("#4a3525"), 1.0)
+                GameListRow._SHARED_PEN_IDLE = QPen(QColor(255, 255, 255, 28), 1.0)
+                GameListRow._SHARED_PEN_TOP_IDLE = QPen(QColor(255, 255, 255, 20), 1.0)
+                GameListRow._SHARED_PEN_TOP_HOV = QPen(QColor(255, 255, 255, 36), 1.0)
+                GameListRow._SHARED_BRUSH_HOV = QColor(255, 255, 255, 11)
             self._bg_qcolor = QColor(bg_hex)
             self._btn_qcolor = QColor(theme_btn)
             self._accent_qcolor = QColor(theme_accent)
+            self._btn_pen = QPen(self._btn_qcolor, 2.0)
+            self._accent_pen = QPen(self._accent_qcolor, 1.4)
+            self._clip_key = None
+            self._clip_path = None
             self._anim_key = ("list_row", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -3514,20 +3571,25 @@ if HAS_PYSIDE6:
         def paintEvent(self, event):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            rect = QRectF(1.0, 1.0, max(1.0, float(self.width()) - 2.0), max(1.0, float(self.height()) - 2.0))
+            w_i, h_i = self.width(), self.height()
+            rect = QRectF(1.0, 1.0, max(1.0, float(w_i) - 2.0), max(1.0, float(h_i) - 2.0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(self._bg_qcolor)
             p.drawRoundedRect(rect, 12.0, 12.0)
             if self._hovered:
-                p.setBrush(QColor(255, 255, 255, 11))
+                p.setBrush(GameListRow._SHARED_BRUSH_HOV)
                 p.drawRoundedRect(rect, 12.0, 12.0)
             if self._ripple_t < 1.0 and not _ACTIVE_MOTION_PROFILE["reduced"]:
                 p.save()
-                clip = QPainterPath()
-                clip.addRoundedRect(rect, 12.0, 12.0)
-                p.setClipPath(clip)
+                ckey = (w_i, h_i)
+                if self._clip_key != ckey or self._clip_path is None:
+                    clip = QPainterPath()
+                    clip.addRoundedRect(rect, 12.0, 12.0)
+                    self._clip_key = ckey
+                    self._clip_path = clip
+                p.setClipPath(self._clip_path)
                 prog = ease_out_cubic(self._ripple_t)
-                r_max = math.hypot(self.width(), self.height()) * 0.55
+                r_max = math.hypot(w_i, h_i) * 0.55
                 rc = QColor(self._btn_qcolor)
                 rc.setAlpha(max(0, int((_ACTIVE_MOTION_PROFILE["ripple_alpha"] * 0.65) * (1.0 - prog))))
                 p.setPen(Qt.PenStyle.NoPen)
@@ -3535,24 +3597,26 @@ if HAS_PYSIDE6:
                 p.drawEllipse(self._ripple_pos, r_max * prog, r_max * prog)
                 p.restore()
             if self._selected:
-                p.setPen(QPen(self._btn_qcolor, 2.0))
+                p.setPen(self._btn_pen)
             elif self._focused:
-                p.setPen(QPen(QColor("#38bdf8"), 2.0))
+                p.setPen(GameListRow._SHARED_PEN_FOCUS)
             elif self._hovered:
-                p.setPen(QPen(QColor("#ea580c") if self._missing else self._accent_qcolor, 1.4))
+                p.setPen(GameListRow._SHARED_PEN_MISS_HOV if self._missing else self._accent_pen)
             elif self._missing:
-                p.setPen(QPen(QColor("#4a3525"), 1.0))
+                p.setPen(GameListRow._SHARED_PEN_MISS)
             else:
-                p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+                p.setPen(GameListRow._SHARED_PEN_IDLE)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 12.0, 12.0)
-            p.setPen(QPen(QColor(255, 255, 255, 36 if self._hovered else 20), 1.0))
+            p.setPen(GameListRow._SHARED_PEN_TOP_HOV if self._hovered else GameListRow._SHARED_PEN_TOP_IDLE)
             p.drawLine(QPointF(rect.x() + 14.0, rect.y() + 0.8), QPointF(rect.right() - 14.0, rect.y() + 0.8))
 
         def _refresh_row_border(self):
             self._bg_qcolor = QColor(self._bg_hex)
             self._btn_qcolor = QColor(self._theme_btn)
             self._accent_qcolor = QColor(self._theme_accent)
+            self._btn_pen = QPen(self._btn_qcolor, 2.0)
+            self._accent_pen = QPen(self._accent_qcolor, 1.4)
             self.update()
 
         def set_selected(self, selected: bool):
@@ -3947,10 +4011,16 @@ if HAS_PYSIDE6:
             self._anim_key = ("toast", id(self))
             self.destroyed.connect(lambda _o=None, k=self._anim_key: _SMOOTH_CLOCK.remove(k))
             self._font_toast = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+            self._fm_toast = QFontMetrics(self._font_toast)
+            self._pen_border = QPen(QColor(255, 255, 255, 52), 1.1)
+            self._brush_bg = QColor(16, 15, 28, 236)
+            self._col_text = QColor("#f3f4f6")
+            self._bar_accum = 0.0
             self.hide()
 
         def clear(self):
             self._toasts.clear()
+            self._bar_accum = 0.0
             _SMOOTH_CLOCK.remove(self._anim_key)
             self.hide()
 
@@ -3964,9 +4034,14 @@ if HAS_PYSIDE6:
                 t for t in self._toasts
                 if (now - t["created"]) < t["dur"] and not should_supersede_toast(t["msg"], txt)
             ]
+            col_s = color or self.accent
             self._toasts.append({
                 "msg": txt,
-                "color": color or self.accent,
+                "color": col_s,
+                "qcolor": QColor(col_s),
+                "txt_w": float(self._fm_toast.horizontalAdvance(txt)),
+                "elided_w": -1,
+                "elided_txt": txt,
                 "created": now,
                 "age": 0.0,
                 "dur": float(duration),
@@ -3983,17 +4058,31 @@ if HAS_PYSIDE6:
         def _step(self, dt: float) -> bool:
             now = time.monotonic()
             alive = []
+            sliding = False
             for t in self._toasts:
                 t["age"] = max(0.0, now - t["created"])
                 target_slide = 0.0 if t["age"] < (t["dur"] - 0.28) else 1.0
-                t["slide"] = exp_damp(t["slide"], target_slide, 16.0, dt)
+                nxt_slide = exp_damp(t["slide"], target_slide, 16.0, dt)
+                if abs(nxt_slide - target_slide) < 0.004:
+                    nxt_slide = target_slide
+                else:
+                    sliding = True
+                t["slide"] = nxt_slide
                 if t["age"] < t["dur"]:
                     alive.append(t)
             self._toasts = alive
             if not self._toasts:
+                self._bar_accum = 0.0
                 self.hide()
                 return False
-            self.update()
+            if sliding:
+                self._bar_accum = 0.0
+                self.update()
+            else:
+                self._bar_accum += dt
+                if self._bar_accum >= 0.05:
+                    self._bar_accum = 0.0
+                    self.update()
             return True
 
         def paintEvent(self, event):
@@ -4004,10 +4093,10 @@ if HAS_PYSIDE6:
             w, h = float(self.width()), float(self.height())
             y_cur = h - 18.0
             p.setFont(self._font_toast)
-            fm = p.fontMetrics()
+            fm = self._fm_toast
+            max_tw = max(240.0, min(480.0, w - 36.0))
             for t in reversed(self._toasts):
-                max_tw = max(240.0, min(480.0, w - 36.0))
-                tw = min(max_tw, max(190.0, float(fm.horizontalAdvance(t["msg"])) + 54.0))
+                tw = min(max_tw, max(190.0, t["txt_w"] + 54.0))
                 th = 40.0
                 ox = t["slide"] * (tw + 32.0)
                 rx = w - tw - 18.0 + ox
@@ -4017,23 +4106,26 @@ if HAS_PYSIDE6:
 
                 p.save()
                 p.setOpacity(max(0.0, min(1.0, 1.0 - t["slide"])))
-                p.setPen(QPen(QColor(255, 255, 255, 52), 1.1))
-                p.setBrush(QColor(16, 15, 28, 236))
+                p.setPen(self._pen_border)
+                p.setBrush(self._brush_bg)
                 p.drawRoundedRect(rect, 11, 11)
 
                 # Accent status dot
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(t["color"]))
+                p.setBrush(t["qcolor"])
                 p.drawEllipse(QPointF(rx + 17.0, ry + th / 2.0 - 1.0), 4.2, 4.2)
 
-                # Elided message text
-                p.setPen(QColor("#f3f4f6"))
-                elided = fm.elidedText(t["msg"], Qt.TextElideMode.ElideRight, int(tw - 42))
-                p.drawText(QRectF(rx + 30.0, ry, tw - 42.0, th - 4.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+                # Elided message text (cached per pill width)
+                p.setPen(self._col_text)
+                ew = int(tw - 42)
+                if t["elided_w"] != ew:
+                    t["elided_w"] = ew
+                    t["elided_txt"] = fm.elidedText(t["msg"], Qt.TextElideMode.ElideRight, ew)
+                p.drawText(QRectF(rx + 30.0, ry, tw - 42.0, th - 4.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, t["elided_txt"])
 
                 # Draining auto-dismiss bar
                 rem = max(0.0, 1.0 - (t["age"] / t["dur"]))
-                p.setBrush(QColor(t["color"]))
+                p.setBrush(t["qcolor"])
                 p.drawRoundedRect(QRectF(rx + 10.0, ry + th - 4.0, (tw - 20.0) * rem, 2.5), 1.2, 1.2)
                 p.restore()
                 y_cur -= th + 8.0
@@ -4487,28 +4579,28 @@ if HAS_PYSIDE6:
             self._stats_lbl.setText(
                 f"{src}  •  {fmt_playtime(g.get('playtime_sec', 0))}  •  {g.get('sessions', 0)} sessions  •  {fmt_last_played(g.get('last_played'))}{sz_txt}"
             )
+            is_miss = is_game_missing(g)
             art = g.get("hero_path", "") if (g.get("hero_path") and os.path.isfile(g["hero_path"])) else g.get("cover_path", "")
-            shown_art = False
-            if art and os.path.isfile(art):
-                pm = load_best_pixmap(art)
-                if pm is not None and not pm.isNull():
-                    sc = pm.scaled(318, 146, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                    cx0 = max(0, (sc.width() - 318) // 2)
-                    cy0 = max(0, (sc.height() - 146) // 2)
-                    cropped = sc.copy(cx0, cy0, min(318, sc.width()), min(146, sc.height()))
-                    self._art_lbl.setPixmap(cropped)
-                    shown_art = True
-            if not shown_art:
-                ic_pm, _ = get_cached_tile_icon(g.get("icon_path", ""), g.get("exe_path", ""), has_cover=False, is_missing=is_game_missing(g))
-                if ic_pm is not None and not ic_pm.isNull():
-                    self._art_lbl.setPixmap(ic_pm.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-                    shown_art = True
-            if not shown_art:
-                self._art_lbl.setPixmap(QPixmap())
-                self._art_lbl.setText("No artwork")
+            art_mt = _safe_mtime_ns(art) if art else 0
+            art_sig = (self._gid, art, art_mt, g.get("icon_path", ""), g.get("exe_path", ""), is_miss)
+            if getattr(self, "_art_sig", None) != art_sig:
+                self._art_sig = art_sig
+                shown_art = False
+                if art and art_mt > 0:
+                    pm = get_cached_cover_pixmap(art, 318, 146, is_missing=False)
+                    if pm is not None and not pm.isNull():
+                        self._art_lbl.setPixmap(pm)
+                        shown_art = True
+                if not shown_art:
+                    ic_pm, _ = get_cached_tile_icon(g.get("icon_path", ""), g.get("exe_path", ""), has_cover=False, is_missing=is_miss)
+                    if ic_pm is not None and not ic_pm.isNull():
+                        self._art_lbl.setPixmap(ic_pm.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                        shown_art = True
+                if not shown_art:
+                    self._art_lbl.setPixmap(QPixmap())
+                    self._art_lbl.setText("No artwork")
 
             is_running = self._gid in self._win.running_sessions
-            is_miss = is_game_missing(g)
             if is_miss:
                 self._play_btn.setText("Locate Missing .exe")
                 self._play_btn.setStyleSheet(

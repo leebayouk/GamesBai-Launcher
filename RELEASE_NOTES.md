@@ -1,3 +1,19 @@
+### What's New in v8.2.0
+
+* **Deep Widget, Paint & Memory Optimizations**
+  - **Lazy Inline Rename Inputs & Shared Font Caches (`InlineTitleWidget`):** Deferred `QLineEdit` creation until the user actually double-clicks to rename a game (cutting per-tile/row widget count and RAM across active and pooled tiles), shared `QFont` and `QFontMetrics` caches across all titles, and skipped redundant `setText()` calls when elided text is unchanged.
+  - **Zero-Allocation Custom Painting (`GameListRow`, `RippleButton`, `ToastOverlay`, `AnimatedParticleCanvas`):** Hoisted shared `QPen`/`QColor` objects and cached size-keyed `QPainterPath` clips in `GameListRow` and `RippleButton`, pre-cached toast widths/`QColor`s and throttled settled toast draining-bar repaints to ~20 FPS, and enabled `WA_OpaquePaintEvent` on `AnimatedParticleCanvas` when Windows glass translucency is off to eliminate redundant background erase passes.
+  - **Fast Cached Banner Artwork in Game Inspector (`GameInspectorDrawer`):** Switched banner art loading from full-resolution `load_best_pixmap()` to decode-time scaled `get_cached_cover_pixmap(318, 146)` with signature caching so toggling inspector switches never re-decodes artwork.
+  - **Win32 `K32EmptyWorkingSet` RAM Trimming (`gamesbai/win32_api.py`):** Prototyped `K32EmptyWorkingSet` in `kernel32_sys` and preferred it inside `trim_windows_working_set()` with automatic fallback to `SetProcessWorkingSetSize(-1, -1)`.
+* **UI Glitch Fixes & Zero-Churn Event Loop**
+  - **Fixed Stale Tile Hover/Ripple After Tray Restore (`FullCoverTile.hideEvent`):** Reset `_hovered`, `_hover_t`, `_pressed`, `_press_t`, `_glint_t`, `_ripple_t`, and `_launch_pulse_t` when a tile hides so tiles never wake up stuck lifted or mid-ripple.
+  - **Eliminated Ambient Glow Flicker Across Adjacent Tiles (`MainWindow._on_tile_hovered`):** Added a 35 ms `_hover_leave_timer` debounce (cancelled immediately on entering another tile) so sweeping across tiles transitions glow colors smoothly without flashing back to default.
+  - **Zero-Churn Window, Tray, EventFilter & Clock (`gamesbai/main_window.py`):** Diffed `(x, y, w, h, maximized)` in `_save_window_state()` to stop unnecessary disk saves on tray minimize, cached `_shell_rounding_sig` in `_update_shell_rounding()` to skip redundant QSS repolishes, removed eager startup disk stats from `_setup_tray()` (populated on demand via `aboutToShow`), hoisted `_EDGE_EVENT_TYPES` and cached `_cap_btns` in global `eventFilter()`, and guarded unchanged footer clock/RAM updates.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **192 groups** (`#187`–`#192`) covering every new optimization and fix.
+
+---
+
 ### What's New in v8.1.0
 
 * **Startup Speed & Memory Architecture Optimizations**

@@ -264,6 +264,9 @@ def _get_win32_api(group: str):
             k32.GetCurrentProcess.restype = ctypes.c_void_p
             k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
             k32.SetProcessWorkingSetSize.restype = ctypes.c_int
+            if hasattr(k32, "K32EmptyWorkingSet"):
+                k32.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+                k32.K32EmptyWorkingSet.restype = ctypes.c_int
             k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_WIN32_MEMORYSTATUSEX)]
             k32.GlobalMemoryStatusEx.restype = ctypes.c_int
             k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
@@ -365,8 +368,10 @@ def trim_windows_working_set() -> bool:
         return False
     try:
         k32 = _get_win32_api("kernel32_sys")
-        handle = k32.GetCurrentProcess()
-        return bool(k32.SetProcessWorkingSetSize(ctypes.c_void_p(handle), ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
+        handle = ctypes.c_void_p(k32.GetCurrentProcess())
+        if hasattr(k32, "K32EmptyWorkingSet") and k32.K32EmptyWorkingSet(handle):
+            return True
+        return bool(k32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
     except Exception:
         return False
 
