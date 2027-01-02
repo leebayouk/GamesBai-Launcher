@@ -4,15 +4,15 @@
 
 **An ultra-light, 0% idle CPU Windows desktop game launcher built for speed, visual polish, and total local ownership.**
 
-[![Version](https://img.shields.io/badge/version-v8.2.3-a855f7?style=for-the-badge)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-v8.2.4-a855f7?style=for-the-badge)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41cd52?style=for-the-badge&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-10b981?style=for-the-badge)](#why-gamesbai-launcher)
-[![Tests](https://img.shields.io/badge/Self--Tests-201%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
+[![Tests](https://img.shields.io/badge/Self--Tests-202%20Groups%20Passing-22c55e?style=for-the-badge)](#run-from-source)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[⬇ Download Setup.exe](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v823) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🏗️ Architecture](#-project-architecture) • [🧑‍💻 Credits](#-about--credits)
+[⬇ Download Setup.exe](../../releases/latest) • [✨ Features](#-key-features) • [🆕 What's New](#-whats-new-in-v824) • [⌨️ Hotkeys](#-keyboard-shortcuts--global-hotkeys) • [🏗️ Architecture](#-project-architecture) • [🧑‍💻 Credits](#-about--credits)
 
 <br>
 
@@ -37,8 +37,9 @@ Most PC game launchers bundle hidden Chromium browsers, burn hundreds of megabyt
 
 ---
 
-## 🆕 What's New in v8.2.3
+## 🆕 What's New in v8.2.4
 
+* **Fixed Frozen Zombie `Now Playing` Bar & `● 1 RUNNING` Pill After Exit (v8.2.4):** Fixed a Qt 6 hidden-ancestor bug introduced in v8.1.0 where `child.isVisible()` returned `False` while `MainWindow` was minimized to tray, causing `_on_game_finished()` to skip hiding `now_playing_bar` and `running_hdr_pill` before restoring the window; switched all child visibility guards (`now_playing_bar`, `running_hdr_pill`, `ram_lbl`, `density_slider`) to `.isHidden()` and synced `_update_now_playing_bar()` unconditionally in `showEvent()` (**202 automated test groups**).
 * **OS-Independent 1s Play Heartbeat Fix (v8.2.3):** Added a dedicated on-demand `GamesBai_PlayHeartbeat` thread (active only while gaming, 0% idle CPU) emitting `play_tick` via `QueuedConnection` so the live Now Playing timer ticks every second even if Windows `WM_TIMER` or WinMM `PreciseTimer` stalls, fixed `QTimer` stop-before-retype re-registration, deduplicated overlapping ticks, and forced immediate `np_timer_lbl` / `now_playing_bar` repaints (**201 automated test groups**).
 * **Exit Crash Storm, Child-Hijack & Visible EcoQoS Timer Fix (v8.2.2):** Eliminated the 30+ `libshiboken` deleted-`QTimer` crash logs on exit via `_SmoothFrameClock.shutdown()` and safe timer guards, scoped `Win32JobTracker` and `find_spawned_child_game()` strictly to each game's own `install_dir` so external browsers/apps never keep closed games stuck on `● 1 RUNNING`, preserved full session minutes across child handoffs, and automatically lifted EcoQoS whenever the window is visible so Windows 11 never stalls the live 1-second timer (**199 automated test groups**).
 * **Live Playtime Timer & Session Tracking Fix (v8.2.1):** Fixed the Now Playing timer getting stuck at `00:00:00` by adding `MainWindow.showEvent()` sync, switching visible `_play_timer` to `PreciseTimer` under EcoQoS, and tracking elapsed time with `time.monotonic()`; added live 60-second playtime checkpointing (zero double-counting) so playtime updates while you play; added `conhost.exe`/`openconsole.exe`/`dxdiag.exe` to `WRAPPER_HELPER_EXES`; and hardened `Win32JobTracker` against `< 3s` transient helper children and early bootstrapper exits (**195 automated test groups**).
@@ -48,7 +49,7 @@ Most PC game launchers bundle hidden Chromium browsers, burn hundreds of megabyt
 * **Hot-Path Speedups (v8.0.0):** Zero-regex `norm_path_key()` drive-prefix fast path, pre-compiled core regexes, `VirtualizedListView` unchanged-slice short-circuiting, and UTF-8 localized Windows subprocess safety.
 * **Tile Grid & Animation Pipeline (v7.9.6):** 4x lighter quarter-res persistent ambient glow buffer (~30 FPS throttle), background `Format_RGB888` dominant cover color sampling, 2-per-frame scroll disk thumbnail budget, motion-paused animated `QMovie` covers during scroll/zoom, precomputed pill widths, and 38 px dirty-rect `● PLAYING` repaints.
 * **Gacha & VALORANT Auto-Detectors (v7.9.0 - v7.9.5):** Automatic official launcher linking, real-icon preservation, shipping-binary GPU targeting, and IPC handoff tracking for **VALORANT**, **Silver Palace**, **Wuthering Waves**, **Arknights: Endfield**, **Genshin Impact**, **Honkai: Star Rail**, and **Zenless Zone Zero**.
-* **201 Automated Test Groups:** Full self-test suite + real offscreen PySide6 `--gui-smoke-test` in CI.
+* **202 Automated Test Groups:** Full self-test suite + real offscreen PySide6 `--gui-smoke-test` in CI.
 
 <details>
 <summary><b>Previous Release Highlights (v6.7.0 - v7.8.0)</b></summary>
@@ -125,7 +126,7 @@ Most PC game launchers bundle hidden Chromium browsers, burn hundreds of megabyt
 | `gamesbai/dialogs.py` | Settings, Store Importer, Visual Cover Picker, Desktop Scan, Playtime Dashboard, Storage Analyzer, Diagnose, Feature Guide & About |
 | `gamesbai/main_window.py` | `MainWindow` shell, tray integration, global hotkeys, drag-and-drop, theme sync, and offscreen `--gui-smoke-test` |
 | `gamesbai/updater.py` | GitHub Releases auto-updater with web fallback, thread-safe ETag caching, SHA-256 verification, and silent Inno Setup launch |
-| `gamesbai/selftest.py` | 201-group automated test suite validating core logic, storage, networking, parsers, launchers, and UI wiring |
+| `gamesbai/selftest.py` | 202-group automated test suite validating core logic, storage, networking, parsers, launchers, and UI wiring |
 
 ---
 
@@ -154,7 +155,7 @@ python launcher.py
 
 ## 🛠️ Build Your Own `Setup.exe`
 
-`build_setup.bat` runs all **201 automated test groups**, executes the offscreen PySide6 GUI smoke test, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
+`build_setup.bat` runs all **202 automated test groups**, executes the offscreen PySide6 GUI smoke test, compiles with PyInstaller `--optimize 2`, strips 70+ unused Python/Qt6 modules, trims unused Qt6 translations & `opengl32sw.dll`, and packages a compact installer with Inno Setup 6.
 
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) *(optional for portable build, required for `Setup.exe`)*.
 2. Double-click **`build_setup.bat`**.
@@ -164,14 +165,14 @@ python launcher.py
 
 ## 🤖 Automated GitHub Releases
 
-Pushing a version tag (`git tag v8.2.3 && git push origin v8.2.3`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **201 automated test groups**, run `--gui-smoke-test`, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip` + `SHA256SUMS.txt`, and publish the release with curated notes from `RELEASE_NOTES.md`.
+Pushing a version tag (`git tag v8.2.4 && git push origin v8.2.4`) automatically runs `.github/workflows/release.yml` on `windows-latest` to verify all **202 automated test groups**, run `--gui-smoke-test`, compile `GamesBaiLauncher.exe`, build `GamesBaiLauncher_Setup.exe` & `GamesBaiLauncher_Portable.zip` + `SHA256SUMS.txt`, and publish the release with curated notes from `RELEASE_NOTES.md`.
 
 ---
 
 ## 🧑‍💻 About & Credits
 
 ### How GamesBai Launcher Was Made
-GamesBai Launcher started as a clean desktop concept: build a fast, distraction-free Windows game launcher that looks great without draining RAM or CPU in the background. It was built from scratch in **Python** and **PySide6 (Qt 6)** through an iterative human + AI workflow combining custom Qt `QPainter` rendering, direct Win32 `ctypes` system integration, 201 automated self-test groups, and PyInstaller + Inno Setup standalone packaging.
+GamesBai Launcher started as a clean desktop concept: build a fast, distraction-free Windows game launcher that looks great without draining RAM or CPU in the background. It was built from scratch in **Python** and **PySide6 (Qt 6)** through an iterative human + AI workflow combining custom Qt `QPainter` rendering, direct Win32 `ctypes` system integration, 202 automated self-test groups, and PyInstaller + Inno Setup standalone packaging.
 
 ### Credits
 * **[leebayouk](https://github.com/leebayouk)** — Creator, Design Vision, Real-World Testing & Release Maintainer

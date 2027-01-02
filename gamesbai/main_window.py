@@ -901,8 +901,7 @@ if HAS_PYSIDE6:
         def showEvent(self, event):
             super().showEvent(event)
             self._sync_power_state()
-            if self.running_sessions:
-                self._update_now_playing_bar()
+            self._update_now_playing_bar()
 
         def enterEvent(self, event):
             super().enterEvent(event)
@@ -981,7 +980,7 @@ if HAS_PYSIDE6:
                 return
             tb_w = self.topbar.width()
             want_slider = (self.current_view == "grid") and (tb_w >= 760)
-            if self.density_slider.isVisible() != want_slider:
+            if (not self.density_slider.isHidden()) != want_slider:
                 self.density_slider.setVisible(want_slider)
 
         def _start_play_heartbeat(self):
@@ -3929,6 +3928,7 @@ if HAS_PYSIDE6:
 
         def _stop_tracking_active_game(self):
             if not self.running_sessions:
+                self._update_now_playing_bar()
                 return
             first_gid = next(iter(self.running_sessions.keys()))
             self.stop_tracking_game(first_gid)
@@ -4220,12 +4220,12 @@ if HAS_PYSIDE6:
                     pill_txt = f"● {cnt} RUNNING"
                     if self.running_hdr_pill.text() != pill_txt:
                         self.running_hdr_pill.setText(pill_txt)
-                    if not self.running_hdr_pill.isVisible():
+                    if self.running_hdr_pill.isHidden():
                         self.running_hdr_pill.show()
-                elif self.running_hdr_pill.isVisible():
+                elif not self.running_hdr_pill.isHidden():
                     self.running_hdr_pill.hide()
             if not self.running_sessions:
-                if self.now_playing_bar.isVisible():
+                if not self.now_playing_bar.isHidden():
                     self.now_playing_bar.hide()
                 return
             first = next(iter(self.running_sessions.values()))
@@ -4238,7 +4238,7 @@ if HAS_PYSIDE6:
                 self.np_timer_lbl.setText(el_txt)
                 self.np_timer_lbl.update()
                 self.now_playing_bar.update()
-            if not self.now_playing_bar.isVisible():
+            if self.now_playing_bar.isHidden():
                 self.now_playing_bar.show()
             if hasattr(self, "np_dot") and self.isVisible():
                 self._np_pulse_phase = (self._np_pulse_phase + 1.0) % 2.0
@@ -4890,9 +4890,9 @@ if HAS_PYSIDE6:
                     ram_tip = f"{fmt_bytes(mem['avail_bytes'])} free of {fmt_bytes(mem['total_bytes'])}"
                     if self.ram_lbl.toolTip() != ram_tip:
                         self.ram_lbl.setToolTip(ram_tip)
-                    if not self.ram_lbl.isVisible():
+                    if self.ram_lbl.isHidden():
                         self.ram_lbl.show()
-                elif self.ram_lbl.isVisible():
+                elif not self.ram_lbl.isHidden():
                     self.ram_lbl.hide()
 
 

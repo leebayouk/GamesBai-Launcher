@@ -1,3 +1,13 @@
+### What's New in v8.2.4
+
+* **Fixed Frozen Zombie `Now Playing` Bar & `● 1 RUNNING` Pill After Game Exit**
+  - **Root Cause (`isVisible()` vs `isHidden()` while minimized to tray):** In Qt 6, `child.isVisible()` returns `False` whenever the parent `MainWindow` is hidden in the system tray. Because `_on_game_finished()` called `_update_now_playing_bar()` right before `restore_from_tray()`, the `if self.now_playing_bar.isVisible():` and `elif self.running_hdr_pill.isVisible():` guards evaluated to `False` and skipped `.hide()`. When GamesBai restored from tray, the stale `Now Playing: <Game>  00:00:00` bar and `● 1 RUNNING` pill reappeared frozen on screen even though the session had already ended (`Finished playing <Game>`).
+  - **Complete Fix (`gamesbai/main_window.py`):** Replaced all child `.isVisible()` hide/show guards on `now_playing_bar`, `running_hdr_pill`, `ram_lbl`, and `density_slider` with `.isHidden()`, synced `_update_now_playing_bar()` unconditionally inside `showEvent()`, and ensured clicking **Stop Tracking** always clears any stale bar state.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **202 groups** (`#202`) ensuring child hide/show guards never use ancestor-dependent `.isVisible()`.
+
+---
+
 ### What's New in v8.2.3
 
 * **OS-Independent 1-Second Play Heartbeat (Fixes Frozen Now Playing Timer)**
