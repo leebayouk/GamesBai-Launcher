@@ -953,38 +953,66 @@ if HAS_PYSIDE6:
             self._timer = None
             self._last_ts = time.perf_counter()
 
+        def _stop_timer_safe(self):
+            t = self._timer
+            if t is None:
+                return
+            try:
+                if t.isActive():
+                    t.stop()
+            except RuntimeError:
+                self._timer = None
+
         def _ensure_timer(self):
-            if self._timer is None:
-                self._timer = QTimer()
-                self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-                self._timer.setInterval(SMOOTH_INTERVAL_MS)
-                self._timer.timeout.connect(self._tick)
+            if self._timer is not None:
+                try:
+                    self._timer.isActive()
+                    return
+                except RuntimeError:
+                    self._timer = None
+            self._timer = QTimer()
+            self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+            self._timer.setInterval(SMOOTH_INTERVAL_MS)
+            self._timer.timeout.connect(self._tick)
 
         def add(self, key, step_fn):
             self._ensure_timer()
             was_empty = not self._tasks
             self._tasks[key] = step_fn
-            if was_empty or not self._timer.isActive():
-                self._last_ts = time.perf_counter()
-                self._timer.start()
+            try:
+                if was_empty or not self._timer.isActive():
+                    self._last_ts = time.perf_counter()
+                    self._timer.start()
+            except RuntimeError:
+                self._timer = None
 
         def remove(self, key):
             self._tasks.pop(key, None)
-            if not self._tasks and self._timer is not None and self._timer.isActive():
-                self._timer.stop()
+            if not self._tasks:
+                self._stop_timer_safe()
 
         def clear(self):
             self._tasks.clear()
-            if self._timer is not None and self._timer.isActive():
-                self._timer.stop()
+            self._stop_timer_safe()
+
+        def shutdown(self):
+            self._tasks.clear()
+            self._stop_timer_safe()
+            self._timer = None
 
         def is_active(self) -> bool:
-            return bool(self._timer is not None and self._timer.isActive())
+            t = self._timer
+            if t is None:
+                return False
+            try:
+                return bool(t.isActive())
+            except RuntimeError:
+                self._timer = None
+                return False
 
         def _tick(self):
             if not self._tasks:
-                if self._timer is not None:
-                    self._timer.stop()
+                self._stop_timer_safe()
                 return
             now = time.perf_counter()
             dt = max(0.001, min(0.04, now - self._last_ts))
@@ -998,8 +1026,8 @@ if HAS_PYSIDE6:
                     done.append(k)
             for k in done:
                 self._tasks.pop(k, None)
-            if not self._tasks and self._timer is not None:
-                self._timer.stop()
+            if not self._tasks:
+                self._stop_timer_safe()
 
     _SMOOTH_CLOCK = _SmoothFrameClock()
 

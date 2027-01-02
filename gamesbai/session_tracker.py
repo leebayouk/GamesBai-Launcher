@@ -26,6 +26,7 @@ from .win32_api import (
     find_running_process_from_names,
     is_process_running_by_name,
     is_wrapper_helper_exe,
+    norm_path_key,
     launch_elevated_and_wait,
     open_win32_process_sync_handle,
     reset_win32_event,
@@ -375,7 +376,11 @@ class SessionTrackerMixin:
                     if j_msg == Win32JobTracker.JOB_OBJECT_MSG_NEW_PROCESS and j_pid > 0 and j_pid != wrapper_pid:
                         j_path = _win32_query_process_path(j_pid)
                         j_name = os.path.basename(j_path) if j_path else ""
-                        if j_name and not is_wrapper_helper_exe(j_name):
+                        j_in_dir = True
+                        if eff_dir and j_path:
+                            eff_pref = norm_path_key(eff_dir).rstrip("/") + "/"
+                            j_in_dir = norm_path_key(j_path).startswith(eff_pref)
+                        if j_name and j_in_dir and j_name.lower() != wrapper_name.lower() and not is_wrapper_helper_exe(j_name):
                             sess = self.running_sessions.get(gid)
                             prev_pid = sess.get("pid", 0) if sess is not None else 0
                             prev_watch = sess.get("watch_exe", "") if sess is not None else ""
@@ -510,7 +515,7 @@ class SessionTrackerMixin:
                     )
                     if found_c:
                         if not self._quitting and gid in self.running_sessions:
-                            self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
+                            self.game_finished.emit(gid, gname, max(c_el, int(time.monotonic() - start)), self._is_session_rescued(gid))
                         return
             else:
                 try:
@@ -563,7 +568,7 @@ class SessionTrackerMixin:
                     )
                     if found_c:
                         if not self._quitting and gid in self.running_sessions:
-                            self.game_finished.emit(gid, gname, c_el, self._is_session_rescued(gid))
+                            self.game_finished.emit(gid, gname, max(c_el, int(time.monotonic() - start)), self._is_session_rescued(gid))
                         return
                 else:
                     while proc.poll() is None and not self._is_session_stopped(gid):

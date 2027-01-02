@@ -1,4 +1,4 @@
-"""Automated 195-group self-test suite for GamesBai Launcher."""
+"""Automated 199-group self-test suite for GamesBai Launcher."""
 import datetime
 import json
 import os
@@ -229,7 +229,7 @@ from .ui_widgets import (
 )
 
 def run_self_tests() -> int:
-    print("Running v8.2.1 GamesBai Launcher test suite (195 groups)...")
+    print("Running v8.2.2 GamesBai Launcher test suite (199 groups)...")
     test_reg = r"Software\GamesBaiLauncher_SelfTest"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -1595,7 +1595,7 @@ def run_self_tests() -> int:
         # 84. Modular gamesbai/ package architecture & clean layered imports (zero circular imports)
         for _mod_f in ("__init__.py", "constants.py", "win32_api.py", "core.py", "ui_widgets.py", "dialogs.py", "main_window.py", "selftest.py"):
             assert (_pkg_dir / _mod_f).is_file(), f"Missing modular package file: gamesbai/{_mod_f}"
-        assert APP_VERSION == "8.2.1"
+        assert APP_VERSION == "8.2.2"
 
         # 85. PySide6 6.12 LTS target in requirements.txt & Diagnostics atomic JSON store display
         _req_file = _root_dir / "requirements.txt"
@@ -3357,7 +3357,7 @@ def run_self_tests() -> int:
         _rm_p = _pkg_dir.parent / "README.md"
         if _rm_p.is_file():
             _rm_txt = _rm_p.read_text(encoding="utf-8")
-            assert "v8.2.1" in _rm_txt and "195%20Groups%20Passing" in _rm_txt
+            assert "v8.2.2" in _rm_txt and "199%20Groups%20Passing" in _rm_txt
             assert "Project Architecture" in _rm_txt and "Gacha" in _rm_txt
 
         # 179. Atomic Save Lock-Retry, Updater ETag Lock/Schema & Pre-Compiled Artwork Regexes
@@ -3485,11 +3485,33 @@ def run_self_tests() -> int:
         assert "if elapsed_child < 3 and not self._is_session_stopped(gid) and _wrapper_alive():" in _st_txt
         assert "t0 = time.monotonic()" in _st_txt
 
+        # 196. _SmoothFrameClock Deleted-C++-QTimer Guard & Clean Shutdown (Fixes Exit Crash Storm)
+        assert "def _stop_timer_safe(self):" in _ui_txt
+        assert "def shutdown(self):" in _ui_txt
+        assert "_SMOOTH_CLOCK.shutdown()" in _mw_txt
+
+        # 197. Child-Process Tracker Must Never Hijack Onto External Browsers/Apps Outside Game Directory
+        ext_procs = [
+            {"pid": 100, "ppid": 4, "name": "explorer.exe", "exe_path": r"C:\Windows\explorer.exe"},
+            {"pid": 500, "ppid": 100, "name": "GeometryDash.exe", "exe_path": str(wrap_dir / "GeometryDash.exe")},
+            {"pid": 888, "ppid": 500, "name": "BrowseBai.exe", "exe_path": r"C:\Apps\BrowseBai\BrowseBai.exe"},
+        ]
+        assert find_spawned_child_game(500, str(wrap_dir / "GeometryDash.exe"), str(wrap_dir), {100}, ext_procs) is None
+        assert "j_in_dir = norm_path_key(j_path).startswith(eff_pref)" in _st_txt
+
+        # 198. Continuous Session Clock Across Child Handoffs (Never Lose Prior Minutes)
+        assert _st_txt.count("max(c_el, int(time.monotonic() - start))") >= 2
+
+        # 199. EcoQoS Lifted While Visible During Active Gaming, enterEvent Refresh & Safe _tick_second
+        assert "want_eco = not visible" in _mw_txt
+        assert "def enterEvent(self, event):" in _mw_txt
+        assert 'log_event("WARN", f"Play timer tick error: {exc}")' in _mw_txt
+
     if winreg is not None:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg)
         except OSError:
             pass
 
-    print("ALL 195 v8.2.1 AUTOMATED TEST GROUPS PASSED!")
+    print("ALL 199 v8.2.2 AUTOMATED TEST GROUPS PASSED!")
     return 0

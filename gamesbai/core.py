@@ -2367,11 +2367,6 @@ def find_spawned_child_game(
         nk = norm_path_key(install_dir).rstrip("/")
         if nk and len(nk) > 4:
             dir_prefixes.append(nk + "/")
-        par = os.path.dirname(os.path.normpath(install_dir))
-        if par and _is_safe_game_install_dir(par):
-            pnk = norm_path_key(par).rstrip("/")
-            if pnk and len(pnk) > 4 and (pnk + "/") not in dir_prefixes:
-                dir_prefixes.append(pnk + "/")
 
     children_map = {}
     for row in current_procs:
@@ -2403,6 +2398,8 @@ def find_spawned_child_game(
         is_desc = pid in descendant_pids
         is_new = pid not in base_pids
 
+        if dir_prefixes and ep_norm and not in_game_dir:
+            continue
         if not is_desc and not (is_new and in_game_dir):
             continue
 

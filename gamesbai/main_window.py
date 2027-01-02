@@ -566,12 +566,17 @@ if HAS_PYSIDE6:
                         self._pad_timer.setInterval(pad_ms)
                     if not self._pad_timer.isActive():
                         self._pad_timer.start()
+            if self.running_sessions and not self._quitting and self.data["settings"].get("gaming_eco_mode", True):
+                # Lift EcoQoS while window is visible so Windows 11 never throttles the live 1s timer; re-engage when hidden
+                want_eco = not visible
+                if getattr(self, "_eco_throttled", None) != want_eco:
+                    self._eco_throttled = want_eco
+                    set_launcher_gaming_eco_mode(want_eco)
             if hasattr(self, "_play_timer"):
                 if not self.running_sessions or self._quitting:
                     if self._play_timer.isActive():
                         self._play_timer.stop()
                 elif visible:
-                    # Use PreciseTimer when visible so the 1s Now Playing timer ticks smoothly even under EcoQoS
                     if self._play_timer.timerType() != Qt.TimerType.PreciseTimer:
                         self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
                     if not self._play_timer.isActive() or self._play_timer.interval() != 1000:
@@ -879,6 +884,15 @@ if HAS_PYSIDE6:
             if self.running_sessions:
                 self._update_now_playing_bar()
 
+        def enterEvent(self, event):
+            super().enterEvent(event)
+            if self.running_sessions and not self._quitting:
+                if self._play_timer.timerType() != Qt.TimerType.PreciseTimer:
+                    self._play_timer.setTimerType(Qt.TimerType.PreciseTimer)
+                if not self._play_timer.isActive() or self._play_timer.interval() != 1000:
+                    self._play_timer.start(1000)
+                self._update_now_playing_bar()
+
         def changeEvent(self, event):
             super().changeEvent(event)
             et = event.type()
@@ -1000,6 +1014,7 @@ if HAS_PYSIDE6:
             close_http_pool()
             self._clear_resize_cursor()
             self._stop_all_timers()
+            _SMOOTH_CLOCK.shutdown()
             try:
                 QApplication.instance().removeEventFilter(self)
             except Exception:
@@ -3949,13 +3964,17 @@ if HAS_PYSIDE6:
             """Optimize launcher process footprint (EcoQoS + Below Normal + keep display awake + RAM trim) while gaming."""
             if not self.data["settings"].get("gaming_eco_mode", True):
                 return
-            set_launcher_gaming_eco_mode(True)
-            set_display_keep_awake(True)
-            if not self.data["settings"].get("hide_on_play", True):
+            will_hide = bool(self.data["settings"].get("hide_on_play", True) and self.tray)
+            self._eco_throttled = will_hide
+            if will_hide:
+                set_launcher_gaming_eco_mode(True)
+            else:
                 trim_windows_working_set()
+            set_display_keep_awake(True)
 
         def _leave_gaming_mode(self):
             """Restore normal launcher responsiveness and normal display sleep policy after gaming."""
+            self._eco_throttled = False
             set_launcher_gaming_eco_mode(False)
             set_display_keep_awake(False)
 
@@ -4170,24 +4189,27 @@ if HAS_PYSIDE6:
             if not self.running_sessions:
                 self._play_timer.stop()
                 return
-            self._checkpoint_active_sessions(force=False)
-            if self.isVisible() and not self.isMinimized():
-                self._update_now_playing_bar()
-            interval_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
-            for sess in self.running_sessions.values():
-                elapsed = self._get_session_elapsed_sec(sess)
-                should_alert, next_cnt, hrs_played = check_break_reminder(
-                    elapsed, interval_hrs, sess["alerts_sent"]
-                )
-                if should_alert:
-                    sess["alerts_sent"] = next_cnt
-                    if self.tray:
-                        self.tray.showMessage(
-                            "Time for a quick break!",
-                            f"You've been playing {sess['name']} for {hrs_played} hour{'s' if hrs_played != 1 else ''}. Stretch and hydrate!",
-                            QSystemTrayIcon.MessageIcon.Information,
-                            7000,
-                        )
+            try:
+                self._checkpoint_active_sessions(force=False)
+                if self.isVisible() and not self.isMinimized():
+                    self._update_now_playing_bar()
+                interval_hrs = int(self.data["settings"].get("break_reminder_hours", 2))
+                for sess in list(self.running_sessions.values()):
+                    elapsed = self._get_session_elapsed_sec(sess)
+                    should_alert, next_cnt, hrs_played = check_break_reminder(
+                        elapsed, interval_hrs, sess["alerts_sent"]
+                    )
+                    if should_alert:
+                        sess["alerts_sent"] = next_cnt
+                        if self.tray:
+                            self.tray.showMessage(
+                                "Time for a quick break!",
+                                f"You've been playing {sess['name']} for {hrs_played} hour{'s' if hrs_played != 1 else ''}. Stretch and hydrate!",
+                                QSystemTrayIcon.MessageIcon.Information,
+                                7000,
+                            )
+            except Exception as exc:
+                log_event("WARN", f"Play timer tick error: {exc}")
 
         # ---- Adding, Folders, Steam, Tile Edits, Artwork ----
 

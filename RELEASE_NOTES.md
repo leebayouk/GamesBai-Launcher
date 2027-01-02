@@ -1,3 +1,15 @@
+### What's New in v8.2.2
+
+* **Fixed Exit Crash Storm, Stuck Game Tracking & Frozen Live Timer**
+  - **Eliminated `libshiboken` `QTimer` Already-Deleted Crash Storm on Exit (`gamesbai/ui_widgets.py`, `gamesbai/main_window.py`):** Guarded every `_SmoothFrameClock` timer access with safe `RuntimeError` handling and added `_SMOOTH_CLOCK.shutdown()` during `_cleanup_before_exit()`, stopping the 30+ `[CRASH]` tracebacks logged on exit when widget `destroyed` signals fire after Qt tears down the parentless `QTimer`.
+  - **Fixed External App Hijack Keeping Closed Games Stuck on `● 1 RUNNING` (`gamesbai/core.py`, `gamesbai/session_tracker.py`):** Scoped both `Win32JobTracker` (`JOB_OBJECT_MSG_NEW_PROCESS`) and `find_spawned_child_game()` strictly to the game's own `install_dir` (removing the broad parent-folder scan) so opening a browser or external app from a game (e.g., Geometry Dash / Geode opening `BrowseBai.exe`) can never hijack session tracking.
+  - **Preserved Full Session Minutes Across Child Handoffs (`gamesbai/session_tracker.py`):** Stopped child-process handoffs from discarding earlier minutes by emitting `max(c_el, int(time.monotonic() - start))`.
+  - **Unthrottled Visible Live Timer Under Windows 11 EcoQoS (`gamesbai/main_window.py`):** Automatically lifts Windows EcoQoS while the GamesBai window is visible on screen (and re-engages EcoQoS when hidden to tray), added `enterEvent()` timer refresh when hovering an unfocused window, and wrapped `_tick_second()` with safe error logging.
+* **Tests & Verification**
+  - Expanded the automated self-test suite to **199 groups** (`#196`–`#199`) covering `_SmoothFrameClock` shutdown safety, external-process isolation, continuous handoff timing, and visible EcoQoS lifting.
+
+---
+
 ### What's New in v8.2.1
 
 * **Fixed Stuck `00:00:00` Timer & Live Playtime Tracking While Gaming**
